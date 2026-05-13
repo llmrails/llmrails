@@ -1,0 +1,495 @@
+mod span_attributes;
+mod types;
+
+use axum::response::sse::Event as SseEvent;
+use fastrace::Span;
+use reqwest::Url;
+use span_attributes::{
+    StreamOutputCollector, chunk_span_properties, request_span_properties, response_span_properties,
+};
+pub use types::MessagesError;
+
+use crate::{
+    gateway::{
+        error::GatewayError,
+        formats::AnthropicMessagesFormat,
+        traits::{ChatFormat, ProviderCapabilities},
+        types::{
+            anthropic::{
+                AnthropicContent, AnthropicContentBlock, AnthropicMessage, AnthropicMessagesRequest,
+                AnthropicMessagesResponse, AnthropicStreamEvent, AnthropicTool,
+            },
+            common::Usage,
+        },
+    },
+    mcp::ResolvedTool,
+    proxy::handlers::format_handler::{FormatHandlerAdapter, PendingToolCall, ToolCallOutcome},
+};
+
+fn anthropic_error_sse_event(message: String) -> SseEvent {
+    SseEvent::default()
+        .event("error")
+        .data(anthropic_error_event_payload(message))
+}
+
+fn anthropic_error_event_payload(message: String) -> String {
+    serde_json::json!({
+        "type": "error",
+        "error": {
+            "type": "api_error",
+            "message": message,
+        }
+    })
+    .to_string()
+}
+
+fn serialize_stream_event(event: &AnthropicStreamEvent) -> SseEvent {
+    let mut sse_event =
+        SseEvent::default().data(AnthropicMessagesFormat::serialize_chunk_payload(event));
+
+    if let Some(event_type) = AnthropicMessagesFormat::sse_event_type(event) {
+        sse_event = sse_event.event(event_type);
+    }
+
+    sse_event
+}
+
+pub(crate) struct MessagesAdapter;
+
+impl FormatHandlerAdapter for MessagesAdapter {
+    type Format = AnthropicMessagesFormat;
+    type Request = AnthropicMessagesRequest;
+    type Response = AnthropicMessagesResponse;
+    type StreamChunk = AnthropicStreamEvent;
+    type Error = MessagesError;
+    type Collector = StreamOutputCollector;
+
+    fn span_name() -> &'static str {
+        "llmrails.llm.messages"
+    }
+
+    fn missing_model_error() -> Self::Error {
+        MessagesError::MissingModelInContext
+    }
+
+    fn set_model(request: &mut Self::Request, model: String) {
+        request.model = model;
+    }
+
+    fn is_streaming(request: &Self::Request) -> bool {
+        request.stream.unwrap_or(false)
+    }
+
+    fn set_streaming(request: &mut Self::Request, streaming: bool) {
+        request.stream = Some(streaming);
+    }
+
+    fn inject_mcp_tools(request: &mut Self::Request, tools: &[ResolvedTool]) {
+        if tools.is_empty() {
+            return;
+        }
+        let existing_names: std::collections::HashSet<String> = request
+            .tools
+            .as_deref()
+            .map(|ts| ts.iter().map(|t| t.name.clone()).collect())
+            .unwrap_or_default();
+        let mut bag = request.tools.take().unwrap_or_default();
+        for r in tools {
+            if existing_names.contains(&r.tool.name) {
+                continue;
+            }
+            // Anthropic requires input_schema as an object; fall back
+            // to an empty schema when the MCP server didn't publish
+            // one (rare but spec-legal).
+            let input_schema = r
+                .tool
+                .input_schema
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({"type": "object", "properties": {}}));
+            bag.push(AnthropicTool {
+                name: r.tool.name.clone(),
+                description: r.tool.description.clone(),
+                input_schema,
+            });
+        }
+        request.tools = Some(bag);
+    }
+
+    fn extract_and_record_tool_calls(
+        request: &mut Self::Request,
+        response: &Self::Response,
+    ) -> Vec<PendingToolCall> {
+        let tool_uses: Vec<PendingToolCall> = response
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                AnthropicContentBlock::ToolUse { id, name, input, .. } => {
+                    Some(PendingToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: input.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        if tool_uses.is_empty() {
+            return Vec::new();
+        }
+        // Append the assistant turn — full content (text + tool_use
+        // blocks) — to the message history so the next upstream call
+        // sees the conversation properly threaded.
+        request.messages.push(AnthropicMessage {
+            role: "assistant".to_string(),
+            content: AnthropicContent::Blocks(response.content.clone()),
+        });
+        tool_uses
+    }
+
+    fn append_tool_results(request: &mut Self::Request, results: &[ToolCallOutcome]) {
+        // Anthropic batches every tool_result block from a turn into a
+        // single user message — one message per multi-tool turn, not
+        // one per tool.
+        let blocks: Vec<AnthropicContentBlock> = results
+            .iter()
+            .map(|r| AnthropicContentBlock::ToolResult {
+                tool_use_id: r.call_id.clone(),
+                content: Some(AnthropicContent::Text(r.content.clone())),
+                is_error: if r.is_error { Some(true) } else { None },
+                cache_control: None,
+            })
+            .collect();
+        request.messages.push(AnthropicMessage {
+            role: "user".to_string(),
+            content: AnthropicContent::Blocks(blocks),
+        });
+    }
+
+    fn request_span_properties(
+        request: &Self::Request,
+        provider: &dyn ProviderCapabilities,
+        base_url: Option<&Url>,
+    ) -> Vec<(String, String)> {
+        request_span_properties(request, provider, base_url)
+    }
+
+    fn response_span_properties(response: &Self::Response, usage: &Usage) -> Vec<(String, String)> {
+        response_span_properties(response, usage)
+    }
+
+    fn apply_chunk_span_properties(span: &Span, chunk: &Self::StreamChunk, _is_first_item: bool) {
+        span.add_properties(|| chunk_span_properties(chunk));
+    }
+
+    fn starts_output(chunk: &Self::StreamChunk) -> bool {
+        matches!(chunk, AnthropicStreamEvent::ContentBlockStart { .. })
+    }
+
+    fn record_stream_item(collector: &mut Self::Collector, chunk: &Self::StreamChunk) {
+        collector.record_event(chunk);
+    }
+
+    fn output_message_span_properties(collector: &Self::Collector) -> Vec<(String, String)> {
+        collector.output_message_span_properties()
+    }
+
+    fn assembled_response_text(collector: &Self::Collector) -> Option<String> {
+        collector.assembled_text()
+    }
+
+    fn serialize_stream_item(chunk: &Self::StreamChunk) -> SseEvent {
+        serialize_stream_event(chunk)
+    }
+
+    fn stream_error_event(error: &GatewayError) -> Option<SseEvent> {
+        Some(anthropic_error_sse_event(error.to_string()))
+    }
+
+    /// Replay a complete `AnthropicMessagesResponse` as the canonical
+    /// `message_start` → `content_block_*` → `message_delta` →
+    /// `message_stop` event sequence. Used by:
+    ///   1. The MCP M3c downgrade path so streaming-MCP requests on
+    ///      `/v1/messages` get native SSE instead of a JSON fallback.
+    ///   2. Future response-cache replay for `/v1/messages` (parity
+    ///      with chat-completions cache-replay).
+    ///
+    /// Each content block expands to start → single full-payload delta
+    /// → stop so existing client parsers see "exactly one delta per
+    /// block, then close" — equivalent to receiving the upstream's
+    /// final assembled state in one shot.
+    fn replay_cached_chunks(response_body: &serde_json::Value) -> Option<Vec<SseEvent>> {
+        let response: AnthropicMessagesResponse =
+            serde_json::from_value(response_body.clone()).ok()?;
+        let events = build_messages_replay_events(&response);
+        Some(events.iter().map(serialize_stream_event).collect())
+    }
+}
+
+/// Pure event-list builder — same logic as `replay_cached_chunks` but
+/// returns the typed events. Kept separate so the sequence shape is
+/// testable without round-tripping through SseEvent. Visibility is
+/// crate-local; outside callers should go through `replay_cached_chunks`.
+fn build_messages_replay_events(
+    response: &AnthropicMessagesResponse,
+) -> Vec<AnthropicStreamEvent> {
+    use crate::gateway::types::anthropic::{DeltaUsage, MessageDelta, MessageStartPayload, MessageStartUsage};
+
+    let mut events: Vec<AnthropicStreamEvent> =
+        Vec::with_capacity(3 + response.content.len() * 3);
+
+    let cache_creation = if response.usage.cache_creation_input_tokens > 0 {
+        Some(response.usage.cache_creation_input_tokens)
+    } else {
+        None
+    };
+    let cache_read = if response.usage.cache_read_input_tokens > 0 {
+        Some(response.usage.cache_read_input_tokens)
+    } else {
+        None
+    };
+
+    events.push(AnthropicStreamEvent::MessageStart {
+        message: MessageStartPayload {
+            id: response.id.clone(),
+            r#type: response.r#type.clone(),
+            role: response.role.clone(),
+            model: response.model.clone(),
+            usage: MessageStartUsage {
+                input_tokens: Some(response.usage.input_tokens),
+                output_tokens: Some(response.usage.output_tokens),
+                cache_creation_input_tokens: cache_creation,
+                cache_read_input_tokens: cache_read,
+                cache_creation: response.usage.cache_creation.clone(),
+            },
+        },
+    });
+
+    for (idx, block) in response.content.iter().enumerate() {
+        push_block_replay(&mut events, idx, block);
+    }
+
+    events.push(AnthropicStreamEvent::MessageDelta {
+        delta: MessageDelta {
+            stop_reason: response.stop_reason.clone(),
+            stop_sequence: response.stop_sequence.clone(),
+        },
+        usage: DeltaUsage {
+            output_tokens: Some(response.usage.output_tokens),
+            input_tokens: Some(response.usage.input_tokens),
+            cache_creation_input_tokens: cache_creation,
+            cache_read_input_tokens: cache_read,
+        },
+    });
+    events.push(AnthropicStreamEvent::MessageStop);
+
+    events
+}
+
+/// Expand one content block into its start/delta/stop replay events.
+/// Text and tool_use blocks emit a single delta carrying the full
+/// payload; image blocks emit no delta (the block shell already holds
+/// the source) — matches what callers see for upstream streams that
+/// happen to ship an image in one shot.
+fn push_block_replay(
+    events: &mut Vec<AnthropicStreamEvent>,
+    idx: usize,
+    block: &AnthropicContentBlock,
+) {
+    use crate::gateway::types::anthropic::ContentDelta;
+
+    match block {
+        AnthropicContentBlock::Text { text, cache_control } => {
+            // Start with an empty text shell so the delta is the only
+            // place text shows up — same shape upstreams use.
+            events.push(AnthropicStreamEvent::ContentBlockStart {
+                index: idx,
+                content_block: AnthropicContentBlock::Text {
+                    text: String::new(),
+                    cache_control: cache_control.clone(),
+                },
+            });
+            events.push(AnthropicStreamEvent::ContentBlockDelta {
+                index: idx,
+                delta: ContentDelta::TextDelta {
+                    text: text.clone(),
+                },
+            });
+            events.push(AnthropicStreamEvent::ContentBlockStop { index: idx });
+        }
+        AnthropicContentBlock::ToolUse {
+            id,
+            name,
+            input,
+            cache_control,
+        } => {
+            events.push(AnthropicStreamEvent::ContentBlockStart {
+                index: idx,
+                content_block: AnthropicContentBlock::ToolUse {
+                    id: id.clone(),
+                    name: name.clone(),
+                    input: serde_json::Value::Object(Default::default()),
+                    cache_control: cache_control.clone(),
+                },
+            });
+            // input_json_delta carries the serialized args as a single
+            // partial_json string. Clients reassemble by string-concat
+            // across all deltas — one delta = the whole thing.
+            if let Ok(partial_json) = serde_json::to_string(input) {
+                events.push(AnthropicStreamEvent::ContentBlockDelta {
+                    index: idx,
+                    delta: ContentDelta::InputJsonDelta { partial_json },
+                });
+            }
+            events.push(AnthropicStreamEvent::ContentBlockStop { index: idx });
+        }
+        // Image / tool_result blocks are never in an *assistant*
+        // response in practice. Emit the block as-is via start/stop
+        // so a future caller doesn't get silently dropped.
+        other => {
+            events.push(AnthropicStreamEvent::ContentBlockStart {
+                index: idx,
+                content_block: other.clone(),
+            });
+            events.push(AnthropicStreamEvent::ContentBlockStop { index: idx });
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use crate::gateway::types::anthropic::{
+        AnthropicCacheCreation, AnthropicUsage, ContentDelta,
+    };
+
+    fn base_response() -> AnthropicMessagesResponse {
+        AnthropicMessagesResponse {
+            id: "msg_1".into(),
+            r#type: "message".into(),
+            role: "assistant".into(),
+            content: vec![],
+            model: "claude-sonnet-4-6".into(),
+            stop_reason: Some("end_turn".into()),
+            stop_sequence: None,
+            usage: AnthropicUsage {
+                input_tokens: 7,
+                output_tokens: 11,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation: None,
+            },
+        }
+    }
+
+    #[test]
+    fn replay_emits_canonical_sequence_for_text_only_response() {
+        let mut resp = base_response();
+        resp.content = vec![AnthropicContentBlock::Text {
+            text: "hello world".into(),
+            cache_control: None,
+        }];
+        let events = build_messages_replay_events(&resp);
+        assert_eq!(events.len(), 6, "start + start/delta/stop + delta + stop");
+        assert!(matches!(events[0], AnthropicStreamEvent::MessageStart { .. }));
+        assert!(matches!(
+            events[1],
+            AnthropicStreamEvent::ContentBlockStart { index: 0, .. }
+        ));
+        match &events[2] {
+            AnthropicStreamEvent::ContentBlockDelta {
+                index: 0,
+                delta: ContentDelta::TextDelta { text },
+            } => assert_eq!(text, "hello world"),
+            other => panic!("expected text delta at 2, got {other:?}"),
+        }
+        assert!(matches!(
+            events[3],
+            AnthropicStreamEvent::ContentBlockStop { index: 0 }
+        ));
+        assert!(matches!(events[4], AnthropicStreamEvent::MessageDelta { .. }));
+        assert!(matches!(events[5], AnthropicStreamEvent::MessageStop));
+    }
+
+    #[test]
+    fn replay_includes_message_delta_with_stop_reason() {
+        let resp = base_response();
+        let events = build_messages_replay_events(&resp);
+        // Empty content → start, message_delta, stop.
+        assert_eq!(events.len(), 3);
+        match &events[1] {
+            AnthropicStreamEvent::MessageDelta { delta, usage } => {
+                assert_eq!(delta.stop_reason.as_deref(), Some("end_turn"));
+                assert_eq!(usage.input_tokens, Some(7));
+                assert_eq!(usage.output_tokens, Some(11));
+            }
+            other => panic!("expected message_delta at 1, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_tool_use_block_emits_input_json_delta() {
+        let mut resp = base_response();
+        resp.content = vec![AnthropicContentBlock::ToolUse {
+            id: "tu_1".into(),
+            name: "get_weather".into(),
+            input: serde_json::json!({"city": "SF"}),
+            cache_control: None,
+        }];
+        let events = build_messages_replay_events(&resp);
+        // start + (start, delta, stop) + delta + stop
+        assert_eq!(events.len(), 6);
+        // Shell carries the tool id+name but empty input.
+        match &events[1] {
+            AnthropicStreamEvent::ContentBlockStart {
+                index: 0,
+                content_block: AnthropicContentBlock::ToolUse { id, name, input, .. },
+            } => {
+                assert_eq!(id, "tu_1");
+                assert_eq!(name, "get_weather");
+                assert_eq!(input, &serde_json::json!({}));
+            }
+            other => panic!("expected tool_use shell at 1, got {other:?}"),
+        }
+        // Delta carries the full input as a single partial_json string.
+        match &events[2] {
+            AnthropicStreamEvent::ContentBlockDelta {
+                index: 0,
+                delta: ContentDelta::InputJsonDelta { partial_json },
+            } => {
+                let parsed: serde_json::Value = serde_json::from_str(partial_json).unwrap();
+                assert_eq!(parsed, serde_json::json!({"city": "SF"}));
+            }
+            other => panic!("expected input_json_delta at 2, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_propagates_cache_token_counts() {
+        let mut resp = base_response();
+        resp.usage.cache_creation_input_tokens = 3;
+        resp.usage.cache_read_input_tokens = 5;
+        resp.usage.cache_creation = Some(AnthropicCacheCreation {
+            ephemeral_5m_input_tokens: Some(3),
+            ephemeral_1h_input_tokens: None,
+        });
+        let events = build_messages_replay_events(&resp);
+        match &events[0] {
+            AnthropicStreamEvent::MessageStart { message } => {
+                assert_eq!(message.usage.cache_creation_input_tokens, Some(3));
+                assert_eq!(message.usage.cache_read_input_tokens, Some(5));
+                assert!(message.usage.cache_creation.is_some());
+            }
+            other => panic!("expected message_start at 0, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_via_replay_cached_chunks_round_trip() {
+        let resp = base_response();
+        let body = serde_json::to_value(&resp).unwrap();
+        let chunks = MessagesAdapter::replay_cached_chunks(&body).expect("Some");
+        // 3 events (start + delta + stop) → 3 SSE chunks.
+        assert_eq!(chunks.len(), 3);
+    }
+}

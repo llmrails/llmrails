@@ -1,0 +1,538 @@
+mod span_attributes;
+mod types;
+
+use axum::response::sse::Event as SseEvent;
+use fastrace::Span;
+use reqwest::Url;
+use span_attributes::{
+    StreamOutputCollector, chunk_span_properties, event_starts_output, request_span_properties,
+    response_span_properties,
+};
+pub use types::ResponsesError;
+
+use crate::{
+    gateway::{
+        error::GatewayError,
+        formats::ResponsesApiFormat,
+        traits::{ChatFormat, ProviderCapabilities},
+        types::{
+            common::Usage,
+            openai::responses::{
+                ResponsesApiRequest, ResponsesApiResponse, ResponsesApiStreamEvent,
+                ResponsesInput, ResponsesInputItem, ResponsesOutputContent, ResponsesOutputItem,
+                ResponsesTool,
+            },
+        },
+    },
+    mcp::ResolvedTool,
+    proxy::handlers::format_handler::{FormatHandlerAdapter, PendingToolCall, ToolCallOutcome},
+};
+
+fn serialize_stream_event(event: &ResponsesApiStreamEvent) -> SseEvent {
+    let mut sse_event =
+        SseEvent::default().data(ResponsesApiFormat::serialize_chunk_payload(event));
+
+    if let Some(event_type) = ResponsesApiFormat::sse_event_type(event) {
+        sse_event = sse_event.event(event_type);
+    }
+
+    sse_event
+}
+
+pub(crate) struct ResponsesAdapter;
+
+impl FormatHandlerAdapter for ResponsesAdapter {
+    type Format = ResponsesApiFormat;
+    type Request = ResponsesApiRequest;
+    type Response = ResponsesApiResponse;
+    type StreamChunk = ResponsesApiStreamEvent;
+    type Error = ResponsesError;
+    type Collector = StreamOutputCollector;
+
+    fn span_name() -> &'static str {
+        "llmrails.llm.responses"
+    }
+
+    fn missing_model_error() -> Self::Error {
+        ResponsesError::MissingModelInContext
+    }
+
+    fn set_model(request: &mut Self::Request, model: String) {
+        request.model = model;
+    }
+
+    fn is_streaming(request: &Self::Request) -> bool {
+        request.stream.unwrap_or(false)
+    }
+
+    fn set_streaming(request: &mut Self::Request, streaming: bool) {
+        request.stream = Some(streaming);
+    }
+
+    fn inject_mcp_tools(request: &mut Self::Request, tools: &[ResolvedTool]) {
+        if tools.is_empty() {
+            return;
+        }
+        let existing_names: std::collections::HashSet<String> = request
+            .tools
+            .as_deref()
+            .map(|ts| {
+                ts.iter()
+                    .filter_map(|t| match t {
+                        ResponsesTool::Function { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut bag = request.tools.take().unwrap_or_default();
+        for r in tools {
+            if existing_names.contains(&r.tool.name) {
+                continue;
+            }
+            bag.push(ResponsesTool::Function {
+                name: r.tool.name.clone(),
+                description: r.tool.description.clone(),
+                parameters: r.tool.input_schema.clone(),
+                strict: None,
+            });
+        }
+        request.tools = Some(bag);
+    }
+
+    fn extract_and_record_tool_calls(
+        request: &mut Self::Request,
+        response: &Self::Response,
+    ) -> Vec<PendingToolCall> {
+        let pending: Vec<PendingToolCall> = response
+            .output
+            .iter()
+            .filter_map(|item| match item {
+                ResponsesOutputItem::FunctionCall {
+                    call_id,
+                    name,
+                    arguments,
+                    ..
+                } => {
+                    let args = serde_json::from_str::<serde_json::Value>(arguments)
+                        .unwrap_or(serde_json::Value::Object(Default::default()));
+                    Some(PendingToolCall {
+                        id: call_id.clone(),
+                        name: name.clone(),
+                        arguments: args,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        // The Responses API tracks turns as a flat list of input
+        // items. Promote the existing input to Items form so the next
+        // turn can append the function_call_output rows. A plain-text
+        // input becomes a single user message.
+        let placeholder = ResponsesInput::Text(String::new());
+        let current = std::mem::replace(&mut request.input, placeholder);
+        let items = match current {
+            ResponsesInput::Items(v) => v,
+            ResponsesInput::Text(t) if t.is_empty() => Vec::new(),
+            ResponsesInput::Text(t) => vec![ResponsesInputItem::Message {
+                role: "user".to_string(),
+                content: crate::gateway::types::openai::responses::ResponsesContent::Text(t),
+            }],
+        };
+        request.input = ResponsesInput::Items(items);
+        pending
+    }
+
+    fn append_tool_results(request: &mut Self::Request, results: &[ToolCallOutcome]) {
+        // After extract_and_record_tool_calls runs, input is always
+        // Items. Push the function_call_output rows in.
+        let placeholder = ResponsesInput::Text(String::new());
+        let current = std::mem::replace(&mut request.input, placeholder);
+        let mut items = match current {
+            ResponsesInput::Items(v) => v,
+            ResponsesInput::Text(t) if t.is_empty() => Vec::new(),
+            ResponsesInput::Text(t) => vec![ResponsesInputItem::Message {
+                role: "user".to_string(),
+                content: crate::gateway::types::openai::responses::ResponsesContent::Text(t),
+            }],
+        };
+        for r in results {
+            let body = if r.is_error {
+                format!("[tool error] {}", r.content)
+            } else {
+                r.content.clone()
+            };
+            items.push(ResponsesInputItem::FunctionCallOutput {
+                call_id: r.call_id.clone(),
+                output: body,
+            });
+        }
+        request.input = ResponsesInput::Items(items);
+    }
+
+    fn request_span_properties(
+        request: &Self::Request,
+        provider: &dyn ProviderCapabilities,
+        base_url: Option<&Url>,
+    ) -> Vec<(String, String)> {
+        request_span_properties(request, provider, base_url)
+    }
+
+    fn response_span_properties(response: &Self::Response, usage: &Usage) -> Vec<(String, String)> {
+        response_span_properties(response, usage)
+    }
+
+    fn apply_chunk_span_properties(span: &Span, chunk: &Self::StreamChunk, _is_first_item: bool) {
+        span.add_properties(|| chunk_span_properties(chunk));
+    }
+
+    fn starts_output(chunk: &Self::StreamChunk) -> bool {
+        event_starts_output(chunk)
+    }
+
+    fn record_stream_item(collector: &mut Self::Collector, chunk: &Self::StreamChunk) {
+        collector.record_event(chunk);
+    }
+
+    fn output_message_span_properties(collector: &Self::Collector) -> Vec<(String, String)> {
+        collector.output_message_span_properties()
+    }
+
+    fn assembled_response_text(collector: &Self::Collector) -> Option<String> {
+        collector.assembled_text()
+    }
+
+    fn serialize_stream_item(chunk: &Self::StreamChunk) -> SseEvent {
+        serialize_stream_event(chunk)
+    }
+
+    fn stream_error_event(error: &GatewayError) -> Option<SseEvent> {
+        Some(serialize_stream_event(&ResponsesApiStreamEvent::Error {
+            message: error.to_string(),
+        }))
+    }
+
+    /// Replay a complete `ResponsesApiResponse` as the canonical
+    /// `response.created` → per-item `output_item.added` / content /
+    /// `output_item.done` → `response.completed` event sequence. Used
+    /// by the MCP M3c downgrade path so streaming-MCP requests on
+    /// `/v1/responses` get native SSE; future response-cache replay
+    /// for `/v1/responses` will use the same hook.
+    fn replay_cached_chunks(response_body: &serde_json::Value) -> Option<Vec<SseEvent>> {
+        let response: ResponsesApiResponse =
+            serde_json::from_value(response_body.clone()).ok()?;
+        let events = build_responses_replay_events(&response);
+        Some(events.iter().map(serialize_stream_event).collect())
+    }
+}
+
+/// Pure event-list builder — testable without round-tripping through
+/// SseEvent. Visibility is crate-local; outside callers should go
+/// through `replay_cached_chunks`.
+fn build_responses_replay_events(
+    response: &ResponsesApiResponse,
+) -> Vec<ResponsesApiStreamEvent> {
+    let in_progress = ResponsesApiResponse {
+        status: "in_progress".to_string(),
+        output: Vec::new(),
+        ..response.clone()
+    };
+
+    let mut events: Vec<ResponsesApiStreamEvent> =
+        Vec::with_capacity(3 + response.output.len() * 4 + 16);
+
+    events.push(ResponsesApiStreamEvent::ResponseCreated {
+        response: in_progress.clone(),
+    });
+    events.push(ResponsesApiStreamEvent::ResponseInProgress {
+        response: in_progress,
+    });
+
+    for (out_idx, item) in response.output.iter().enumerate() {
+        push_output_item_replay(&mut events, out_idx, item);
+    }
+
+    events.push(ResponsesApiStreamEvent::ResponseCompleted {
+        response: response.clone(),
+    });
+    events
+}
+
+/// Expand one output item into its added/content/done replay events.
+/// Messages stream a single-delta-per-content-part shape; function
+/// calls stream the arguments string in one delta + done. Each item
+/// is bracketed by `output_item.added` (shell with empty payload) and
+/// `output_item.done` (full payload).
+fn push_output_item_replay(
+    events: &mut Vec<ResponsesApiStreamEvent>,
+    out_idx: usize,
+    item: &ResponsesOutputItem,
+) {
+    match item {
+        ResponsesOutputItem::Message {
+            id,
+            role,
+            content,
+            status,
+        } => {
+            // Shell with empty content, status carried through so the
+            // client sees the same lifecycle the upstream would emit.
+            let shell = ResponsesOutputItem::Message {
+                id: id.clone(),
+                role: role.clone(),
+                content: Vec::new(),
+                status: "in_progress".to_string(),
+            };
+            events.push(ResponsesApiStreamEvent::OutputItemAdded {
+                output_index: out_idx,
+                item: shell,
+            });
+
+            for (c_idx, part) in content.iter().enumerate() {
+                let ResponsesOutputContent::OutputText { text } = part;
+                // Shell first (empty text), then the full delta, then
+                // a "done" with the assembled text — exactly mirrors
+                // what an upstream emits for a one-shot reply.
+                events.push(ResponsesApiStreamEvent::ContentPartAdded {
+                    output_index: out_idx,
+                    content_index: c_idx,
+                    part: ResponsesOutputContent::OutputText {
+                        text: String::new(),
+                    },
+                });
+                events.push(ResponsesApiStreamEvent::OutputTextDelta {
+                    output_index: out_idx,
+                    content_index: c_idx,
+                    delta: text.clone(),
+                });
+                events.push(ResponsesApiStreamEvent::OutputTextDone {
+                    output_index: out_idx,
+                    content_index: c_idx,
+                    text: text.clone(),
+                });
+                events.push(ResponsesApiStreamEvent::ContentPartDone {
+                    output_index: out_idx,
+                    content_index: c_idx,
+                    part: part.clone(),
+                });
+            }
+
+            // Done event ships the final assembled item with its
+            // real status.
+            events.push(ResponsesApiStreamEvent::OutputItemDone {
+                output_index: out_idx,
+                item: ResponsesOutputItem::Message {
+                    id: id.clone(),
+                    role: role.clone(),
+                    content: content.clone(),
+                    status: status.clone(),
+                },
+            });
+        }
+        ResponsesOutputItem::FunctionCall {
+            id,
+            call_id,
+            name,
+            arguments,
+            status,
+        } => {
+            let shell = ResponsesOutputItem::FunctionCall {
+                id: id.clone(),
+                call_id: call_id.clone(),
+                name: name.clone(),
+                arguments: String::new(),
+                status: "in_progress".to_string(),
+            };
+            events.push(ResponsesApiStreamEvent::OutputItemAdded {
+                output_index: out_idx,
+                item: shell,
+            });
+            // One delta carrying the entire argument string + a done
+            // — clients concatenate deltas, so this is equivalent to
+            // receiving the upstream's stream in one chunk.
+            events.push(ResponsesApiStreamEvent::FunctionCallArgumentsDelta {
+                output_index: out_idx,
+                delta: arguments.clone(),
+            });
+            events.push(ResponsesApiStreamEvent::FunctionCallArgumentsDone {
+                output_index: out_idx,
+                arguments: arguments.clone(),
+            });
+            events.push(ResponsesApiStreamEvent::OutputItemDone {
+                output_index: out_idx,
+                item: ResponsesOutputItem::FunctionCall {
+                    id: id.clone(),
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                    status: status.clone(),
+                },
+            });
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use crate::gateway::types::openai::responses::ResponsesUsage;
+
+    fn base_response() -> ResponsesApiResponse {
+        ResponsesApiResponse {
+            id: "resp_1".into(),
+            object: "response".into(),
+            created_at: 0,
+            model: "gpt-5".into(),
+            output: vec![],
+            status: "completed".into(),
+            usage: ResponsesUsage {
+                input_tokens: 7,
+                output_tokens: 11,
+                total_tokens: 18,
+            },
+            metadata: None,
+            previous_response_id: None,
+        }
+    }
+
+    #[test]
+    fn replay_empty_response_emits_created_inprogress_completed() {
+        let resp = base_response();
+        let events = build_responses_replay_events(&resp);
+        assert_eq!(events.len(), 3);
+        match &events[0] {
+            ResponsesApiStreamEvent::ResponseCreated { response } => {
+                assert_eq!(response.status, "in_progress");
+                assert!(response.output.is_empty());
+            }
+            other => panic!("expected ResponseCreated, got {other:?}"),
+        }
+        assert!(matches!(
+            events[1],
+            ResponsesApiStreamEvent::ResponseInProgress { .. }
+        ));
+        match &events[2] {
+            ResponsesApiStreamEvent::ResponseCompleted { response } => {
+                assert_eq!(response.status, "completed");
+            }
+            other => panic!("expected ResponseCompleted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_message_item_emits_text_lifecycle() {
+        let mut resp = base_response();
+        resp.output = vec![ResponsesOutputItem::Message {
+            id: "msg_1".into(),
+            role: "assistant".into(),
+            content: vec![ResponsesOutputContent::OutputText {
+                text: "hi".into(),
+            }],
+            status: "completed".into(),
+        }];
+        let events = build_responses_replay_events(&resp);
+        // created + in_progress + (output_item.added + content_part.added + delta + done + content_part.done + output_item.done) + completed
+        assert_eq!(events.len(), 9);
+        // Output item shell (in_progress status, empty content).
+        match &events[2] {
+            ResponsesApiStreamEvent::OutputItemAdded {
+                output_index: 0,
+                item:
+                    ResponsesOutputItem::Message {
+                        content, status, ..
+                    },
+            } => {
+                assert!(content.is_empty());
+                assert_eq!(status, "in_progress");
+            }
+            other => panic!("expected OutputItemAdded shell, got {other:?}"),
+        }
+        // Text delta carries the full text.
+        match &events[4] {
+            ResponsesApiStreamEvent::OutputTextDelta {
+                output_index: 0,
+                content_index: 0,
+                delta,
+            } => assert_eq!(delta, "hi"),
+            other => panic!("expected OutputTextDelta, got {other:?}"),
+        }
+        // Output item done carries the final assembled content + completed status.
+        match &events[7] {
+            ResponsesApiStreamEvent::OutputItemDone {
+                output_index: 0,
+                item:
+                    ResponsesOutputItem::Message {
+                        content, status, ..
+                    },
+            } => {
+                assert_eq!(content.len(), 1);
+                assert_eq!(status, "completed");
+            }
+            other => panic!("expected OutputItemDone, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_function_call_emits_arguments_delta_and_done() {
+        let mut resp = base_response();
+        resp.output = vec![ResponsesOutputItem::FunctionCall {
+            id: "fc_1".into(),
+            call_id: "call_1".into(),
+            name: "get_weather".into(),
+            arguments: "{\"city\":\"SF\"}".into(),
+            status: "completed".into(),
+        }];
+        let events = build_responses_replay_events(&resp);
+        // created + in_progress + (added + delta + done + done) + completed
+        assert_eq!(events.len(), 7);
+        // Function-call shell with empty arguments.
+        match &events[2] {
+            ResponsesApiStreamEvent::OutputItemAdded {
+                output_index: 0,
+                item: ResponsesOutputItem::FunctionCall { arguments, status, .. },
+            } => {
+                assert!(arguments.is_empty());
+                assert_eq!(status, "in_progress");
+            }
+            other => panic!("expected FunctionCall shell, got {other:?}"),
+        }
+        match &events[3] {
+            ResponsesApiStreamEvent::FunctionCallArgumentsDelta {
+                output_index: 0,
+                delta,
+            } => assert_eq!(delta, "{\"city\":\"SF\"}"),
+            other => panic!("expected FunctionCallArgumentsDelta, got {other:?}"),
+        }
+        match &events[4] {
+            ResponsesApiStreamEvent::FunctionCallArgumentsDone {
+                output_index: 0,
+                arguments,
+            } => assert_eq!(arguments, "{\"city\":\"SF\"}"),
+            other => panic!("expected FunctionCallArgumentsDone, got {other:?}"),
+        }
+        // Final done carries the full arguments.
+        match &events[5] {
+            ResponsesApiStreamEvent::OutputItemDone {
+                output_index: 0,
+                item: ResponsesOutputItem::FunctionCall { arguments, status, .. },
+            } => {
+                assert_eq!(arguments, "{\"city\":\"SF\"}");
+                assert_eq!(status, "completed");
+            }
+            other => panic!("expected OutputItemDone, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replay_round_trip_via_replay_cached_chunks() {
+        let resp = base_response();
+        let body = serde_json::to_value(&resp).unwrap();
+        let chunks = ResponsesAdapter::replay_cached_chunks(&body).expect("Some");
+        // 3 events (created + in_progress + completed) → 3 SSE chunks.
+        assert_eq!(chunks.len(), 3);
+    }
+}

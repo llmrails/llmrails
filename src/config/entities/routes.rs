@@ -1,0 +1,349 @@
+//! Route entity: a named ordered list of model attempts plus a retry
+//! policy. The proxy resolves a request's `model` string by first
+//! looking up a [`Route`] by that name, then walking
+//! [`Route::attempts`] in order until one succeeds.
+//!
+//! Routes are independent etcd resources; they do **not** replace
+//! [`crate::config::entities::Model`]. A request body's `model` field
+//! can match either a Route name or a Model name — Routes take
+//! precedence when both exist (see [`crate::config::entities::ResourceRegistry::resolve_attempts`]).
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::{ConfigProvider, EntityStore, IndexFn, ResourceEntry};
+use crate::utils::jsonschema::format_evaluation_error;
+
+static SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("routes-schema.json"))
+        .expect("Invalid JSON document for Route schema")
+});
+pub static SCHEMA_VALIDATOR: LazyLock<jsonschema::Validator> =
+    LazyLock::new(|| jsonschema::validator_for(&SCHEMA).expect("Invalid JSON schema for Route"));
+
+/// Strategy controlling how [`Route::attempts`] is consumed when more
+/// than one attempt is configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteStrategy {
+    /// Try attempts in declared order. Use this for primary +
+    /// progressive fallback.
+    #[default]
+    Fallback,
+    /// Choose an initial attempt by weighted random selection, then
+    /// fall back through the remaining attempts in declared order on
+    /// retryable failures.
+    Weighted,
+}
+
+/// One attempt in a Route's attempt list.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RouteAttempt {
+    /// Name of a configured [`Model`](crate::config::entities::Model).
+    pub model_name: String,
+    /// Relative weight for [`RouteStrategy::Weighted`]. Ignored for
+    /// the `Fallback` strategy. Missing or zero is treated as "do not
+    /// pick first".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u32>,
+}
+
+/// Retry policy for the attempt loop. `retry_on` is a stable subset of
+/// [`llmrails_core::error::ProviderErrorClass`] strings; anything not in
+/// the list halts the loop and propagates the error.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RouteRetryPolicy {
+    /// Maximum number of upstream attempts (including the first).
+    /// Defaults to `attempts.len()`. Capped by `attempts.len()` at
+    /// runtime regardless.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u32>,
+
+    /// Error classes that trigger a fall-through to the next attempt.
+    /// If absent, a sensible default is used (see
+    /// [`RouteRetryPolicy::effective_retry_on`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_on: Option<Vec<String>>,
+}
+
+impl RouteRetryPolicy {
+    /// Default set of retryable error classes when the route does not
+    /// override the list.
+    pub fn default_retry_on() -> &'static [&'static str] {
+        &[
+            "rate_limited",
+            "upstream_server_error",
+            "network",
+            "timeout",
+        ]
+    }
+
+    /// The retry-on list to apply, falling back to the default when the
+    /// policy didn't specify one.
+    pub fn effective_retry_on(&self) -> Vec<String> {
+        match &self.retry_on {
+            Some(list) => list.clone(),
+            None => Self::default_retry_on()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Route {
+    pub name: String,
+
+    #[serde(default, skip_serializing_if = "is_default_strategy")]
+    pub strategy: RouteStrategy,
+
+    pub attempts: Vec<RouteAttempt>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_policy: Option<RouteRetryPolicy>,
+
+    /// Response caching for this route. When `None`, responses are
+    /// never cached. See [`RouteCacheConfig`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<RouteCacheConfig>,
+
+    /// Guardrail rules applied to input prompts and / or output
+    /// content. See [`RouteGuardrails`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<RouteGuardrails>,
+
+    /// Names of [`super::McpToolGroup`]s whose servers' cached tools
+    /// are injected into the request's `tools` field before forwarding
+    /// upstream. Empty / absent means MCP is disabled for this route.
+    /// Tool names from multiple groups are merged; the first
+    /// occurrence wins on collision (deterministic ordering by group
+    /// name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_tool_groups: Vec<String>,
+
+    /// When `true`, streaming requests on this route keep streaming
+    /// end-to-end across MCP tool-call iterations — chunks flow to
+    /// the client as they arrive from the upstream, the tool loop
+    /// runs in-band between turns, and the SSE stream is spliced
+    /// back together transparently. When `false` (the default) the
+    /// gateway downgrades the upstream call to non-streaming under
+    /// the hood and replays the final response as SSE — correct but
+    /// costs time-to-first-byte. Only honoured by adapters that
+    /// implement streaming passthrough (chat-completions today).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mcp_streaming_passthrough: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Per-route response cache settings. Caching is opt-in: an absent
+/// `cache` field on the [`Route`] means the proxy never stores or
+/// looks up cached responses for it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RouteCacheConfig {
+    /// Master switch. When `false`, the route is treated as if no
+    /// cache config existed.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// Time-to-live for cached responses in seconds. Defaults to
+    /// 300 (five minutes) when unspecified.
+    #[serde(default = "default_ttl_seconds")]
+    pub ttl_seconds: u64,
+
+    /// Top-level fields in the request body to strip before hashing
+    /// — e.g. `["user", "metadata"]` so requests that differ only in
+    /// caller-bookkeeping fields share a cache entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_fields: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_ttl_seconds() -> u64 {
+    300
+}
+
+/// Per-route guardrail policy.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, Default)]
+pub struct RouteGuardrails {
+    /// Rules applied to inbound prompts before the upstream call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input: Vec<GuardrailRule>,
+
+    /// Rules applied to outbound completions after the upstream call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output: Vec<GuardrailRule>,
+}
+
+/// A single guardrail rule. Tagged by `kind`; each kind reads
+/// different optional fields.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GuardrailRule {
+    /// Reject the request when the captured text matches this regex.
+    RegexBlock {
+        pattern: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Replace built-in PII categories (email, ssn, credit_card,
+    /// phone, ipv4) with `[REDACTED]`. `categories` defaults to all
+    /// when absent.
+    PiiRedact {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        categories: Vec<String>,
+    },
+    /// Block when the captured text exceeds this many UTF-8 bytes.
+    MaxTokens { max_tokens: u32 },
+    /// Delegate to OpenAI's `/v1/moderations` on the named provider.
+    /// Blocks the request when any category is flagged.
+    OpenAiModeration { provider_id: String },
+    /// Delegate to AWS Bedrock's `ApplyGuardrail` API. Credentials
+    /// are inlined; `Debug` redacts them.
+    Bedrock(crate::guardrails::BedrockGuardrailConfig),
+}
+
+fn is_default_strategy(s: &RouteStrategy) -> bool {
+    *s == RouteStrategy::Fallback
+}
+
+fn validate(key: &str, value: &Route) -> Result<(), String> {
+    let evaluation = SCHEMA_VALIDATOR.evaluate(
+        &serde_json::to_value(value)
+            .map_err(|e| format!("Failed to serialize route for validation: {}", e))?,
+    );
+    if !evaluation.flag().valid {
+        return Err(format!(
+            r#"JSON schema validation error on route "{key}": {}"#,
+            format_evaluation_error(&evaluation)
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct RoutesStore {
+    store: EntityStore<Route>,
+}
+
+static INDEX_FNS: &[IndexFn<Route>] = &[("by_name", |r: &Route| Some(r.name.clone()))];
+
+impl RoutesStore {
+    pub async fn new(provider: Arc<dyn ConfigProvider + Send + Sync>) -> Self {
+        Self {
+            store: EntityStore::new(provider, "/routes/", "routes", Some(validate), INDEX_FNS)
+                .await,
+        }
+    }
+
+    pub fn list(&self) -> Arc<HashMap<String, ResourceEntry<Route>>> {
+        self.store.list()
+    }
+
+    pub fn get_by_name(&self, name: &str) -> Option<ResourceEntry<Route>> {
+        self.store.get_by_secondary("by_name", name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    use super::{SCHEMA, SCHEMA_VALIDATOR, format_evaluation_error};
+
+    #[test]
+    fn schema_is_valid() {
+        assert!(jsonschema::meta::is_valid(&SCHEMA));
+    }
+
+    #[rstest::rstest]
+    #[case::ok_minimal(json!({
+        "name": "smart",
+        "attempts": [{"model_name": "gpt-4o"}]
+    }), true, None)]
+    #[case::ok_with_fallbacks(json!({
+        "name": "smart",
+        "strategy": "fallback",
+        "attempts": [
+            {"model_name": "gpt-4o"},
+            {"model_name": "claude-sonnet-4"}
+        ],
+        "retry_policy": {"max_attempts": 2, "retry_on": ["timeout"]}
+    }), true, None)]
+    #[case::ok_weighted(json!({
+        "name": "split",
+        "strategy": "weighted",
+        "attempts": [
+            {"model_name": "gpt-4o", "weight": 70},
+            {"model_name": "claude-sonnet-4", "weight": 30}
+        ]
+    }), true, None)]
+    #[case::missing_attempts(json!({
+        "name": "x"
+    }), false, Some(r#"property "/" validation failed: "attempts" is a required property"#.to_string()))]
+    #[case::empty_attempts(json!({
+        "name": "x",
+        "attempts": []
+    }), false, Some(r#"property "/attempts" validation failed: [] has less than 1 item"#.to_string()))]
+    #[case::bad_strategy(json!({
+        "name": "x",
+        "strategy": "round_robin",
+        "attempts": [{"model_name": "m"}]
+    }), false, Some(r#"property "/strategy" validation failed: "round_robin" is not one of "fallback" or "weighted""#.to_string()))]
+    #[case::extra_field_rejected(json!({
+        "name": "x",
+        "attempts": [{"model_name": "m"}],
+        "extra": "no"
+    }), false, Some(r#"property "/" validation failed: Additional properties are not allowed ('extra' was unexpected)"#.to_string()))]
+    fn schema_cases(
+        #[case] input: serde_json::Value,
+        #[case] ok: bool,
+        #[case] expected_error: Option<String>,
+    ) {
+        let evaluation = SCHEMA_VALIDATOR.evaluate(&input);
+        assert_eq!(evaluation.flag().valid, ok, "unexpected evaluation result");
+        if !ok {
+            assert_eq!(
+                format_evaluation_error(&evaluation),
+                expected_error.unwrap(),
+            );
+        }
+    }
+
+    #[test]
+    fn deserialize_route_preserves_strategy_default() {
+        let r: super::Route = serde_json::from_value(json!({
+            "name": "smart",
+            "attempts": [{"model_name": "gpt-4o"}]
+        }))
+        .unwrap();
+        assert_eq!(r.strategy, super::RouteStrategy::Fallback);
+        assert_eq!(r.attempts.len(), 1);
+    }
+
+    #[test]
+    fn retry_policy_default_retry_on_includes_common_transient_errors() {
+        let policy = super::RouteRetryPolicy {
+            max_attempts: None,
+            retry_on: None,
+        };
+        let effective = policy.effective_retry_on();
+        assert!(effective.contains(&"timeout".to_string()));
+        assert!(effective.contains(&"network".to_string()));
+        assert!(effective.contains(&"upstream_server_error".to_string()));
+        assert!(effective.contains(&"rate_limited".to_string()));
+        assert!(!effective.contains(&"bad_request".to_string()));
+    }
+}

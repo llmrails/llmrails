@@ -1,0 +1,1202 @@
+{
+  "nav": {
+    "platform": "PLATFORM",
+    "general": "GENERAL",
+    "playground": "Playground",
+    "providers": "Providers",
+    "models": "Models",
+    "apiKeys": "API Keys",
+    "settings": "Settings",
+    "soon": "Soon",
+    "section": {
+      "platform": "PLATFORM",
+      "models": "MODELS",
+      "governance": "GOVERNANCE",
+      "observe": "OBSERVE",
+      "extensions": "EXTENSIONS",
+      "settings": "SETTINGS"
+    },
+    "dashboard": "Dashboard",
+    "modelCatalog": "Model Catalog",
+    "modelLimits": "Model Limits",
+    "routingRules": "Routing Rules",
+    "governance": "Governance",
+    "virtualKeys": "Virtual Keys",
+    "customers": "Customers",
+    "teams": "Teams",
+    "businessUnits": "Business Units",
+    "users": "Users",
+    "accessProfiles": "Access Profiles",
+    "rbac": "Roles & Permissions",
+    "scim": "User Provisioning",
+    "guardrails": "Guardrails",
+    "guardrailsConfiguration": "Configuration",
+    "guardrailsProviders": "Providers",
+    "mcp": "MCP Gateway",
+    "mcpRegistry": "Catalog",
+    "mcpToolGroups": "Tool Groups",
+    "mcpSettings": "Settings",
+    "mcpLogs": "Logs",
+    "observability": "Observability",
+    "llmLogs": "LLM Logs",
+    "auditLogs": "Audit Logs",
+    "budgets": "Budgets",
+    "webhooks": "Webhooks",
+    "spend": "Spend",
+    "customPricing": "Custom Pricing",
+    "plugins": "Plugins",
+    "promptRepo": "Prompt Repository",
+    "settingsGeneral": "General",
+    "cluster": "Cluster",
+    "caching": "Caching",
+    "compatibility": "Compatibility",
+    "logging": "Logging",
+    "performance": "Performance",
+    "security": "Security"
+  },
+  "stub": {
+    "comingSoon": "Coming soon",
+    "notWiredYet": "This page is part of the planned feature set but is not wired to a backend yet.",
+    "dashboard.title": "Dashboard",
+    "dashboard.description": "An overview of traffic, usage, and health across providers and keys.",
+    "modelLimits.title": "Model Limits",
+    "modelLimits.description": "Per-model concurrency, RPM, and TPM caps.",
+    "routingRules.title": "Routing Rules",
+    "routingRules.description": "Adaptive routing across providers — fallbacks, A/B splits, and weighted load balancing.",
+    "customers.title": "Customers",
+    "customers.description": "Manage customer organizations and link them to virtual keys and budgets.",
+    "teams.title": "Teams",
+    "teams.description": "Organize users into teams with shared keys and limits.",
+    "businessUnits.title": "Business Units",
+    "businessUnits.description": "Higher-level grouping for chargeback and reporting.",
+    "users.title": "Users",
+    "users.description": "Manage admin and developer users for the gateway.",
+    "accessProfiles.title": "Access Profiles",
+    "accessProfiles.description": "Bundle permissions for roles into reusable profiles.",
+    "rbac.title": "Roles & Permissions",
+    "rbac.description": "Fine-grained role-based access control for the admin and proxy APIs.",
+    "scim.title": "User Provisioning",
+    "scim.description": "SCIM-based user and group provisioning.",
+    "guardrailsConfiguration.title": "Guardrails Configuration",
+    "guardrailsConfiguration.description": "Content filtering, PII redaction, and safety rules applied to requests and responses.",
+    "guardrailsProviders.title": "Guardrails Providers",
+    "guardrailsProviders.description": "Configure third-party guardrail providers.",
+    "mcpRegistry.title": "MCP Catalog",
+    "mcpRegistry.description": "Browse and connect MCP servers exposed through the gateway.",
+    "mcpToolGroups.title": "Tool Groups",
+    "mcpToolGroups.description": "Group MCP tools and expose curated bundles to clients.",
+    "mcpSettings.title": "MCP Settings",
+    "mcpSettings.description": "Global MCP gateway configuration.",
+    "mcpLogs.title": "MCP Logs",
+    "mcpLogs.description": "Tool invocation logs and traces.",
+    "observability.title": "Observability",
+    "observability.description": "Metrics, traces, and SLO views for proxy and admin traffic.",
+    "llmLogs.title": "LLM Logs",
+    "llmLogs.description": "Per-request logs with prompts, completions, latency, and token usage.",
+    "auditLogs.title": "Audit Logs",
+    "auditLogs.description": "Admin actions, key rotations, and configuration changes.",
+    "customPricing.title": "Custom Pricing",
+    "customPricing.description": "Override per-model token pricing for chargeback and budgeting.",
+    "plugins.title": "Plugins",
+    "plugins.description": "Extend the gateway with custom request/response plugins.",
+    "promptRepo.title": "Prompt Repository",
+    "promptRepo.description": "Versioned prompt templates shared across applications.",
+    "cluster.title": "Cluster",
+    "cluster.description": "Inspect cluster topology, etcd state, and node health.",
+    "caching.title": "Caching",
+    "caching.description": "Response and embedding cache configuration.",
+    "compatibility.title": "Compatibility",
+    "compatibility.description": "Cross-provider request/response shape conversion settings.",
+    "logging.title": "Logging",
+    "logging.description": "Log retention, sampling, and shipping destinations.",
+    "performance.title": "Performance Tuning",
+    "performance.description": "Concurrency, buffer sizes, and timeouts.",
+    "security.title": "Security",
+    "security.description": "Auth modes, TLS, and admin access policy."
+  },
+  "sidebar": {
+    "appName": "llmrails",
+    "adminUser": "Admin User",
+    "apiKeySet": "API Key has been set",
+    "noApiKey": "No API Key has been set",
+    "language": "Language",
+    "theme": "Theme",
+    "themeSystem": "System",
+    "themeLight": "Light",
+    "themeDark": "Dark"
+  },
+  "adminKeyModal": {
+    "title": "Enter Admin API Key",
+    "description": "Your key is stored locally in your browser and never sent to any server except the gateway admin API.",
+    "label": "API Key",
+    "placeholder": "Please enter the admin key",
+    "cancel": "Cancel",
+    "save": "Save Key"
+  },
+  "common": {
+    "loading": "Loading…",
+    "saving": "Saving…",
+    "cancel": "Cancel",
+    "saveChanges": "Save Changes",
+    "delete": "Delete",
+    "add": "Add",
+    "edit": "Edit",
+    "close": "Close",
+    "action": "Action",
+    "id": "ID",
+    "copy": "Copy",
+    "refresh": "Refresh"
+  },
+  "routes": {
+    "title": "Routing Rules",
+    "add": "Add Route",
+    "loadError": "Failed to load routes.",
+    "empty": "No routes yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create routing rule",
+    "createDesc": "Configure attempts in order. Optional retry, cache, and guardrails go in Advanced.",
+    "createBtn": "Create Route",
+    "editTitle": "Edit routing rule",
+    "col": {
+      "name": "Name",
+      "strategy": "Strategy",
+      "attempts": "Attempts",
+      "features": "Features"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "namePlaceholder": "smart-chat",
+      "strategy": "Strategy",
+      "attempts": "Attempts",
+      "addAttempt": "Add attempt",
+      "attemptsHint": "Models tried in order. Weighted strategy uses the weight field to pick a primary.",
+      "modelNamePlaceholder": "model-name (must match a configured model)",
+      "advanced": "Advanced (retry / cache / guardrails)",
+      "advancedHint": "Edit as JSON. Leave a section out to disable it.",
+      "mcpToolGroups": "MCP tool groups",
+      "mcpToolGroupsHint": "Attach one or more tool groups. The gateway merges their cached tools into the request before forwarding upstream.",
+      "mcpAddGroup": "Add tool group…",
+      "mcpAllPicked": "All defined tool groups are attached.",
+      "mcpNoGroups": "No tool groups defined — create one in MCP > Tool Groups.",
+      "mcpRemove": "Remove",
+      "mcpStreamingPassthrough": "Streaming passthrough",
+      "mcpStreamingPassthroughHint": "Keep streaming end-to-end across tool-call iterations (chat-completions only). Default off: downgrade upstream to non-streaming for tool-using requests and replay as SSE. Off is safer; on costs less time-to-first-byte at the price of more concurrent state.",
+      "nameRequired": "Name is required.",
+      "attemptsRequired": "At least one attempt with a model_name is required.",
+      "advancedInvalid": "Advanced section is not valid JSON."
+    },
+    "purgeCache": "Purge cached responses for this route"
+  },
+  "caching": {
+    "title": "Response Caching",
+    "intro": "Routes with caching enabled. TTL and ignore-fields are configured per route.",
+    "empty": "No routes have caching enabled.",
+    "emptyAction": "Configure one",
+    "purgeAll": "Purge all",
+    "purgeRoute": "Purge",
+    "confirmPurgeAll": "Drop every cached response across all routes?",
+    "purgedNotice": "Purged {{count}} entries from {{label}}.",
+    "allLabel": "all routes",
+    "defaultTtl": "default",
+    "col": {
+      "route": "Route",
+      "ttl": "TTL",
+      "ignoreFields": "Ignored fields"
+    }
+  },
+  "budgets": {
+    "title": "Budgets",
+    "add": "Add Budget",
+    "loadError": "Failed to load budgets.",
+    "empty": "No budgets yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create budget",
+    "createBtn": "Create Budget",
+    "editTitle": "Edit budget",
+    "col": {
+      "name": "Name",
+      "scope": "Scope",
+      "period": "Period",
+      "limit": "Limit",
+      "action": "Action"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "scopeKind": "Scope kind",
+      "scopeId": "Scope id",
+      "scopeIdPlaceholder": "uuid of the api key / model / provider",
+      "period": "Period",
+      "limit": "Limit (USD)",
+      "action": "Action",
+      "nameRequired": "Name is required.",
+      "scopeIdRequired": "Scope id is required.",
+      "limitInvalid": "Limit must be a non-negative number."
+    }
+  },
+  "webhooks": {
+    "title": "Webhooks",
+    "add": "Add Webhook",
+    "loadError": "Failed to load webhooks.",
+    "empty": "No webhooks yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create webhook",
+    "createBtn": "Create Webhook",
+    "editTitle": "Edit webhook",
+    "col": {
+      "name": "Name",
+      "url": "URL",
+      "events": "Events"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "url": "URL",
+      "secret": "HMAC secret (optional)",
+      "secretPlaceholder": "shared secret for x-llmrails-signature",
+      "events": "Subscribed events",
+      "nameRequired": "Name is required.",
+      "urlInvalid": "URL must start with http:// or https://.",
+      "eventsRequired": "Select at least one event."
+    }
+  },
+  "logs": {
+    "title": "LLM Logs",
+    "loadError": "Failed to load logs.",
+    "empty": "No log records. Set LLMRAILS_REQUEST_LOG_SAMPLE=1.0 and re-fire a request.",
+    "count_one": "{{count}} record",
+    "count_other": "{{count}} records",
+    "filter": {
+      "allStatuses": "All statuses",
+      "ok": "ok",
+      "error": "error",
+      "modelPlaceholder": "Filter by model name…",
+      "containsPlaceholder": "Search request / response body…"
+    },
+    "col": {
+      "ts": "Time",
+      "status": "Status",
+      "model": "Model",
+      "latency": "Latency",
+      "tokens": "in / out",
+      "cost": "Cost"
+    },
+    "detail": {
+      "status": "Status",
+      "tokens": "Tokens",
+      "cost": "Cost",
+      "scope": "Scope",
+      "request": "Request",
+      "response": "Response"
+    }
+  },
+  "auditLogs": {
+    "title": "Audit Logs",
+    "loadError": "Failed to load audit log.",
+    "empty": "No audit records yet.",
+    "filter": {
+      "resourcePlaceholder": "Filter by resource…",
+      "actorPlaceholder": "Filter by actor…"
+    },
+    "col": {
+      "ts": "Time",
+      "actor": "Actor",
+      "action": "Action",
+      "resource": "Resource",
+      "path": "Path",
+      "status": "Status"
+    }
+  },
+  "dashboard": {
+    "title": "Dashboard",
+    "recentActivity": "Recent activity",
+    "viewAll": "View all",
+    "noActivity": "No recent log records.",
+    "tiles": {
+      "costToday": "Cost today",
+      "costMonth": "Cost this month",
+      "requestsToday": "Requests today",
+      "errorRate": "Error rate (last 8)"
+    },
+    "entityTiles": {
+      "providers": "Providers",
+      "models": "Models",
+      "apikeys": "API Keys",
+      "routes": "Routes"
+    }
+  },
+  "spend": {
+    "title": "Spend",
+    "loadError": "Failed to load spend data.",
+    "empty": "No spend rows for this filter. Set LLMRAILS_REQUEST_LOG_SAMPLE=1.0 and re-fire some requests.",
+    "filter": {
+      "period": "Period",
+      "scopeKind": "Scope",
+      "allScopes": "All scopes",
+      "scopeId": "Scope id (optional)",
+      "scopeIdPlaceholder": "filter by uuid / model name / provider id"
+    },
+    "totals": {
+      "cost": "Total cost",
+      "requests": "Requests",
+      "input": "Input tokens",
+      "output": "Output tokens"
+    },
+    "col": {
+      "period": "Period",
+      "scope": "Scope",
+      "requests": "Requests",
+      "input": "Input",
+      "output": "Output",
+      "cost": "Cost"
+    },
+    "cluster": {
+      "banner": "Cluster mode active — totals merged from this pod + {{count}} peer pod(s). Budget checks use the same merged view."
+    }
+  },
+  "mcp": {
+    "registry": {
+      "title": "MCP Registry",
+      "intro": "Registered Model Context Protocol servers. The gateway opens one client per enabled row and refreshes the tool list on the configured schedule. Tool invocation lands in the next milestone.",
+      "add": "Add MCP server",
+      "loadError": "Failed to load MCP servers.",
+      "empty": "No MCP servers registered.",
+      "emptyAction": "Add one",
+      "createTitle": "Register MCP server",
+      "createBtn": "Register",
+      "editTitle": "Edit MCP server",
+      "probe": "Probe now",
+      "probeOk": "tools/list responded — cache updated.",
+      "lastProbe": "Last probe: server {{id}} → {{count}} tool(s).",
+      "col": {
+        "name": "Name",
+        "transport": "Transport",
+        "url": "URL",
+        "status": "Status"
+      },
+      "status": {
+        "enabled": "enabled",
+        "disabled": "disabled"
+      }
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "transport": "Transport",
+      "url": "URL",
+      "urlHint": "Where the MCP server accepts JSON-RPC requests. For streamable-http this is the single endpoint (often `/mcp`).",
+      "description": "Description (optional)",
+      "timeoutMs": "Request timeout (ms)",
+      "refreshSecs": "Refresh interval (s)",
+      "enabled": "Enabled",
+      "enabledOn": "active — probe + refresh running",
+      "enabledOff": "paused — no probes",
+      "headers": "Custom headers",
+      "headersHint": "Sent with every request. Use this for Bearer tokens or vendor-specific auth headers.",
+      "addHeader": "Add header",
+      "noHeaders": "No custom headers.",
+      "nameRequired": "Name is required.",
+      "nameInvalid": "Name may only contain letters, digits, dot, underscore, and dash.",
+      "urlInvalid": "URL must start with http:// or https://.",
+      "timeoutInvalid": "Timeout must be between 100 and 300000 ms.",
+      "refreshInvalid": "Refresh interval must be between 5 and 3600 seconds."
+    },
+    "toolGroups": {
+      "title": "MCP Tool Groups",
+      "intro": "Logical bundles of MCP servers and the subset of tools the gateway is allowed to expose to callers. Attach a group to a chat-completions route to scope which tools the model may call.",
+      "add": "Add tool group",
+      "loadError": "Failed to load tool groups.",
+      "empty": "No tool groups defined.",
+      "emptyAction": "Create one",
+      "createTitle": "Create tool group",
+      "createBtn": "Create",
+      "editTitle": "Edit tool group",
+      "col": {
+        "name": "Name",
+        "servers": "Servers (tool count)",
+        "status": "Status"
+      },
+      "status": {
+        "enabled": "enabled",
+        "disabled": "disabled"
+      }
+    },
+    "groupForm": {
+      "basics": "Basics",
+      "name": "Name",
+      "description": "Description (optional)",
+      "enabled": "Enabled",
+      "enabledOn": "active — exposed to attached routes",
+      "enabledOff": "paused — hidden from attached routes",
+      "servers": "Servers",
+      "serversHint": "Each row pins a registered MCP server. Leave Allowed Tools blank to expose every tool the server publishes; otherwise list a comma-separated subset.",
+      "noServers": "No servers added yet.",
+      "noAvailableServers": "No MCP servers registered — add one in MCP Registry first.",
+      "addServer": "Add server…",
+      "allowedHint": "tool_a, tool_b (leave blank for all)",
+      "nameRequired": "Name is required.",
+      "nameInvalid": "Name may only contain letters, digits, dot, underscore, and dash.",
+      "serverRequired": "At least one server is required."
+    },
+    "settings": {
+      "title": "MCP Settings",
+      "intro": "Operational health of the MCP gateway. Counts auto-refresh every five seconds.",
+      "loadError": "Failed to load MCP stats.",
+      "tiles": {
+        "serversTotal": "Servers (total)",
+        "serversEnabled": "Servers (enabled)",
+        "serversDisabled": "Servers (paused)",
+        "toolGroups": "Tool groups",
+        "toolsTotal": "Tools (cached)",
+        "probesInError": "Probes in error"
+      },
+      "runtime": {
+        "title": "Runtime knobs",
+        "hint": "Per-route tool invocation timeout, retry policy, and concurrency caps land with the M3 invocation pipeline. For now, tweak per-server refresh interval and request timeout on the registry entry itself."
+      }
+    },
+    "logs": {
+      "title": "MCP Activity",
+      "intro": "Latest probe state for every registered MCP server, plus the most recent in-gateway tool invocations.",
+      "loadError": "Failed to load MCP activity.",
+      "empty": "No MCP servers registered yet.",
+      "reprobe": "Re-probe",
+      "col": {
+        "server": "Server",
+        "state": "State",
+        "tools": "Tools",
+        "lastRefresh": "Last refresh",
+        "error": "Error"
+      },
+      "state": {
+        "ok": "ok",
+        "error": "error",
+        "pending": "pending",
+        "disabled": "disabled"
+      },
+      "activity": {
+        "title": "Recent tool invocations",
+        "intro": "Last 100 tool calls dispatched by the gateway. Sources: \"chat\" = chat-completions execution loop, \"admin\" = test-invoke from this UI.",
+        "loadError": "Failed to load tool-call activity.",
+        "empty": "No tool calls dispatched yet.",
+        "col": {
+          "when": "When",
+          "server": "Server",
+          "tool": "Tool",
+          "source": "Source",
+          "duration": "Duration",
+          "outcome": "Outcome"
+        },
+        "outcome": {
+          "ok": "ok",
+          "error": "error"
+        }
+      }
+    }
+  },
+  "pricing": {
+    "title": "Custom Pricing",
+    "add": "Add Override",
+    "intro": "Per-model USD price overrides — take precedence over the baked-in",
+    "loadError": "Failed to load pricing overrides.",
+    "empty": "No pricing overrides defined. Without an override, cost is computed from the built-in LiteLLM table when available.",
+    "emptyAction": "Add one",
+    "createTitle": "Add pricing override",
+    "createBtn": "Add Override",
+    "editTitle": "Edit pricing override",
+    "col": {
+      "model": "Upstream model",
+      "input": "Input ($/M)",
+      "output": "Output ($/M)",
+      "cache": "Cache rates",
+      "description": "Description"
+    },
+    "form": {
+      "basics": "Basics",
+      "model": "Upstream model",
+      "modelHint": "Match the exact upstream model string (`Model.model`) — e.g. `gpt-4o-mini`, `claude-opus-4-7`, `meta-llama/Llama-3.1-70B-Instruct`.",
+      "description": "Description (optional)",
+      "descriptionPlaceholder": "Why this override exists (contract / self-hosted / preview)",
+      "rates": "Rates",
+      "ratesHint": "Per 1 000 000 tokens, USD. The gateway divides into per-token internally.",
+      "inputRate": "Input rate ($/M tokens)",
+      "outputRate": "Output rate ($/M tokens)",
+      "cacheReadRate": "Cache read ($/M, optional)",
+      "cacheReadHint": "Defaults to the input rate when blank.",
+      "cacheWriteRate": "Cache write ($/M, optional)",
+      "cacheWriteHint": "Anthropic-style cache creation. Defaults to input rate.",
+      "cacheDefault": "same as input",
+      "modelRequired": "Upstream model is required.",
+      "inputInvalid": "Input rate must be a non-negative number.",
+      "outputInvalid": "Output rate must be a non-negative number.",
+      "cacheInvalid": "Cache rates must be non-negative numbers when set."
+    }
+  },
+  "scim": {
+    "title": "User Provisioning (SCIM v2)",
+    "intro": "The gateway exposes SCIM 2.0 endpoints under /scim/v2 that translate to the same UsersStore / TeamsStore as the governance pages.",
+    "endpoints": "Endpoints",
+    "auth": "Authentication",
+    "authIntro": "All SCIM endpoints accept the same admin key (or any admin key with the user / team resources granted in its access profile).",
+    "example": "Sample request",
+    "tiles": {
+      "users": "Users",
+      "groups": "Groups"
+    },
+    "endpointHints": {
+      "users": "list / create",
+      "user": "read / replace / delete",
+      "groups": "list / create",
+      "group": "read / replace / delete"
+    }
+  },
+  "settingsIndex": {
+    "title": "Settings",
+    "intro": "Per-area configuration. Caching and logging / performance edits hot-reload across all gateway pods through the etcd-backed runtime settings entity; compatibility and security pages are informational.",
+    "caching": "Response cache lifetimes and per-route purge.",
+    "compatibility": "Read-only summary of cross-provider request shape conversion.",
+    "logging": "Log retention, sampling, and audit ring sizes — hot-reloadable.",
+    "performance": "Webhook retry policy and health probe cadence — hot-reloadable.",
+    "security": "Admin authentication, proxy auth, and transport security — config.yaml-driven."
+  },
+  "settingsCompat": {
+    "title": "Compatibility",
+    "intro": "Cross-provider request shape conversion handled by the gateway's format layer. Surfaces are read-only — to change them, edit a provider or model.",
+    "readOnly": "Read-only",
+    "supported": {
+      "title": "Supported endpoints",
+      "chatHint": "OpenAI-shaped /v1/chat/completions — most providers normalised through here.",
+      "responsesHint": "OpenAI Responses API. Streaming and tool calls supported.",
+      "messagesHint": "Anthropic-shaped /v1/messages — converted to chat shape on egress when needed.",
+      "embeddingsHint": "Native passthrough for embeddings-capable providers.",
+      "moderationsHint": "Forwards to a configured OpenAI-compatible provider for the openai_moderation guardrail."
+    },
+    "providers": {
+      "title": "Provider conversion modes",
+      "openaiLike": "OpenAI-compatible",
+      "openaiHint": "Native — no shape conversion required.",
+      "anthropic": "Anthropic",
+      "anthropicHint": "Bidirectional conversion: messages ↔ chat completions.",
+      "gemini": "Gemini",
+      "geminiHint": "Vertex / Google AI Studio shape adapter.",
+      "bedrock": "AWS Bedrock",
+      "bedrockHint": "Per-vendor sub-routing under bedrock-runtime (Anthropic, Cohere, Mistral, etc.)."
+    }
+  },
+  "settingsLogging": {
+    "title": "Logging",
+    "intro": "Log retention and sampling. The fields in the first card take effect immediately across all gateway pods — backed by an etcd-stored entity and an ArcSwap snapshot on each instance.",
+    "readOnly": "Read-only",
+    "hotReload": "Hot-reload",
+    "loadError": "Failed to load runtime settings.",
+    "ring": {
+      "title": "In-memory log ring"
+    },
+    "fields": {
+      "ringCapacity": "Log ring capacity",
+      "ringCapacityHint": "Max LogEvent entries retained for the /admin/logs endpoint. Sized for ~10s at 1k rps; bump for longer recent-window debugging.",
+      "sampleRate": "Request-body sample rate",
+      "sampleRateHint": "Fraction of requests that store request_body / response_body. 0 = none, 1 = every request. Metrics are always emitted regardless.",
+      "auditRingCapacity": "Audit ring capacity",
+      "auditRingCapacityHint": "Max AuditRecord entries kept in memory. Audit logs persist beyond the gateway process only if you ship the events via OTel."
+    },
+    "shipping": {
+      "title": "External shipping",
+      "logSinkHint": "Every event is also logged at info on llmrails::events. Pipe stdout into anything that ingests structured logs.",
+      "otlpHint": "Logs ride the same OTel pipeline as traces and metrics — see docs/observability.md."
+    }
+  },
+  "settingsPerf": {
+    "title": "Performance",
+    "intro": "Operational tuning. The first card is hot-reloadable through the runtime settings entity; the second lists boot-time-only knobs for reference.",
+    "readOnly": "Read-only",
+    "hotReload": "Hot-reload",
+    "restartRequired": "Requires restart",
+    "loadError": "Failed to load runtime settings.",
+    "ops": {
+      "title": "Webhook + health probe"
+    },
+    "fields": {
+      "webhookMaxRetries": "Webhook max retries",
+      "webhookMaxRetriesHint": "Number of retry attempts after the initial send. 0 means fire-and-forget with no retries; 10 is the hard ceiling.",
+      "webhookBackoffMaxSecs": "Webhook backoff cap (s)",
+      "webhookBackoffMaxSecsHint": "Upper bound on exponential backoff between retries. Prevents the dispatcher from sleeping indefinitely if attempts keep failing.",
+      "healthProbeIntervalSecs": "Health probe interval (s)",
+      "healthProbeIntervalSecsHint": "How often the health monitor pings each provider's /v1/models. Lower = faster failure detection at the cost of upstream load."
+    },
+    "runtime": {
+      "title": "Runtime (boot-time only)",
+      "tokioHint": "tokio picks worker count from available CPUs at startup.",
+      "bodyHint": "Axum DefaultBodyLimit. Increase for large embedding batches.",
+      "eventBusHint": "Bounded mpsc — drops events (counted on llmrails_event_bus_dropped_total) rather than backpressuring the request path."
+    }
+  },
+  "settingsSecurity": {
+    "title": "Security",
+    "intro": "Authentication, authorization, and transport security. Use this page to confirm what's wired; change values in config.yaml or via the governance entities.",
+    "readOnly": "Read-only",
+    "adminAuth": {
+      "title": "Admin authentication",
+      "adminKeyHint": "Bearer tokens accepted by /llmrails/admin/*. Each can carry an access_profile name.",
+      "profileHint": "When set, the AccessProfile limits which resources / actions the admin key can use.",
+      "headerHint": "All admin requests must send Authorization: Bearer <key>. SCIM endpoints accept the same."
+    },
+    "proxyAuth": {
+      "title": "Proxy / virtual key authentication",
+      "proxyKeyHint": "Virtual keys for the data plane. Per-key rate limits, allowed model list, governance links.",
+      "governanceHint": "Bind keys to users / teams / customers / business units for chargeback and RBAC."
+    },
+    "transport": {
+      "title": "Transport security",
+      "tlsHint": "TLS terminates inside the gateway when configured under server.tls in config.yaml.",
+      "webhookHint": "When a webhook has a secret, deliveries carry an HMAC signature; consumers verify before processing.",
+      "auditHint": "Every admin write is recorded with actor, resource, action, and status — useful for forensic review."
+    }
+  },
+  "cluster": {
+    "title": "Cluster",
+    "loadError": "Failed to load cluster info.",
+    "mode": {
+      "distributed": "distributed",
+      "singleNode": "single-node"
+    },
+    "tiles": {
+      "mode": "Mode",
+      "podCount": "Live pods",
+      "podId": "Local pod",
+      "version": "Build"
+    },
+    "etcd": {
+      "title": "etcd",
+      "endpoints": "Endpoints",
+      "prefix": "Prefix"
+    },
+    "peers": {
+      "title": "Peers",
+      "disabled": "Cluster mode is disabled. Set deployment.cluster.enabled=true to discover peers.",
+      "none": "No peers registered yet.",
+      "self": "this pod",
+      "live": "live",
+      "stale": "stale",
+      "col": {
+        "podId": "Pod id",
+        "age": "Heartbeat age",
+        "state": "State"
+      }
+    }
+  },
+  "prompts": {
+    "title": "Prompt Repository",
+    "add": "Add Prompt",
+    "loadError": "Failed to load prompts.",
+    "empty": "No prompts yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create prompt",
+    "createBtn": "Create Prompt",
+    "editTitle": "Edit prompt",
+    "col": {
+      "name": "Name",
+      "description": "Description",
+      "tags": "Tags",
+      "variables": "Vars"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "description": "Description",
+      "descriptionPlaceholder": "Short summary of what this prompt does",
+      "tags": "Tags (comma-separated)",
+      "body": "Body",
+      "bodyHint": "Plain text or Markdown. {{variable}} placeholders are auto-detected and listed below; declare them so consumers know what to pass.",
+      "detected": "Detected placeholders",
+      "variables": "Variables",
+      "variablesHint": "Declare each {{variable}} referenced in the body. Marking a variable required surfaces validation in the consumer.",
+      "noVariables": "No variables declared.",
+      "addVariable": "Add variable",
+      "declareAll": "Declare all detected",
+      "variableDesc": "description (optional)",
+      "required": "required",
+      "default": "default value (optional)",
+      "nameRequired": "Name is required.",
+      "nameInvalid": "Name may only contain letters, digits, dot, underscore, and dash.",
+      "bodyRequired": "Body cannot be empty."
+    }
+  },
+  "plugins": {
+    "title": "Plugins",
+    "preview": "Preview",
+    "intro": "User-authored plugins extend the proxy lifecycle. The durable configuration ships in P1 — the WASM runtime that actually invokes them ships in P2. Until then, create / delete entries via the API to round-trip the schema.",
+    "loadError": "Failed to load plugins.",
+    "empty": "No plugins configured.",
+    "col": {
+      "name": "Name",
+      "kind": "Kind",
+      "source": "Source",
+      "hooks": "Hooks",
+      "status": "Status"
+    },
+    "status": {
+      "enabled": "enabled",
+      "disabled": "disabled"
+    },
+    "runtime": {
+      "title": "Runtime status",
+      "body": "WASM loader not enabled. P2 will embed wasmtime with the wasi-preview2 host and wire on_request_received into the pre_upstream lifecycle hook. See docs/plugins.md (P4) for authoring."
+    }
+  },
+  "observability": {
+    "title": "Observability",
+    "loadError": "Failed to load log records.",
+    "empty": "No log records in this window. Set LLMRAILS_REQUEST_LOG_SAMPLE=1.0 and re-fire some requests.",
+    "noErrors": "No errors observed in this window.",
+    "windowFooter": "{{count}} log records aggregated over the last {{window}}. Long-window views require external OTel/Prometheus — see docs/observability.md.",
+    "providers": {
+      "title": "Provider health",
+      "state": {
+        "healthy": "healthy",
+        "degraded": "degraded",
+        "down": "down",
+        "unknown": "unknown"
+      }
+    },
+    "lifetime": {
+      "title": "Since process start",
+      "uptime": "Uptime",
+      "requests": "Requests",
+      "errors": "Errors",
+      "tokens": "Tokens",
+      "cost": "Cost (USD)"
+    },
+    "tiles": {
+      "rps": "Requests / sec",
+      "errorRate": "Error rate",
+      "p50": "p50 latency",
+      "p99": "p99 latency"
+    },
+    "panels": {
+      "topModels": "Top models by traffic",
+      "topErrors": "Top error classes",
+      "latencyPercentiles": "Latency percentiles"
+    }
+  },
+  "modelLimits": {
+    "title": "Model Limits",
+    "intro": "Per-model rate-limit consumption across all configured metrics. Limits live on each model — configure via the model editor. Refreshes every 5 seconds.",
+    "loadError": "Failed to load rate-limit stats.",
+    "empty": "No models have rate-limit settings configured.",
+    "emptyAction": "Configure one"
+  },
+  "rbac": {
+    "title": "Roles & Permissions",
+    "intro": "Access Profiles bundle (resource, actions) permissions. Profiles can be assigned to API keys or admin users.",
+    "profilesMatrix": "Profiles × resources",
+    "keysByProfile": "API keys by profile",
+    "manageProfiles": "Manage profiles",
+    "manageKeys": "Manage keys",
+    "noProfiles": "No access profiles defined yet.",
+    "unassigned": "Unassigned (inherits gateway defaults)",
+    "col": {
+      "resource": "Resource"
+    }
+  },
+  "guardrailsConfig": {
+    "title": "Guardrails Configuration",
+    "intro": "Guardrails are configured per route via the route editor. This page is a read-only summary of rules currently active.",
+    "empty": "No routes have guardrails enabled.",
+    "emptyAction": "Configure one",
+    "types": {
+      "regex_block": "Regex block",
+      "pii_redact": "PII redact",
+      "max_tokens": "Max tokens",
+      "openai_moderation": "OpenAI moderation",
+      "bedrock": "AWS Bedrock"
+    },
+    "col": {
+      "route": "Route",
+      "input": "Input rules",
+      "output": "Output rules"
+    }
+  },
+  "guardrailsProviders": {
+    "title": "Guardrails Providers",
+    "intro": "OpenAI-compatible providers can be referenced from openai_moderation guardrails to run /v1/moderations server-side.",
+    "empty": "No providers configured.",
+    "emptyAction": "Add one",
+    "supported": "moderation supported",
+    "notSupported": "no moderation endpoint",
+    "usageHint": "use as provider_id: {{id}}",
+    "col": {
+      "name": "Name",
+      "type": "Type",
+      "moderation": "Moderation",
+      "usage": "Usage"
+    }
+  },
+  "governance": {
+    "noneSelected": "None selected",
+    "addExisting": "Add from list…",
+    "addFree": "Add by id and press Enter…"
+  },
+  "users": {
+    "title": "Users",
+    "add": "Add User",
+    "loadError": "Failed to load users.",
+    "empty": "No users yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create user",
+    "createBtn": "Create User",
+    "editTitle": "Edit user",
+    "col": {
+      "email": "Email",
+      "name": "Name",
+      "status": "Status"
+    },
+    "form": {
+      "basics": "Basics",
+      "email": "Email",
+      "name": "Display name",
+      "status": "Status",
+      "emailInvalid": "Email must be a valid address.",
+      "nameRequired": "Display name is required."
+    }
+  },
+  "customers": {
+    "title": "Customers",
+    "add": "Add Customer",
+    "loadError": "Failed to load customers.",
+    "empty": "No customers yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create customer",
+    "createBtn": "Create Customer",
+    "editTitle": "Edit customer",
+    "col": {
+      "name": "Name",
+      "contact": "Contact",
+      "externalId": "External ID"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "contactEmail": "Contact email",
+      "externalId": "External ID",
+      "externalIdHint": "Maps to your CRM / billing system.",
+      "nameRequired": "Name is required.",
+      "emailInvalid": "Contact email is invalid."
+    }
+  },
+  "businessUnits": {
+    "title": "Business Units",
+    "add": "Add Business Unit",
+    "loadError": "Failed to load business units.",
+    "empty": "No business units yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create business unit",
+    "createBtn": "Create Business Unit",
+    "editTitle": "Edit business unit",
+    "col": {
+      "name": "Name",
+      "customerCount": "Customers"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "customers": "Customers",
+      "customersHint": "Group customers under this unit for chargeback and reporting.",
+      "nameRequired": "Name is required."
+    }
+  },
+  "teams": {
+    "title": "Teams",
+    "add": "Add Team",
+    "loadError": "Failed to load teams.",
+    "empty": "No teams yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create team",
+    "createBtn": "Create Team",
+    "editTitle": "Edit team",
+    "col": {
+      "name": "Name",
+      "owner": "Owner",
+      "memberCount": "Members"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "owner": "Owner",
+      "ownerPlaceholder": "Pick an owner",
+      "members": "Members",
+      "membersHint": "Users that belong to this team. Pick from existing users.",
+      "nameRequired": "Name is required."
+    }
+  },
+  "accessProfiles": {
+    "title": "Access Profiles",
+    "add": "Add Profile",
+    "loadError": "Failed to load profiles.",
+    "empty": "No access profiles yet.",
+    "emptyAction": "Add one",
+    "createTitle": "Create access profile",
+    "createBtn": "Create Profile",
+    "editTitle": "Edit access profile",
+    "col": {
+      "name": "Name",
+      "permissions": "Permissions"
+    },
+    "form": {
+      "basics": "Basics",
+      "name": "Name",
+      "permissions": "Permissions",
+      "permissionsHint": "Tick the actions allowed for each resource. Read/write/delete are independent.",
+      "resource": "Resource",
+      "read": "read",
+      "write": "write",
+      "delete": "delete",
+      "nameRequired": "Name is required.",
+      "permissionsRequired": "Select at least one permission."
+    }
+  },
+  "providerTypes": {
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+    "cohere": "Cohere",
+    "fireworks-ai": "Fireworks AI",
+    "groq": "Groq",
+    "xai": "xAI",
+    "mistral": "Mistral",
+    "modelscope": "ModelScope",
+    "modelscope-cn": "ModelScope (CN)",
+    "siliconflow": "SiliconFlow",
+    "siliconflow-cn": "SiliconFlow (CN)",
+    "stepfun": "StepFun",
+    "moonshotai": "Moonshot AI",
+    "moonshotai-cn": "Moonshot AI (CN)",
+    "zhipuai": "ZhipuAI",
+    "azure": "Azure OpenAI",
+    "anthropic": "Anthropic",
+    "gemini": "Gemini",
+    "deepseek": "DeepSeek",
+    "bedrock": "AWS Bedrock"
+  },
+  "playground": {
+    "title": "Playground",
+    "addComparison": "Add Comparison",
+    "savePrompt": "Save Prompt",
+    "parameters": "Parameters",
+    "addMessage": "Add Message",
+    "deleteMessage": "Delete message",
+    "generateCompletion": "Generate Completion",
+    "refreshModels": "Refresh models",
+    "generating": "Generating…",
+    "selectModel": "Select model…",
+    "selectApiKey": "Select API key…",
+    "noApiKeys": "No API keys configured",
+    "apiKeyRequired": "Please select an API key first.",
+    "noModels": "No models configured",
+    "customJson": "JSON",
+    "formatJson": "Format JSON",
+    "custom": "CUSTOM",
+    "roles": {
+      "system": "System",
+      "user": "User",
+      "assistant": "Assistant",
+      "json": "JSON"
+    },
+    "params": {
+      "title": "Parameters",
+      "stream": "Stream",
+      "maxTokens": "Maximum Tokens",
+      "temperature": "Temperature",
+      "topP": "Top P",
+      "n": "N"
+    },
+    "msgPlaceholder": "Enter message content, or switch role to JSON input.",
+    "systemPlaceholder": "System instructions…",
+    "assistantPlaceholder": "Press \"Generate Completion\" to run…",
+    "invalidJson": "Invalid custom JSON, using safe fallback parameters."
+  },
+  "models": {
+    "title": "Models",
+    "addModel": "Add Model",
+    "deleteModel": "Delete Model",
+    "createTitle": "Create model resource",
+    "createDesc": "Required: name, provider_id, provider model. Optional: timeout and rate limits.",
+    "editTitle": "Edit model resource",
+    "createModel": "Create Model",
+    "columns": {
+      "id": "ID",
+      "name": "Name",
+      "model": "Model",
+      "action": "Action"
+    },
+    "search": "Search models…",
+    "count_one": "{{count}} model",
+    "count_other": "{{count}} models",
+    "empty": "No models yet.",
+    "emptyAction": "Add one",
+    "errorLoad": "Failed to load models.",
+    "errorLoadSingle": "Failed to load model.",
+    "deleteConfirm": "Delete model \"{{id}}\"?",
+    "form": {
+      "basicInfo": "Basic Information",
+      "nameLabel": "Name *",
+      "namePlaceholder": "e.g. @my-llm/chat",
+      "providerLabel": "Provider ID *",
+      "providerPlaceholder": "e.g. openai-primary",
+      "providerRequired": "Please enter a provider ID before saving.",
+      "providerSearchHint": "Type to filter providers, choose from the list, or enter a provider ID directly.",
+      "providerLoading": "Loading providers...",
+      "providerLoadError": "Failed to load providers. Use refresh to try again.",
+      "providerEmpty": "No providers available yet. Create one first.",
+      "providerSelectedHint": "Selected: {{name}} ({{type}})",
+      "providerSelectPlaceholder": "Select provider",
+      "providerNoMatch": "No matching providers.",
+      "toggleProviderOptions": "Toggle provider options",
+      "refreshProviders": "Refresh providers",
+      "providerConfigSelectHint": "Select a provider to load the matching config form.",
+      "modelLabel": "Provider Model *",
+      "modelPlaceholder": "e.g. gpt-4.1, deepseek-chat, or anthropic.claude-3-5-sonnet-20240620-v1:0",
+      "modelRequired": "Please enter a provider model identifier.",
+      "providerConfig": "Provider Config",
+      "apiKeyLabel": "API Key",
+      "apiBase": "API Base",
+      "apiBaseHint": "Leave blank to use provider default",
+      "apiBasePlaceholder": "https://api.example.com/v1",
+      "regionLabel": "AWS Region",
+      "regionHint": "Used to choose the default Bedrock runtime endpoint.",
+      "accessKeyIdLabel": "AWS Access Key ID",
+      "secretAccessKeyLabel": "AWS Secret Access Key",
+      "secretAccessKeyPlaceholder": "AWS secret access key",
+      "sessionTokenLabel": "AWS Session Token",
+      "sessionTokenHint": "Optional temporary credential when using STS or assumed roles.",
+      "sessionTokenPlaceholder": "Optional temporary credential",
+      "endpointLabel": "Bedrock Endpoint Override",
+      "endpointHint": "Leave blank to use the standard runtime endpoint for the selected region.",
+      "advanced": "Advanced (Optional)",
+      "timeout": "Timeout (ms)",
+      "rateLimits": "Rate Limits",
+      "tpm": "TPM",
+      "tpmHint": "Tokens / minute",
+      "tpd": "TPD",
+      "tpdHint": "Tokens / day",
+      "rpm": "RPM",
+      "rpmHint": "Requests / minute",
+      "rpd": "RPD",
+      "rpdHint": "Requests / day",
+      "concurrency": "Concurrency"
+    }
+  },
+  "providers": {
+    "title": "Providers",
+    "addProvider": "Add Provider",
+    "deleteProvider": "Delete Provider",
+    "createTitle": "Create provider resource",
+    "createDesc": "Required: name, type, config. Config fields depend on the selected provider type.",
+    "editTitle": "Edit provider resource",
+    "createProvider": "Create Provider",
+    "columns": {
+      "id": "ID",
+      "name": "Name",
+      "type": "Type",
+      "config": "Config",
+      "action": "Action"
+    },
+    "search": "Search providers…",
+    "count_one": "{{count}} provider",
+    "count_other": "{{count}} providers",
+    "empty": "No providers yet.",
+    "emptyAction": "Add one",
+    "errorLoad": "Failed to load providers.",
+    "errorLoadSingle": "Failed to load provider.",
+    "deleteConfirm": "Delete provider \"{{id}}\"?",
+    "defaultEndpoint": "Default endpoint",
+    "form": {
+      "basicInfo": "Basic Information",
+      "nameLabel": "Name *",
+      "namePlaceholder": "e.g. openai-primary",
+      "nameRequired": "Please enter a provider name before saving.",
+      "typeLabel": "Provider Type *",
+      "typePlaceholder": "Select a provider type",
+      "providerConfig": "Provider Config",
+      "apiKeyLabel": "API Key *",
+      "showSecret": "Show value",
+      "hideSecret": "Hide value",
+      "apiKeyRequired": "Please enter the provider API key.",
+      "apiBase": "API Base",
+      "apiBaseRequired": "Please enter the Azure resource endpoint.",
+      "apiBaseHint": "Leave blank to use the provider default base URL.",
+      "apiBasePlaceholder": "https://api.example.com/v1",
+      "azureApiBaseHint": "Required. Use your Azure OpenAI resource endpoint.",
+      "azureApiBasePlaceholder": "https://your-resource.openai.azure.com",
+      "apiVersionLabel": "API Version",
+      "apiVersionHint": "Leave blank to use v1.",
+      "apiVersionPlaceholder": "v1",
+      "regionLabel": "AWS Region *",
+      "regionHint": "Used to choose the default Bedrock runtime endpoint.",
+      "regionRequired": "Please enter an AWS region.",
+      "accessKeyIdLabel": "AWS Access Key ID *",
+      "accessKeyIdRequired": "Please enter the AWS access key ID.",
+      "secretAccessKeyLabel": "AWS Secret Access Key *",
+      "secretAccessKeyPlaceholder": "AWS secret access key",
+      "secretAccessKeyRequired": "Please enter the AWS secret access key.",
+      "sessionTokenLabel": "AWS Session Token",
+      "sessionTokenHint": "Optional temporary credential when using STS or assumed roles.",
+      "sessionTokenPlaceholder": "Optional temporary credential",
+      "endpointLabel": "Bedrock Endpoint Override",
+      "endpointHint": "Leave blank to use the standard runtime endpoint for the selected region."
+    }
+  },
+  "apiKeys": {
+    "title": "API Keys",
+    "addApiKey": "Add API Key",
+    "deleteApiKey": "Delete API Key",
+    "rotateApiKey": "Rotate API Key",
+    "editApiKey": "Edit API Key",
+    "createTitle": "Create API key resource",
+    "createDesc": "Required: key, allowed_models. Optional: rate_limit.",
+    "editTitle": "Edit API key resource",
+    "createApiKey": "Create API Key",
+    "columns": {
+      "id": "ID",
+      "key": "Key",
+      "allowedModels": "Allowed Models",
+      "action": "Action"
+    },
+    "search": "Search by key…",
+    "count_one": "{{count}} key",
+    "count_other": "{{count}} keys",
+    "allModels": "All models",
+    "empty": "No API keys yet.",
+    "emptyAction": "Create one",
+    "errorLoad": "Failed to load API keys.",
+    "errorLoadSingle": "Failed to load API key.",
+    "deleteConfirm": "Delete API key \"{{id}}\"?",
+    "form": {
+      "basicInfo": "Basic Information",
+      "apiKeyLabel": "API Key *",
+      "apiKeyHint": "This value will be matched against incoming Bearer tokens.",
+      "allowedModels": "Allowed Models",
+      "allowedModelsHint": "Leave empty to allow all models.",
+      "modelInputPlaceholder": "Type or select a model key…",
+      "rateLimits": "Rate Limits (Optional)",
+      "tpm": "TPM",
+      "tpmHint": "Tokens / minute",
+      "tpd": "TPD",
+      "tpdHint": "Tokens / day",
+      "rpm": "RPM",
+      "rpmHint": "Requests / minute",
+      "rpd": "RPD",
+      "rpdHint": "Requests / day",
+      "concurrency": "Concurrency"
+    }
+  },
+  "settings": {
+    "title": "Settings",
+    "comingSoon": "Settings content coming soon."
+  },
+  "table": {
+    "loading": "Loading…",
+    "noData": "No data.",
+    "failedToLoad": "Failed to load data."
+  }
+}

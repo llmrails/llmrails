@@ -1,0 +1,39 @@
+[package]
+name = "llmrails-plugin-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arc-swap.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+dashmap.workspace = true
+fastrace.workspace = true
+futures.workspace = true
+http.workspace = true
+metrics.workspace = true
+reqwest.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+log = { version = "0.4", default-features = false }
+wasmtime = { version = "25", default-features = false, features = [
+  "cranelift",
+  "runtime",
+  "parallel-compilation",
+] }
+
+[dev-dependencies]
+assert_matches.workspace = true
+criterion = { version = "0.5", features = ["html_reports", "async_tokio"] }
+pretty_assertions.workspace = true
+tokio-test = "0.4"
+wat = "1"
+
+[[bench]]
+name = "invoke"
+harness = false

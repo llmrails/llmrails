@@ -1,0 +1,119 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "llmrails",
+  "description": "Open-source AI gateway and LLM proxy built in Rust",
+  "colors": {
+    "primary": "#1F6FEB",
+    "light": "#58A6FF",
+    "dark": "#0D419D"
+  },
+  "favicon": "/favicon.ico",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Introduction",
+            "pages": ["introduction/overview"]
+          },
+          {
+            "group": "Getting Started",
+            "pages": [
+              "getting-started/quick-start",
+              "getting-started/admin-ui"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "core-concepts/model-and-api-key",
+              "core-concepts/provider-abstraction",
+              "core-concepts/dynamic-configuration",
+              "core-concepts/request-lifecycle-hooks"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/model-management",
+              "guides/authentication",
+              "guides/rate-limiting",
+              "guides/request-streaming"
+            ]
+          },
+          {
+            "group": "Providers",
+            "pages": ["providers/overview"]
+          },
+          {
+            "group": "Features",
+            "pages": [
+              "features/routes",
+              "features/mcp",
+              "features/caching",
+              "features/budgets-and-spend",
+              "features/custom-pricing",
+              "features/guardrails",
+              "features/webhooks",
+              "features/audit-log",
+              "features/playground",
+              "features/cluster-mode"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/docker",
+              "deployment/kubernetes",
+              "deployment/etcd",
+              "deployment/production-checklist"
+            ]
+          },
+          {
+            "group": "Observability",
+            "pages": [
+              "observability/tracing",
+              "observability/metrics",
+              "observability/event-log"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "pages": [
+              "integrations/openai-sdk",
+              "integrations/anthropic-sdk"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/configuration",
+              "reference/environment-variables",
+              "reference/admin-api"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "GitHub",
+        "href": "https://github.com/llmrails/llmrails"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Get Started",
+      "href": "/getting-started/quick-start"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/llmrails/llmrails"
+    }
+  }
+}

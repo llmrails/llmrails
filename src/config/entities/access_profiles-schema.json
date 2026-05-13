@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema#",
+  "type": "object",
+  "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "resource": {
+            "type": "string",
+            "enum": [
+              "apikey",
+              "model",
+              "route",
+              "provider",
+              "budget",
+              "spend",
+              "logs",
+              "cache",
+              "user",
+              "team",
+              "customer",
+              "business_unit",
+              "access_profile",
+              "audit_log"
+            ]
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["read", "write", "delete"]
+            }
+          }
+        },
+        "required": ["resource", "actions"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["name", "permissions"],
+  "additionalProperties": false
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema#",
+  "type": "object",
+  "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "url": { "type": "string", "minLength": 1, "pattern": "^https?://" },
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "budget.warn",
+          "budget.exceeded",
+          "provider.down",
+          "provider.recovered",
+          "audit.write"
+        ]
+      }
+    },
+    "secret": { "type": "string", "minLength": 8 },
+    "enabled": { "type": "boolean" }
+  },
+  "required": ["name", "url", "events"],
+  "additionalProperties": false
+}

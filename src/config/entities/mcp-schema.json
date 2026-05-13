@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema#",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[a-zA-Z0-9_.-]+$"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "transport": {
+      "type": "string",
+      "enum": ["streamable_http", "sse"]
+    },
+    "url": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^https?://"
+    },
+    "headers": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 300000
+    },
+    "refresh_interval_secs": {
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 3600
+    },
+    "enabled": { "type": "boolean" }
+  },
+  "required": ["name", "transport", "url"],
+  "additionalProperties": false
+}

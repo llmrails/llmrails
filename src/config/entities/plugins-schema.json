@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema#",
+  "type": "object",
+  "properties": {
+    "name": { "type": "string", "minLength": 1, "pattern": "^[a-zA-Z0-9_.-]+$" },
+    "kind": { "type": "string", "enum": ["wasm"] },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "bytes" },
+            "bytes_base64": { "type": "string", "minLength": 1 }
+          },
+          "required": ["type", "bytes_base64"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "url" },
+            "url": { "type": "string", "minLength": 1, "pattern": "^https?://" },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          },
+          "required": ["type", "url"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "hooks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": ["on_request_received"]
+      }
+    },
+    "enabled": { "type": "boolean" },
+    "config": { "type": "object" },
+    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 5000 },
+    "fail_open": { "type": "boolean" },
+    "required": { "type": "boolean" }
+  },
+  "required": ["name", "kind", "source", "hooks"],
+  "additionalProperties": false
+}

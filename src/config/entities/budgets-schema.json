@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema#",
+  "type": "object",
+  "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "scope_kind": {
+      "type": "string",
+      "enum": ["key", "model", "provider"]
+    },
+    "scope_id": { "type": "string", "minLength": 1 },
+    "period": {
+      "type": "string",
+      "enum": ["daily", "monthly"]
+    },
+    "limit_usd": {
+      "type": "number",
+      "minimum": 0
+    },
+    "action": {
+      "type": "string",
+      "enum": ["warn", "block"]
+    }
+  },
+  "required": ["name", "scope_kind", "scope_id", "period", "limit_usd", "action"],
+  "additionalProperties": false
+}

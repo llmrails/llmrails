@@ -1,0 +1,21 @@
+deployment:
+  etcd:
+    host:
+      - "http://host.docker.internal:2379"
+    prefix: /llmrails
+    timeout: 30
+  admin:
+    admin_key:
+      - key: admin
+  cluster:
+    enabled: false
+
+server:
+  proxy:
+    listen: 0.0.0.0:3000
+    tls:
+      enabled: false
+  admin:
+    listen: 0.0.0.0:3001
+    tls:
+      enabled: false

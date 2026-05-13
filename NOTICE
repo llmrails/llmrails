@@ -1,0 +1,12 @@
+llmrails
+Copyright 2026 The llmrails Authors
+
+This product includes software originally developed as part of the AISIX
+AI Gateway project (https://github.com/api7/aisix), copyright API7.ai and
+the AISIX contributors, licensed under the Apache License, Version 2.0.
+
+llmrails is a derivative work: substantial new functionality has been
+added, including the WASM plugin runtime, the MCP integration layer, the
+governance/audit/budget/webhook subsystems, the rewritten admin UI, and
+the end-to-end test suite. Refer to the git history for detailed
+attribution of changes.

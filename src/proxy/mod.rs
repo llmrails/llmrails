@@ -1,0 +1,130 @@
+mod context;
+mod handlers;
+mod middlewares;
+mod plugin;
+mod provider;
+mod utils;
+
+pub use context::RequestContext;
+#[allow(unused_imports)]
+pub use plugin::{
+    AuthorizationError, CircuitBreakerPlugin, DEFAULT_PROBE_INTERVAL, PluginRegistry,
+    PluginRejection, RateLimitError, default_registry_with_breaker, spawn_health_monitor,
+};
+#[cfg(feature = "wasm-plugins")]
+#[allow(unused_imports)]
+pub use plugin::{
+    ProxyRequestMeta, WasmPluginAdapter, default_registry_with_breaker_and_wasm, entity_to_spec,
+    reconcile_wasm_plugins, spawn_wasm_bridge,
+};
+pub use plugin::ratelimit_cluster;
+pub use plugin::ratelimit_peek;
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    middleware::{from_fn, from_fn_with_state},
+    routing::{get, post},
+};
+
+use crate::{
+    cache::ResponseCache,
+    config::{Config, entities::ResourceRegistry},
+    events::EventBus,
+    gateway::Gateway,
+    mcp::McpManager,
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    #[allow(dead_code)]
+    config: Arc<Config>,
+    resources: Arc<ResourceRegistry>,
+    gateway: Arc<Gateway>,
+    events: EventBus,
+    plugins: PluginRegistry,
+    cache: Arc<dyn ResponseCache>,
+    mcp: Arc<McpManager>,
+}
+
+impl AppState {
+    pub fn new(
+        config: Arc<Config>,
+        resources: Arc<ResourceRegistry>,
+        gateway: Arc<Gateway>,
+        events: EventBus,
+        plugins: PluginRegistry,
+        cache: Arc<dyn ResponseCache>,
+        mcp: Arc<McpManager>,
+    ) -> Self {
+        Self {
+            config,
+            resources,
+            gateway,
+            events,
+            plugins,
+            cache,
+            mcp,
+        }
+    }
+
+    pub fn resources(&self) -> Arc<ResourceRegistry> {
+        self.resources.clone()
+    }
+
+    pub fn gateway(&self) -> Arc<Gateway> {
+        self.gateway.clone()
+    }
+
+    pub fn events(&self) -> &EventBus {
+        &self.events
+    }
+
+    pub fn plugins(&self) -> &PluginRegistry {
+        &self.plugins
+    }
+
+    pub fn cache(&self) -> &Arc<dyn ResponseCache> {
+        &self.cache
+    }
+
+    pub fn mcp(&self) -> &Arc<McpManager> {
+        &self.mcp
+    }
+}
+
+pub fn create_router(state: AppState) -> Result<Router> {
+    let mut router = Router::new()
+        .merge(Router::new().route("/v1/models", get(handlers::models::list_models)))
+        .route(
+            "/v1/chat/completions",
+            post(
+                handlers::format_handler::format_handler::<
+                    handlers::chat_completions::ChatCompletionsAdapter,
+                >,
+            ),
+        )
+        .route(
+            "/v1/messages",
+            post(handlers::format_handler::format_handler::<handlers::messages::MessagesAdapter>)
+                .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/responses",
+            post(handlers::format_handler::format_handler::<handlers::responses::ResponsesAdapter>),
+        )
+        .route("/v1/embeddings", post(handlers::embeddings::embeddings))
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
+        .layer(from_fn_with_state(state.clone(), middlewares::auth))
+        .layer(from_fn(middlewares::trace));
+
+    let cors = &state.config.server.proxy.cors;
+    if cors.enabled {
+        router = router.layer(cors.to_cors_layer()?)
+    };
+
+    Ok(router.with_state(state))
+}

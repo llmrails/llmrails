@@ -1,0 +1,1202 @@
+{
+  "nav": {
+    "platform": "平台",
+    "general": "通用",
+    "playground": "Playground",
+    "providers": "模型提供商",
+    "models": "模型",
+    "apiKeys": "API 密钥",
+    "settings": "设置",
+    "soon": "即将推出",
+    "section": {
+      "platform": "平台",
+      "models": "模型",
+      "governance": "治理",
+      "observe": "可观测",
+      "extensions": "扩展",
+      "settings": "设置"
+    },
+    "dashboard": "仪表盘",
+    "modelCatalog": "模型目录",
+    "modelLimits": "模型配额",
+    "routingRules": "路由规则",
+    "governance": "治理",
+    "virtualKeys": "虚拟密钥",
+    "customers": "客户",
+    "teams": "团队",
+    "businessUnits": "业务单元",
+    "users": "用户",
+    "accessProfiles": "访问配置",
+    "rbac": "角色与权限",
+    "scim": "用户预置 (SCIM)",
+    "guardrails": "护栏",
+    "guardrailsConfiguration": "配置",
+    "guardrailsProviders": "供应商",
+    "mcp": "MCP 网关",
+    "mcpRegistry": "目录",
+    "mcpToolGroups": "工具组",
+    "mcpSettings": "设置",
+    "mcpLogs": "日志",
+    "observability": "可观测性",
+    "llmLogs": "LLM 日志",
+    "auditLogs": "审计日志",
+    "budgets": "预算",
+    "webhooks": "Webhook",
+    "spend": "用量与花费",
+    "customPricing": "自定义计价",
+    "plugins": "插件",
+    "promptRepo": "提示词库",
+    "settingsGeneral": "通用",
+    "cluster": "集群",
+    "caching": "缓存",
+    "compatibility": "兼容性",
+    "logging": "日志",
+    "performance": "性能调优",
+    "security": "安全"
+  },
+  "stub": {
+    "comingSoon": "即将推出",
+    "notWiredYet": "此页面为规划功能，目前尚未与后端连接。",
+    "dashboard.title": "仪表盘",
+    "dashboard.description": "查看流量、用量与各模型提供商和密钥的健康状况。",
+    "modelLimits.title": "模型配额",
+    "modelLimits.description": "为每个模型配置并发、RPM 与 TPM 上限。",
+    "routingRules.title": "路由规则",
+    "routingRules.description": "自适应路由：跨厂商回退、A/B 切流与按权重负载均衡。",
+    "customers.title": "客户",
+    "customers.description": "管理客户组织，并将其与虚拟密钥和预算关联。",
+    "teams.title": "团队",
+    "teams.description": "将用户编入团队，共享密钥与配额。",
+    "businessUnits.title": "业务单元",
+    "businessUnits.description": "用于内部分账与汇总报表的更高一级分组。",
+    "users.title": "用户",
+    "users.description": "管理网关的管理员与开发者用户。",
+    "accessProfiles.title": "访问配置",
+    "accessProfiles.description": "把角色权限打包成可复用的配置。",
+    "rbac.title": "角色与权限",
+    "rbac.description": "管理 Admin 与 Proxy API 的细粒度 RBAC。",
+    "scim.title": "用户预置",
+    "scim.description": "通过 SCIM 协议同步用户与用户组。",
+    "guardrailsConfiguration.title": "护栏配置",
+    "guardrailsConfiguration.description": "对请求和响应应用内容过滤、PII 脱敏与安全规则。",
+    "guardrailsProviders.title": "护栏供应商",
+    "guardrailsProviders.description": "配置第三方护栏服务。",
+    "mcpRegistry.title": "MCP 目录",
+    "mcpRegistry.description": "浏览并接入网关侧的 MCP Server。",
+    "mcpToolGroups.title": "工具组",
+    "mcpToolGroups.description": "将 MCP 工具分组，向客户端暴露精挑细选的能力。",
+    "mcpSettings.title": "MCP 设置",
+    "mcpSettings.description": "MCP 网关的全局配置。",
+    "mcpLogs.title": "MCP 日志",
+    "mcpLogs.description": "工具调用的日志与追踪。",
+    "observability.title": "可观测性",
+    "observability.description": "Proxy 与 Admin 流量的指标、追踪与 SLO 视图。",
+    "llmLogs.title": "LLM 日志",
+    "llmLogs.description": "包含 prompt、补全内容、延迟与 token 用量的请求级日志。",
+    "auditLogs.title": "审计日志",
+    "auditLogs.description": "记录管理员操作、密钥轮换与配置变更。",
+    "customPricing.title": "自定义计价",
+    "customPricing.description": "覆盖每个模型的 token 单价，用于内部分账与预算。",
+    "plugins.title": "插件",
+    "plugins.description": "通过自定义请求 / 响应插件扩展网关。",
+    "promptRepo.title": "提示词库",
+    "promptRepo.description": "在多个应用之间共享可版本化的提示词模板。",
+    "cluster.title": "集群",
+    "cluster.description": "查看集群拓扑、etcd 状态与节点健康。",
+    "caching.title": "缓存",
+    "caching.description": "响应与 embedding 缓存配置。",
+    "compatibility.title": "兼容性",
+    "compatibility.description": "跨厂商请求 / 响应的转换设置。",
+    "logging.title": "日志",
+    "logging.description": "日志保留、采样与转发目的地。",
+    "performance.title": "性能调优",
+    "performance.description": "并发、缓冲区大小与超时设置。",
+    "security.title": "安全",
+    "security.description": "认证方式、TLS 与管理员访问策略。"
+  },
+  "sidebar": {
+    "appName": "llmrails",
+    "adminUser": "管理员",
+    "apiKeySet": "已设置 API Key",
+    "noApiKey": "尚未设置 API Key",
+    "language": "语言",
+    "theme": "主题",
+    "themeSystem": "跟随系统",
+    "themeLight": "浅色",
+    "themeDark": "深色"
+  },
+  "adminKeyModal": {
+    "title": "输入管理员 API Key",
+    "description": "你的密钥仅保存在浏览器本地，且只会发送到网关管理 API。",
+    "label": "API Key",
+    "placeholder": "请输入管理员密钥",
+    "cancel": "取消",
+    "save": "保存密钥"
+  },
+  "common": {
+    "loading": "加载中…",
+    "saving": "保存中…",
+    "cancel": "取消",
+    "saveChanges": "保存修改",
+    "delete": "删除",
+    "add": "添加",
+    "edit": "编辑",
+    "close": "关闭",
+    "action": "操作",
+    "id": "ID",
+    "copy": "复制",
+    "refresh": "刷新"
+  },
+  "routes": {
+    "title": "路由规则",
+    "add": "新增路由",
+    "loadError": "加载路由失败。",
+    "empty": "暂无路由。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建路由",
+    "createDesc": "按顺序配置尝试列表。重试 / 缓存 / 护栏可在高级设置中以 JSON 提供。",
+    "createBtn": "创建路由",
+    "editTitle": "编辑路由",
+    "col": {
+      "name": "名称",
+      "strategy": "策略",
+      "attempts": "尝试",
+      "features": "特性"
+    },
+    "form": {
+      "basics": "基本信息",
+      "name": "名称",
+      "namePlaceholder": "smart-chat",
+      "strategy": "策略",
+      "attempts": "尝试列表",
+      "addAttempt": "新增尝试",
+      "attemptsHint": "按顺序尝试列表中的模型。weighted 策略使用 weight 字段挑选首选。",
+      "modelNamePlaceholder": "model-name (必须是已配置的模型)",
+      "advanced": "高级（重试 / 缓存 / 护栏）",
+      "advancedHint": "以 JSON 编辑。某节可整体省略以禁用。",
+      "mcpToolGroups": "MCP 工具组",
+      "mcpToolGroupsHint": "为路由绑定一个或多个工具组,网关会在转发上游前合并它们缓存的工具列表。",
+      "mcpAddGroup": "添加工具组…",
+      "mcpAllPicked": "已绑定全部工具组。",
+      "mcpNoGroups": "尚未定义工具组 — 请到「MCP > 工具组」中创建。",
+      "mcpRemove": "移除",
+      "mcpStreamingPassthrough": "流式直通",
+      "mcpStreamingPassthroughHint": "在工具调用循环中保持端到端流式输出(仅 chat-completions)。默认关闭:对使用工具的请求降级上游为非流式,再以 SSE 回放。关闭更安全,开启可显著降低首字节延迟,但并发状态更多。",
+      "nameRequired": "名称必填。",
+      "attemptsRequired": "至少需要一个 model_name。",
+      "advancedInvalid": "高级配置不是合法 JSON。"
+    },
+    "purgeCache": "清理该路由的缓存响应"
+  },
+  "caching": {
+    "title": "响应缓存",
+    "intro": "已启用缓存的路由列表。TTL 和忽略字段在路由上配置。",
+    "empty": "暂无启用缓存的路由。",
+    "emptyAction": "去配置一个",
+    "purgeAll": "全部清理",
+    "purgeRoute": "清理",
+    "confirmPurgeAll": "确认清理所有路由的全部缓存?",
+    "purgedNotice": "已清理 {{count}} 条缓存,来源:{{label}}。",
+    "allLabel": "全部路由",
+    "defaultTtl": "默认",
+    "col": {
+      "route": "路由",
+      "ttl": "TTL",
+      "ignoreFields": "忽略字段"
+    }
+  },
+  "budgets": {
+    "title": "预算",
+    "add": "新增预算",
+    "loadError": "加载预算失败。",
+    "empty": "暂无预算。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建预算",
+    "createBtn": "创建预算",
+    "editTitle": "编辑预算",
+    "col": {
+      "name": "名称",
+      "scope": "范围",
+      "period": "周期",
+      "limit": "上限",
+      "action": "动作"
+    },
+    "form": {
+      "basics": "基本信息",
+      "name": "名称",
+      "scopeKind": "范围类型",
+      "scopeId": "范围 ID",
+      "scopeIdPlaceholder": "key / model / provider 的 UUID",
+      "period": "周期",
+      "limit": "上限 (USD)",
+      "action": "动作",
+      "nameRequired": "名称必填。",
+      "scopeIdRequired": "范围 ID 必填。",
+      "limitInvalid": "上限必须为非负数。"
+    }
+  },
+  "webhooks": {
+    "title": "Webhook",
+    "add": "新增 Webhook",
+    "loadError": "加载 Webhook 失败。",
+    "empty": "暂无 Webhook。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建 Webhook",
+    "createBtn": "创建 Webhook",
+    "editTitle": "编辑 Webhook",
+    "col": {
+      "name": "名称",
+      "url": "URL",
+      "events": "事件"
+    },
+    "form": {
+      "basics": "基本信息",
+      "name": "名称",
+      "url": "URL",
+      "secret": "HMAC 密钥（可选）",
+      "secretPlaceholder": "用于 x-llmrails-signature",
+      "events": "订阅事件",
+      "nameRequired": "名称必填。",
+      "urlInvalid": "URL 必须以 http:// 或 https:// 开头。",
+      "eventsRequired": "至少选择一个事件。"
+    }
+  },
+  "logs": {
+    "title": "LLM 日志",
+    "loadError": "加载日志失败。",
+    "empty": "暂无日志。设置 LLMRAILS_REQUEST_LOG_SAMPLE=1.0 后重新发起请求。",
+    "count_one": "{{count}} 条记录",
+    "count_other": "{{count}} 条记录",
+    "filter": {
+      "allStatuses": "所有状态",
+      "ok": "ok",
+      "error": "error",
+      "modelPlaceholder": "按模型名筛选…",
+      "containsPlaceholder": "在请求 / 响应体中搜索…"
+    },
+    "col": {
+      "ts": "时间",
+      "status": "状态",
+      "model": "模型",
+      "latency": "延迟",
+      "tokens": "in / out",
+      "cost": "费用"
+    },
+    "detail": {
+      "status": "状态",
+      "tokens": "Tokens",
+      "cost": "费用",
+      "scope": "归属",
+      "request": "请求",
+      "response": "响应"
+    }
+  },
+  "auditLogs": {
+    "title": "审计日志",
+    "loadError": "加载审计日志失败。",
+    "empty": "暂无记录。",
+    "filter": {
+      "resourcePlaceholder": "按资源筛选…",
+      "actorPlaceholder": "按操作者筛选…"
+    },
+    "col": {
+      "ts": "时间",
+      "actor": "操作者",
+      "action": "动作",
+      "resource": "资源",
+      "path": "路径",
+      "status": "状态"
+    }
+  },
+  "dashboard": {
+    "title": "仪表盘",
+    "recentActivity": "近期活动",
+    "viewAll": "查看全部",
+    "noActivity": "暂无日志记录。",
+    "tiles": {
+      "costToday": "今日花费",
+      "costMonth": "本月花费",
+      "requestsToday": "今日请求",
+      "errorRate": "错误率(最近 8)"
+    },
+    "entityTiles": {
+      "providers": "提供商",
+      "models": "模型",
+      "apikeys": "API 密钥",
+      "routes": "路由"
+    }
+  },
+  "spend": {
+    "title": "用量与花费",
+    "loadError": "加载花费数据失败。",
+    "empty": "当前筛选无数据。请设置 LLMRAILS_REQUEST_LOG_SAMPLE=1.0 后重新发送请求。",
+    "filter": {
+      "period": "周期",
+      "scopeKind": "范围",
+      "allScopes": "全部范围",
+      "scopeId": "范围 ID(可选)",
+      "scopeIdPlaceholder": "按 uuid / 模型名 / 提供商 id 过滤"
+    },
+    "totals": {
+      "cost": "总花费",
+      "requests": "请求数",
+      "input": "输入 token",
+      "output": "输出 token"
+    },
+    "col": {
+      "period": "周期",
+      "scope": "范围",
+      "requests": "请求数",
+      "input": "输入",
+      "output": "输出",
+      "cost": "花费"
+    },
+    "cluster": {
+      "banner": "集群模式已启用 — 合计来自本 pod + {{count}} 个对端 pod。预算校验也走相同合并视图。"
+    }
+  },
+  "mcp": {
+    "registry": {
+      "title": "MCP 注册中心",
+      "intro": "已注册的 MCP(Model Context Protocol)服务器。网关为每个启用的条目维护一个客户端,按设定的频率刷新 tools/list 缓存。工具调用将在下一里程碑接入。",
+      "add": "添加 MCP 服务器",
+      "loadError": "加载 MCP 服务器失败。",
+      "empty": "尚未注册任何 MCP 服务器。",
+      "emptyAction": "添加一个",
+      "createTitle": "注册 MCP 服务器",
+      "createBtn": "注册",
+      "editTitle": "编辑 MCP 服务器",
+      "probe": "立即探测",
+      "probeOk": "tools/list 响应正常,缓存已更新。",
+      "lastProbe": "上次探测:服务器 {{id}} → {{count}} 个工具。",
+      "col": {
+        "name": "名称",
+        "transport": "传输",
+        "url": "URL",
+        "status": "状态"
+      },
+      "status": {
+        "enabled": "已启用",
+        "disabled": "已停用"
+      }
+    },
+    "form": {
+      "basics": "基础信息",
+      "name": "名称",
+      "transport": "传输",
+      "url": "URL",
+      "urlHint": "MCP 服务器接收 JSON-RPC 请求的端点。streamable-http 模式只有一个 endpoint(通常是 `/mcp`)。",
+      "description": "描述(可选)",
+      "timeoutMs": "请求超时(毫秒)",
+      "refreshSecs": "刷新间隔(秒)",
+      "enabled": "启用",
+      "enabledOn": "活跃 — 探测 + 刷新中",
+      "enabledOff": "已暂停 — 不再探测",
+      "headers": "自定义 Header",
+      "headersHint": "每次请求都会附带。用于 Bearer Token 或厂商自定义鉴权头。",
+      "addHeader": "添加 Header",
+      "noHeaders": "暂无自定义 Header。",
+      "nameRequired": "名称必填。",
+      "nameInvalid": "名称只能包含字母、数字、点、下划线、短横线。",
+      "urlInvalid": "URL 必须以 http:// 或 https:// 开头。",
+      "timeoutInvalid": "超时必须介于 100 与 300000 毫秒之间。",
+      "refreshInvalid": "刷新间隔必须介于 5 与 3600 秒之间。"
+    },
+    "toolGroups": {
+      "title": "MCP 工具组",
+      "intro": "MCP 服务器以及网关向调用方开放的工具子集的逻辑组合。将工具组绑定到 Chat Completions 路由,即可限定模型可调用的工具范围。",
+      "add": "新增工具组",
+      "loadError": "工具组加载失败。",
+      "empty": "尚未定义工具组。",
+      "emptyAction": "立即创建",
+      "createTitle": "创建工具组",
+      "createBtn": "创建",
+      "editTitle": "编辑工具组",
+      "col": {
+        "name": "名称",
+        "servers": "服务器(工具数)",
+        "status": "状态"
+      },
+      "status": {
+        "enabled": "已启用",
+        "disabled": "已停用"
+      }
+    },
+    "groupForm": {
+      "basics": "基础信息",
+      "name": "名称",
+      "description": "描述(可选)",
+      "enabled": "启用",
+      "enabledOn": "启用 — 向绑定路由开放",
+      "enabledOff": "暂停 — 不向绑定路由开放",
+      "servers": "服务器",
+      "serversHint": "每行绑定一个已注册的 MCP 服务器。将「允许工具」留空可开放该服务器全部工具,或填入逗号分隔的子集。",
+      "noServers": "尚未添加服务器。",
+      "noAvailableServers": "尚未注册 MCP 服务器,请先到「MCP 注册表」添加。",
+      "addServer": "添加服务器…",
+      "allowedHint": "tool_a, tool_b(留空表示全部)",
+      "nameRequired": "名称必填。",
+      "nameInvalid": "名称只能包含字母、数字、点、下划线、短横线。",
+      "serverRequired": "至少需要一个服务器。"
+    },
+    "settings": {
+      "title": "MCP 设置",
+      "intro": "MCP 网关运行状态概览。计数每 5 秒自动刷新。",
+      "loadError": "MCP 统计加载失败。",
+      "tiles": {
+        "serversTotal": "服务器总数",
+        "serversEnabled": "已启用",
+        "serversDisabled": "已暂停",
+        "toolGroups": "工具组",
+        "toolsTotal": "已缓存工具",
+        "probesInError": "探测异常"
+      },
+      "runtime": {
+        "title": "运行参数",
+        "hint": "每路由的工具调用超时、重试策略与并发上限将随 M3 调用管线一同上线。目前请在注册表条目内调整各服务器的刷新间隔与请求超时。"
+      }
+    },
+    "logs": {
+      "title": "MCP 活动",
+      "intro": "已注册 MCP 服务器的最新探测状态,以及最近的网关内工具调用记录。",
+      "loadError": "MCP 活动加载失败。",
+      "empty": "尚未注册 MCP 服务器。",
+      "reprobe": "重新探测",
+      "col": {
+        "server": "服务器",
+        "state": "状态",
+        "tools": "工具数",
+        "lastRefresh": "最近刷新",
+        "error": "错误"
+      },
+      "state": {
+        "ok": "正常",
+        "error": "异常",
+        "pending": "等待中",
+        "disabled": "已停用"
+      },
+      "activity": {
+        "title": "最近工具调用",
+        "intro": "网关已派发的最近 100 次工具调用。来源:「chat」= chat-completions 调用循环,「admin」= 当前 UI 的测试调用。",
+        "loadError": "工具调用记录加载失败。",
+        "empty": "尚无工具调用记录。",
+        "col": {
+          "when": "时间",
+          "server": "服务器",
+          "tool": "工具",
+          "source": "来源",
+          "duration": "耗时",
+          "outcome": "结果"
+        },
+        "outcome": {
+          "ok": "成功",
+          "error": "失败"
+        }
+      }
+    }
+  },
+  "pricing": {
+    "title": "自定义计价",
+    "add": "添加覆盖",
+    "intro": "按模型覆盖 USD 价格 — 优先级高于内置的",
+    "loadError": "加载计价覆盖失败。",
+    "empty": "暂无计价覆盖。无覆盖时,网关在内置 LiteLLM 表存在时按其计价。",
+    "emptyAction": "添加一个",
+    "createTitle": "添加计价覆盖",
+    "createBtn": "添加",
+    "editTitle": "编辑计价覆盖",
+    "col": {
+      "model": "上游模型",
+      "input": "输入($/M)",
+      "output": "输出($/M)",
+      "cache": "缓存计价",
+      "description": "描述"
+    },
+    "form": {
+      "basics": "基础信息",
+      "model": "上游模型",
+      "modelHint": "需与上游模型字符串(`Model.model`)完全一致,例如 `gpt-4o-mini`、`claude-opus-4-7`、`meta-llama/Llama-3.1-70B-Instruct`。",
+      "description": "描述(可选)",
+      "descriptionPlaceholder": "说明这条覆盖的原因(合同价 / 自托管 / 预览)",
+      "rates": "费率",
+      "ratesHint": "单位:USD / 100 万 token。网关内部会除以 1 000 000 得到单 token 费率。",
+      "inputRate": "输入费率(USD / 1M)",
+      "outputRate": "输出费率(USD / 1M)",
+      "cacheReadRate": "缓存读取(USD / 1M,可选)",
+      "cacheReadHint": "为空时默认与输入费率相同。",
+      "cacheWriteRate": "缓存写入(USD / 1M,可选)",
+      "cacheWriteHint": "Anthropic 风格的 cache creation;为空时默认与输入费率相同。",
+      "cacheDefault": "与输入相同",
+      "modelRequired": "上游模型必填。",
+      "inputInvalid": "输入费率必须为非负数。",
+      "outputInvalid": "输出费率必须为非负数。",
+      "cacheInvalid": "缓存费率(若设置)必须为非负数。"
+    }
+  },
+  "scim": {
+    "title": "用户配置(SCIM v2)",
+    "intro": "网关在 /scim/v2 暴露 SCIM 2.0 接口,与治理页面共用 UsersStore / TeamsStore。",
+    "endpoints": "接口",
+    "auth": "鉴权",
+    "authIntro": "所有 SCIM 接口接受管理员密钥(或具备 user / team 权限的访问策略)。",
+    "example": "示例请求",
+    "tiles": {
+      "users": "用户",
+      "groups": "群组"
+    },
+    "endpointHints": {
+      "users": "列表 / 创建",
+      "user": "读 / 替换 / 删除",
+      "groups": "列表 / 创建",
+      "group": "读 / 替换 / 删除"
+    }
+  },
+  "settingsIndex": {
+    "title": "设置",
+    "intro": "按领域分组的配置。缓存和日志 / 性能编辑通过 etcd 实体热更新到所有 pod;兼容性和安全是只读说明。",
+    "caching": "响应缓存与按路由清理。",
+    "compatibility": "跨厂商请求形态转换说明(只读)。",
+    "logging": "日志保留、采样、审计环 — 可热更新。",
+    "performance": "Webhook 重试与健康探测频率 — 可热更新。",
+    "security": "管理员认证、代理认证、传输安全 — 由 config.yaml 控制。"
+  },
+  "settingsCompat": {
+    "title": "兼容性",
+    "intro": "网关 format 层处理的跨厂商请求形态转换。本页只读 — 修改请在 provider / model 上调整。",
+    "readOnly": "只读",
+    "supported": {
+      "title": "支持的端点",
+      "chatHint": "OpenAI 风格 /v1/chat/completions — 大多数提供商在此归一。",
+      "responsesHint": "OpenAI Responses API,支持流式与工具调用。",
+      "messagesHint": "Anthropic 风格 /v1/messages — 出站时按需转为 chat 形态。",
+      "embeddingsHint": "对支持 embeddings 的提供商直接透传。",
+      "moderationsHint": "openai_moderation 护栏会路由到此 endpoint。"
+    },
+    "providers": {
+      "title": "提供商转换模式",
+      "openaiLike": "OpenAI 兼容",
+      "openaiHint": "原生兼容,无需转换。",
+      "anthropic": "Anthropic",
+      "anthropicHint": "双向转换:messages ↔ chat completions。",
+      "gemini": "Gemini",
+      "geminiHint": "Vertex / Google AI Studio 形态适配器。",
+      "bedrock": "AWS Bedrock",
+      "bedrockHint": "bedrock-runtime 下按厂商二级路由(Anthropic / Cohere / Mistral 等)。"
+    }
+  },
+  "settingsLogging": {
+    "title": "日志",
+    "intro": "日志保留与采样。第一张卡片中的字段保存后立即在所有 pod 生效 — 由 etcd 实体 + ArcSwap 实现。",
+    "readOnly": "只读",
+    "hotReload": "可热更新",
+    "loadError": "加载运行时设置失败。",
+    "ring": {
+      "title": "内存日志环"
+    },
+    "fields": {
+      "ringCapacity": "日志环容量",
+      "ringCapacityHint": "/admin/logs 保留的 LogEvent 上限。默认约支持 1k rps × 10s,需更长窗口时调大。",
+      "sampleRate": "请求体采样率",
+      "sampleRateHint": "捕获 request_body / response_body 的比例。0 不抓,1 全抓。指标无论如何都会上报。",
+      "auditRingCapacity": "审计环容量",
+      "auditRingCapacityHint": "内存中保留的 AuditRecord 上限。需要长期保留请走 OTel logs。"
+    },
+    "shipping": {
+      "title": "外部输出",
+      "logSinkHint": "每条事件同时以 info 级别打到 llmrails::events。stdout 可送入结构化日志栈。",
+      "otlpHint": "日志与 trace / metrics 同一条 OTel 管道,详见 docs/observability.md。"
+    }
+  },
+  "settingsPerf": {
+    "title": "性能调优",
+    "intro": "运行调优。第一张卡片中的字段可通过 runtime 实体热更新,第二张展示启动时确定、不可热更的项。",
+    "readOnly": "只读",
+    "hotReload": "可热更新",
+    "restartRequired": "需重启",
+    "loadError": "加载运行时设置失败。",
+    "ops": {
+      "title": "Webhook + 健康探测"
+    },
+    "fields": {
+      "webhookMaxRetries": "Webhook 最大重试",
+      "webhookMaxRetriesHint": "首次发送之后的重试次数。0 = 不重试;上限 10。",
+      "webhookBackoffMaxSecs": "Webhook 退避上限(秒)",
+      "webhookBackoffMaxSecsHint": "重试之间退避时间的上限,避免连续失败时无限等待。",
+      "healthProbeIntervalSecs": "健康探测间隔(秒)",
+      "healthProbeIntervalSecsHint": "Health monitor 探测 provider /v1/models 的频率。越短故障发现越快,但上游压力越大。"
+    },
+    "runtime": {
+      "title": "运行时(仅启动时生效)",
+      "tokioHint": "启动时根据 CPU 数选择 worker。",
+      "bodyHint": "Axum DefaultBodyLimit。大批量 embeddings 时可调大。",
+      "eventBusHint": "有界 mpsc — 满了会丢事件(计入 llmrails_event_bus_dropped_total),绝不阻塞请求路径。"
+    }
+  },
+  "settingsSecurity": {
+    "title": "安全",
+    "intro": "认证、鉴权与传输安全。本页用于确认配置 — 修改请编辑 config.yaml 或治理实体。",
+    "readOnly": "只读",
+    "adminAuth": {
+      "title": "管理员认证",
+      "adminKeyHint": "/llmrails/admin/* 接受的 Bearer Token。每个可绑定一个 access_profile。",
+      "profileHint": "设置后,AccessProfile 限制该管理员密钥可操作的资源 / 操作。",
+      "headerHint": "所有管理员请求必须带 Authorization: Bearer <key>。SCIM 接口同样。"
+    },
+    "proxyAuth": {
+      "title": "代理 / 虚拟密钥认证",
+      "proxyKeyHint": "数据面虚拟密钥。每个有自己的限流、允许模型清单、治理链接。",
+      "governanceHint": "将密钥绑定到用户 / 团队 / 客户 / 业务单元 — 计费分摊与 RBAC。"
+    },
+    "transport": {
+      "title": "传输安全",
+      "tlsHint": "配置 server.tls 后,TLS 在网关内终止。",
+      "webhookHint": "webhook 设置 secret 后,投递会带 HMAC 签名;消费端先校验。",
+      "auditHint": "每条管理员写操作记录(actor / resource / action / status),便于事后追溯。"
+    }
+  },
+  "cluster": {
+    "title": "集群",
+    "loadError": "加载集群信息失败。",
+    "mode": {
+      "distributed": "分布式",
+      "singleNode": "单节点"
+    },
+    "tiles": {
+      "mode": "模式",
+      "podCount": "存活 Pod",
+      "podId": "本机 Pod",
+      "version": "构建"
+    },
+    "etcd": {
+      "title": "etcd",
+      "endpoints": "地址",
+      "prefix": "前缀"
+    },
+    "peers": {
+      "title": "对端节点",
+      "disabled": "集群模式未启用。设置 deployment.cluster.enabled=true 后才能发现对端。",
+      "none": "暂无对端注册。",
+      "self": "本机",
+      "live": "存活",
+      "stale": "失联",
+      "col": {
+        "podId": "Pod id",
+        "age": "心跳年龄",
+        "state": "状态"
+      }
+    }
+  },
+  "prompts": {
+    "title": "提示词库",
+    "add": "添加提示词",
+    "loadError": "加载提示词失败。",
+    "empty": "暂无提示词。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建提示词",
+    "createBtn": "创建",
+    "editTitle": "编辑提示词",
+    "col": {
+      "name": "名称",
+      "description": "描述",
+      "tags": "标签",
+      "variables": "变量数"
+    },
+    "form": {
+      "basics": "基础信息",
+      "name": "名称",
+      "description": "描述",
+      "descriptionPlaceholder": "一句话说明这个提示词的用途",
+      "tags": "标签(逗号分隔)",
+      "body": "正文",
+      "bodyHint": "纯文本或 Markdown。{{variable}} 占位符会自动识别并列出;请显式声明消费方需要传入的参数。",
+      "detected": "已识别的占位符",
+      "variables": "变量",
+      "variablesHint": "声明正文中引用的每个 {{variable}}。标记为必填后,消费方会做校验。",
+      "noVariables": "尚未声明变量。",
+      "addVariable": "添加变量",
+      "declareAll": "声明所有已识别变量",
+      "variableDesc": "描述(可选)",
+      "required": "必填",
+      "default": "默认值(可选)",
+      "nameRequired": "名称必填。",
+      "nameInvalid": "名称只能包含字母、数字、点、下划线、短横线。",
+      "bodyRequired": "正文不能为空。"
+    }
+  },
+  "plugins": {
+    "title": "插件",
+    "preview": "预览",
+    "intro": "用户自定义插件扩展代理生命周期。P1 提供持久化配置;真正执行的 WASM 运行时在 P2 接入。在此之前可通过 API 创建 / 删除条目以验证 schema。",
+    "loadError": "加载插件失败。",
+    "empty": "暂无插件。",
+    "col": {
+      "name": "名称",
+      "kind": "类型",
+      "source": "来源",
+      "hooks": "钩子",
+      "status": "状态"
+    },
+    "status": {
+      "enabled": "已启用",
+      "disabled": "已停用"
+    },
+    "runtime": {
+      "title": "运行时状态",
+      "body": "WASM 加载器尚未启用。P2 将嵌入 wasmtime 与 wasi-preview2 宿主,并将 on_request_received 接入 pre_upstream 阶段。开发文档见 docs/plugins.md(P4)。"
+    }
+  },
+  "observability": {
+    "title": "可观测性",
+    "loadError": "加载日志失败。",
+    "empty": "该时间窗口内暂无日志。请设置 LLMRAILS_REQUEST_LOG_SAMPLE=1.0 后重新发送请求。",
+    "noErrors": "该窗口内无错误。",
+    "windowFooter": "已聚合最近 {{window}} 的 {{count}} 条日志。长时窗视图请走外部 OTel/Prometheus,详见 docs/observability.md。",
+    "providers": {
+      "title": "提供商健康",
+      "state": {
+        "healthy": "健康",
+        "degraded": "降级",
+        "down": "故障",
+        "unknown": "未知"
+      }
+    },
+    "lifetime": {
+      "title": "进程启动以来",
+      "uptime": "运行时长",
+      "requests": "请求",
+      "errors": "错误",
+      "tokens": "Token",
+      "cost": "花费(USD)"
+    },
+    "tiles": {
+      "rps": "每秒请求",
+      "errorRate": "错误率",
+      "p50": "p50 延迟",
+      "p99": "p99 延迟"
+    },
+    "panels": {
+      "topModels": "模型流量 Top",
+      "topErrors": "错误类型 Top",
+      "latencyPercentiles": "延迟分位"
+    }
+  },
+  "modelLimits": {
+    "title": "模型限流",
+    "intro": "按模型展示当前所有限流指标的消费情况。限流配置在模型上 — 通过模型编辑器配置。每 5 秒自动刷新。",
+    "loadError": "加载限流统计失败。",
+    "empty": "暂无模型配置了限流。",
+    "emptyAction": "去配置一个"
+  },
+  "rbac": {
+    "title": "角色与权限",
+    "intro": "访问策略将 (资源, 操作) 权限组合复用,可分配给 API 密钥或管理员。",
+    "profilesMatrix": "策略 × 资源",
+    "keysByProfile": "按策略分组的 API 密钥",
+    "manageProfiles": "管理策略",
+    "manageKeys": "管理密钥",
+    "noProfiles": "尚未定义任何访问策略。",
+    "unassigned": "未分配(沿用网关默认)",
+    "col": {
+      "resource": "资源"
+    }
+  },
+  "guardrailsConfig": {
+    "title": "护栏配置",
+    "intro": "护栏在每条路由上配置(通过路由编辑器)。本页只读地汇总当前生效的规则。",
+    "empty": "暂无路由启用护栏。",
+    "emptyAction": "去配置一个",
+    "types": {
+      "regex_block": "正则拦截",
+      "pii_redact": "PII 脱敏",
+      "max_tokens": "Token 上限",
+      "openai_moderation": "OpenAI 审核",
+      "bedrock": "AWS Bedrock"
+    },
+    "col": {
+      "route": "路由",
+      "input": "输入规则",
+      "output": "输出规则"
+    }
+  },
+  "guardrailsProviders": {
+    "title": "护栏提供商",
+    "intro": "兼容 OpenAI 的提供商可被 openai_moderation 规则引用,在服务端调用 /v1/moderations。",
+    "empty": "暂无提供商。",
+    "emptyAction": "添加一个",
+    "supported": "支持审核",
+    "notSupported": "不支持审核接口",
+    "usageHint": "provider_id 写作:{{id}}",
+    "col": {
+      "name": "名称",
+      "type": "类型",
+      "moderation": "审核",
+      "usage": "用法"
+    }
+  },
+  "governance": {
+    "noneSelected": "未选择",
+    "addExisting": "从列表中添加…",
+    "addFree": "输入 ID 后按回车…"
+  },
+  "users": {
+    "title": "用户",
+    "add": "添加用户",
+    "loadError": "加载用户失败。",
+    "empty": "暂无用户。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建用户",
+    "createBtn": "创建用户",
+    "editTitle": "编辑用户",
+    "col": {
+      "email": "邮箱",
+      "name": "姓名",
+      "status": "状态"
+    },
+    "form": {
+      "basics": "基础信息",
+      "email": "邮箱",
+      "name": "显示名称",
+      "status": "状态",
+      "emailInvalid": "邮箱地址无效。",
+      "nameRequired": "显示名称必填。"
+    }
+  },
+  "customers": {
+    "title": "客户",
+    "add": "添加客户",
+    "loadError": "加载客户失败。",
+    "empty": "暂无客户。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建客户",
+    "createBtn": "创建客户",
+    "editTitle": "编辑客户",
+    "col": {
+      "name": "名称",
+      "contact": "联系方式",
+      "externalId": "外部 ID"
+    },
+    "form": {
+      "basics": "基础信息",
+      "name": "名称",
+      "contactEmail": "联系邮箱",
+      "externalId": "外部 ID",
+      "externalIdHint": "用于关联 CRM / 计费系统。",
+      "nameRequired": "名称必填。",
+      "emailInvalid": "联系邮箱无效。"
+    }
+  },
+  "businessUnits": {
+    "title": "业务单元",
+    "add": "添加业务单元",
+    "loadError": "加载业务单元失败。",
+    "empty": "暂无业务单元。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建业务单元",
+    "createBtn": "创建业务单元",
+    "editTitle": "编辑业务单元",
+    "col": {
+      "name": "名称",
+      "customerCount": "客户数"
+    },
+    "form": {
+      "basics": "基础信息",
+      "name": "名称",
+      "customers": "客户",
+      "customersHint": "将客户归入此业务单元,用于成本分摊与报告。",
+      "nameRequired": "名称必填。"
+    }
+  },
+  "teams": {
+    "title": "团队",
+    "add": "添加团队",
+    "loadError": "加载团队失败。",
+    "empty": "暂无团队。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建团队",
+    "createBtn": "创建团队",
+    "editTitle": "编辑团队",
+    "col": {
+      "name": "名称",
+      "owner": "负责人",
+      "memberCount": "成员数"
+    },
+    "form": {
+      "basics": "基础信息",
+      "name": "名称",
+      "owner": "负责人",
+      "ownerPlaceholder": "选择负责人",
+      "members": "成员",
+      "membersHint": "选择属于该团队的用户。",
+      "nameRequired": "名称必填。"
+    }
+  },
+  "accessProfiles": {
+    "title": "访问策略",
+    "add": "添加策略",
+    "loadError": "加载策略失败。",
+    "empty": "暂无访问策略。",
+    "emptyAction": "添加一个",
+    "createTitle": "创建访问策略",
+    "createBtn": "创建策略",
+    "editTitle": "编辑访问策略",
+    "col": {
+      "name": "名称",
+      "permissions": "权限"
+    },
+    "form": {
+      "basics": "基础信息",
+      "name": "名称",
+      "permissions": "权限",
+      "permissionsHint": "为每种资源勾选允许的操作。读 / 写 / 删 相互独立。",
+      "resource": "资源",
+      "read": "读",
+      "write": "写",
+      "delete": "删除",
+      "nameRequired": "名称必填。",
+      "permissionsRequired": "至少选择一个权限。"
+    }
+  },
+  "providerTypes": {
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+    "cohere": "Cohere",
+    "fireworks-ai": "Fireworks AI",
+    "groq": "Groq",
+    "xai": "xAI",
+    "mistral": "Mistral",
+    "modelscope": "ModelScope",
+    "modelscope-cn": "ModelScope (CN)",
+    "siliconflow": "SiliconFlow",
+    "siliconflow-cn": "硅基流动",
+    "stepfun": "阶跃星辰",
+    "moonshotai": "Moonshot AI",
+    "moonshotai-cn": "Moonshot AI (CN)",
+    "zhipuai": "智谱",
+    "azure": "Azure OpenAI",
+    "anthropic": "Anthropic",
+    "gemini": "Gemini",
+    "deepseek": "DeepSeek",
+    "bedrock": "AWS Bedrock"
+  },
+  "playground": {
+    "title": "Playground",
+    "addComparison": "添加对比",
+    "savePrompt": "保存 Prompt",
+    "parameters": "参数",
+    "addMessage": "添加消息",
+    "deleteMessage": "删除消息",
+    "generateCompletion": "生成补全",
+    "refreshModels": "刷新模型",
+    "generating": "生成中…",
+    "selectModel": "选择模型…",
+    "selectApiKey": "选择 API Key…",
+    "noApiKeys": "暂无可用 API Key",
+    "apiKeyRequired": "请先选择 API Key。",
+    "noModels": "暂无可用模型",
+    "customJson": "JSON",
+    "formatJson": "格式化 JSON",
+    "custom": "自定义",
+    "roles": {
+      "system": "System",
+      "user": "User",
+      "assistant": "Assistant",
+      "json": "JSON"
+    },
+    "params": {
+      "title": "参数",
+      "stream": "流式输出",
+      "maxTokens": "最大 Tokens",
+      "temperature": "Temperature",
+      "topP": "Top P",
+      "n": "N"
+    },
+    "msgPlaceholder": "输入消息内容，或将角色切换为 JSON 输入。",
+    "systemPlaceholder": "系统指令…",
+    "assistantPlaceholder": "点击“生成补全”开始运行…",
+    "invalidJson": "自定义 JSON 无效，已使用安全兜底参数。"
+  },
+  "models": {
+    "title": "模型",
+    "addModel": "添加模型",
+    "deleteModel": "删除模型",
+    "createTitle": "创建模型资源",
+    "createDesc": "必填：name、provider_id、模型提供商模型。可选：timeout 和 rate limits。",
+    "editTitle": "编辑模型资源",
+    "createModel": "创建模型",
+    "columns": {
+      "id": "ID",
+      "name": "名称",
+      "model": "模型",
+      "action": "操作"
+    },
+    "search": "搜索模型…",
+    "count_one": "{{count}} 个模型",
+    "count_other": "{{count}} 个模型",
+    "empty": "暂无模型。",
+    "emptyAction": "添加一个",
+    "errorLoad": "加载模型失败。",
+    "errorLoadSingle": "加载模型失败。",
+    "deleteConfirm": "确认删除模型 \"{{id}}\"？",
+    "form": {
+      "basicInfo": "基础信息",
+      "nameLabel": "名称 *",
+      "namePlaceholder": "例如：@my-llm/chat",
+      "providerLabel": "模型提供商 ID *",
+      "providerPlaceholder": "例如：openai-primary",
+      "providerRequired": "保存前请先输入模型提供商 ID。",
+      "providerSearchHint": "输入以筛选模型提供商，也可以直接输入模型提供商 ID。",
+      "providerLoading": "正在加载模型提供商...",
+      "providerLoadError": "加载模型提供商失败，可点击刷新重试。",
+      "providerEmpty": "暂无模型提供商，请先创建。",
+      "providerSelectedHint": "当前选择：{{name}}（{{type}}）",
+      "providerSelectPlaceholder": "选择模型提供商",
+      "providerNoMatch": "没有匹配的模型提供商。",
+      "toggleProviderOptions": "展开或收起模型提供商选项",
+      "refreshProviders": "刷新模型提供商",
+      "providerConfigSelectHint": "先选择模型提供商，再加载对应的配置表单。",
+      "modelLabel": "模型提供商模型 *",
+      "modelPlaceholder": "例如：gpt-4.1、deepseek-chat 或 anthropic.claude-3-5-sonnet-20240620-v1:0",
+      "modelRequired": "请输入模型提供商侧模型标识。",
+      "providerConfig": "模型提供商配置",
+      "apiKeyLabel": "API Key",
+      "apiBase": "API Base",
+      "apiBaseHint": "留空则使用模型提供商默认值",
+      "apiBasePlaceholder": "https://api.example.com/v1",
+      "regionLabel": "AWS Region",
+      "regionHint": "用于选择默认的 Bedrock 运行时地址。",
+      "accessKeyIdLabel": "AWS Access Key ID",
+      "secretAccessKeyLabel": "AWS Secret Access Key",
+      "secretAccessKeyPlaceholder": "AWS secret access key",
+      "sessionTokenLabel": "AWS Session Token",
+      "sessionTokenHint": "使用 STS 或 AssumeRole 临时凭证时可选。",
+      "sessionTokenPlaceholder": "可选的临时凭证",
+      "endpointLabel": "Bedrock Endpoint Override",
+      "endpointHint": "留空则根据所选 Region 使用标准运行时地址。",
+      "advanced": "高级（可选）",
+      "timeout": "超时（毫秒）",
+      "rateLimits": "限流",
+      "tpm": "TPM",
+      "tpmHint": "每分钟 Tokens",
+      "tpd": "TPD",
+      "tpdHint": "每天 Tokens",
+      "rpm": "RPM",
+      "rpmHint": "每分钟请求数",
+      "rpd": "RPD",
+      "rpdHint": "每天请求数",
+      "concurrency": "并发"
+    }
+  },
+  "providers": {
+    "title": "模型提供商",
+    "addProvider": "添加模型提供商",
+    "deleteProvider": "删除模型提供商",
+    "createTitle": "创建模型提供商资源",
+    "createDesc": "必填：name、type、config。config 字段会随模型提供商类型变化。",
+    "editTitle": "编辑模型提供商资源",
+    "createProvider": "创建模型提供商",
+    "columns": {
+      "id": "ID",
+      "name": "名称",
+      "type": "类型",
+      "config": "配置",
+      "action": "操作"
+    },
+    "search": "搜索模型提供商…",
+    "count_one": "{{count}} 个模型提供商",
+    "count_other": "{{count}} 个模型提供商",
+    "empty": "暂无模型提供商。",
+    "emptyAction": "添加一个",
+    "errorLoad": "加载模型提供商失败。",
+    "errorLoadSingle": "加载模型提供商失败。",
+    "deleteConfirm": "确认删除模型提供商 \"{{id}}\"？",
+    "defaultEndpoint": "默认端点",
+    "form": {
+      "basicInfo": "基础信息",
+      "nameLabel": "名称 *",
+      "namePlaceholder": "例如：openai-primary",
+      "nameRequired": "保存前请先输入模型提供商名称。",
+      "typeLabel": "模型提供商类型 *",
+      "typePlaceholder": "选择模型提供商类型",
+      "providerConfig": "模型提供商配置",
+      "apiKeyLabel": "API Key *",
+      "showSecret": "显示明文",
+      "hideSecret": "隐藏明文",
+      "apiKeyRequired": "请输入模型提供商 API Key。",
+      "apiBase": "API Base",
+      "apiBaseRequired": "请输入 Azure 资源端点。",
+      "apiBaseHint": "留空则使用模型提供商默认 base URL。",
+      "apiBasePlaceholder": "https://api.example.com/v1",
+      "azureApiBaseHint": "必填。填写你的 Azure OpenAI 资源端点。",
+      "azureApiBasePlaceholder": "https://your-resource.openai.azure.com",
+      "apiVersionLabel": "API Version",
+      "apiVersionHint": "留空则使用 v1。",
+      "apiVersionPlaceholder": "v1",
+      "regionLabel": "AWS Region *",
+      "regionHint": "用于选择默认的 Bedrock 运行时地址。",
+      "regionRequired": "请输入 AWS Region。",
+      "accessKeyIdLabel": "AWS Access Key ID *",
+      "accessKeyIdRequired": "请输入 AWS Access Key ID。",
+      "secretAccessKeyLabel": "AWS Secret Access Key *",
+      "secretAccessKeyPlaceholder": "AWS secret access key",
+      "secretAccessKeyRequired": "请输入 AWS Secret Access Key。",
+      "sessionTokenLabel": "AWS Session Token",
+      "sessionTokenHint": "使用 STS 或 AssumeRole 临时凭证时可选。",
+      "sessionTokenPlaceholder": "可选的临时凭证",
+      "endpointLabel": "Bedrock Endpoint Override",
+      "endpointHint": "留空则根据所选 Region 使用标准运行时地址。"
+    }
+  },
+  "apiKeys": {
+    "title": "API 密钥",
+    "addApiKey": "添加 API Key",
+    "deleteApiKey": "删除 API Key",
+    "rotateApiKey": "轮换 API Key",
+    "editApiKey": "编辑 API Key",
+    "createTitle": "创建 API key 资源",
+    "createDesc": "必填：key、allowed_models。可选：rate_limit。",
+    "editTitle": "编辑 API key 资源",
+    "createApiKey": "创建 API Key",
+    "columns": {
+      "id": "ID",
+      "key": "密钥",
+      "allowedModels": "允许模型",
+      "action": "操作"
+    },
+    "search": "按 key 搜索…",
+    "count_one": "{{count}} 个密钥",
+    "count_other": "{{count}} 个密钥",
+    "allModels": "全部模型",
+    "empty": "暂无 API 密钥。",
+    "emptyAction": "创建一个",
+    "errorLoad": "加载 API 密钥失败。",
+    "errorLoadSingle": "加载 API 密钥失败。",
+    "deleteConfirm": "确认删除 API 密钥 \"{{id}}\"？",
+    "form": {
+      "basicInfo": "基础信息",
+      "apiKeyLabel": "API Key *",
+      "apiKeyHint": "该值将用于匹配请求中的 Bearer Token。",
+      "allowedModels": "允许模型",
+      "allowedModelsHint": "留空表示允许所有模型。",
+      "modelInputPlaceholder": "输入或选择模型 key…",
+      "rateLimits": "限流（可选）",
+      "tpm": "TPM",
+      "tpmHint": "每分钟 Tokens",
+      "tpd": "TPD",
+      "tpdHint": "每天 Tokens",
+      "rpm": "RPM",
+      "rpmHint": "每分钟请求数",
+      "rpd": "RPD",
+      "rpdHint": "每天请求数",
+      "concurrency": "并发"
+    }
+  },
+  "settings": {
+    "title": "设置",
+    "comingSoon": "设置内容即将上线。"
+  },
+  "table": {
+    "loading": "加载中…",
+    "noData": "暂无数据。",
+    "failedToLoad": "加载数据失败。"
+  }
+}

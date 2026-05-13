@@ -1,0 +1,21 @@
+# The `notify-docs-update.yaml` workflow automatically triggers a repository dispatch event whenever documentation files are updated in the `main` branch of `llmrails/llmrails`.
+# This event notifies the `llmrails/llmrails-docs` repository to initiate a sync process.
+name: Notify Docs Update
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch docs update event
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # 4.0.1
+        with:
+          # Personal Access Token (PAT) with repo scope
+          token: ${{ secrets.DOCS_SYNC_TOKEN }}
+          repository: llmrails/llmrails-docs
+          event-type: docs-update
