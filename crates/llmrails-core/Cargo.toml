@@ -24,6 +24,7 @@ percent-encoding.workspace = true
 utoipa.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+tiktoken-rs = "0.11"
 
 [dev-dependencies]
 axum.workspace = true

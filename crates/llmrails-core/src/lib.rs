@@ -7,6 +7,7 @@ pub mod provider_instance;
 pub mod providers;
 pub mod session;
 pub mod streams;
+pub mod tokenizers;
 pub mod traits;
 pub mod types;
 
