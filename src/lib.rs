@@ -14,12 +14,12 @@ pub mod gateway {
     pub use llmrails_core::*;
 }
 
-use std::{fmt::Debug, sync::Arc};
+use std::{fmt::Debug, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use axum::Router;
 use clap::Parser;
-use log::{error, info};
+use log::{error, info, warn};
 use tokio::{select, sync::oneshot};
 
 use crate::utils::observability::init_observability;
@@ -248,13 +248,34 @@ pub async fn run_with_provider(
     #[cfg(feature = "wasm-plugins")]
     let admin_state = admin_state.with_wasm_pipeline(wasm_pipeline.clone());
 
+    // Coordinated graceful shutdown. A single tokio task listens for
+    // SIGINT (Ctrl-C) and, on Unix, SIGTERM. Either signal flips a
+    // shared watch channel that both servers consume to initiate their
+    // own drain, so k8s pod termination (SIGTERM) and interactive
+    // Ctrl-C take the same code path — existing in-flight requests
+    // complete (or are force-closed at the deadline) instead of being
+    // RST-dropped when the process exits.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let _shutdown_listener = tokio::spawn(async move {
+        shutdown_signal().await;
+        info!("Shutdown signal received; initiating graceful drain");
+        let _ = shutdown_tx.send(true);
+    });
+    let drain_deadline = Duration::from_secs(30);
+
     let res = select! {
-        res = tokio::signal::ctrl_c() =>
-            res.context("failed to listen for shutdown signal"),
-        res = serve_proxy(config.clone(), proxy_router.clone()) =>
-            res.context("proxy server error"),
-        res = serve_admin(config.clone(), admin_state) =>
-            res.context("admin server error"),
+        res = serve_proxy(
+            config.clone(),
+            proxy_router.clone(),
+            shutdown_rx.clone(),
+            drain_deadline,
+        ) => res.context("proxy server error"),
+        res = serve_admin(
+            config.clone(),
+            admin_state,
+            shutdown_rx.clone(),
+            drain_deadline,
+        ) => res.context("admin server error"),
     };
 
     if let Err(ref e) = res {
@@ -275,24 +296,83 @@ pub async fn run_with_provider(
     res
 }
 
-async fn serve_proxy(config: Arc<config::Config>, router: Router) -> Result<()> {
+async fn serve_proxy(
+    config: Arc<config::Config>,
+    router: Router,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    drain_deadline: Duration,
+) -> Result<()> {
     serve(
         "Proxy",
         config.server.proxy.listen,
         &config.server.proxy.tls,
         router,
+        shutdown_rx,
+        drain_deadline,
     )
     .await
 }
 
-async fn serve_admin(config: Arc<config::Config>, state: admin::AppState) -> Result<()> {
+async fn serve_admin(
+    config: Arc<config::Config>,
+    state: admin::AppState,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    drain_deadline: Duration,
+) -> Result<()> {
     serve(
         "Admin",
         config.server.admin.listen,
         &config.server.admin.tls,
         admin::create_router(state).context("failed to create admin router")?,
+        shutdown_rx,
+        drain_deadline,
     )
     .await
+}
+
+/// Awaits any termination signal the operating system uses to
+/// indicate the process should exit cleanly. On Unix that's
+/// SIGINT (Ctrl-C) **or** SIGTERM (the signal kubernetes sends on
+/// pod termination); on other platforms only Ctrl-C is honored.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(err) => {
+                error!("failed to install SIGTERM handler: {err}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => info!("Received SIGINT"),
+        _ = terminate => info!("Received SIGTERM"),
+    }
+}
+
+/// Wait for the shared shutdown watch to flip to `true`, ignoring
+/// the initial value. Used as the future passed to
+/// `with_graceful_shutdown` / `axum_server::Handle::graceful_shutdown`.
+async fn shutdown_requested(mut rx: tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
 }
 
 async fn serve(
@@ -300,6 +380,8 @@ async fn serve(
     addr: std::net::SocketAddr,
     tls: &config::ServerCommonTls,
     router: Router,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    drain_deadline: Duration,
 ) -> Result<()> {
     if tls.enabled {
         let Some(cert) = tls.cert_file.as_deref() else {
@@ -327,18 +409,117 @@ async fn serve(
         info!("{} API listening on https://{}", name, addr);
         let tls_config = axum_server::tls_openssl::OpenSSLConfig::from_pem_file(cert, key)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+
+        let handle = axum_server::Handle::new();
+        let drain_handle = handle.clone();
+        let drain_name = name.to_string();
+        let drain_rx = shutdown_rx.clone();
+        let _drain_task = tokio::spawn(async move {
+            shutdown_requested(drain_rx).await;
+            info!(
+                "{drain_name} draining (deadline {:?})...",
+                drain_deadline
+            );
+            drain_handle.graceful_shutdown(Some(drain_deadline));
+        });
+
         axum_server::bind_openssl(addr, tls_config)
+            .handle(handle)
             .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .await?;
     } else {
         let listener = tokio::net::TcpListener::bind(addr).await?;
         info!("{} API listening on http://{}", name, addr);
-        axum::serve(
+
+        let shutdown_future = {
+            let rx = shutdown_rx.clone();
+            let name_owned = name.to_string();
+            async move {
+                shutdown_requested(rx).await;
+                info!(
+                    "{name_owned} draining (deadline {:?})...",
+                    drain_deadline
+                );
+            }
+        };
+
+        let serve_fut = axum::serve(
             listener,
             router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
-        .await?;
+        .with_graceful_shutdown(shutdown_future);
+
+        // axum::serve waits indefinitely for in-flight connections to
+        // finish after the shutdown future fires. Race it with a hard
+        // deadline so the process can exit even if a streaming
+        // upstream refuses to close.
+        let deadline_fut = {
+            let rx = shutdown_rx.clone();
+            async move {
+                shutdown_requested(rx).await;
+                tokio::time::sleep(drain_deadline).await;
+            }
+        };
+
+        tokio::select! {
+            res = serve_fut => res?,
+            _ = deadline_fut => {
+                warn!(
+                    "{name} drain deadline ({:?}) exceeded; closing remaining connections",
+                    drain_deadline,
+                );
+            }
+        }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::shutdown_requested;
+
+    #[tokio::test]
+    async fn shutdown_requested_returns_immediately_when_already_set() {
+        let (tx, rx) = tokio::sync::watch::channel(true);
+        // Even though tx has never sent a *change*, the current value
+        // is already true — the helper must short-circuit.
+        timeout(Duration::from_millis(100), shutdown_requested(rx))
+            .await
+            .expect("shutdown_requested must return immediately when watch is true");
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn shutdown_requested_waits_for_flip_to_true() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        // Spurious sends of false should NOT wake the future.
+        let probe = tokio::spawn(shutdown_requested(rx));
+        tx.send(false).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!probe.is_finished(), "false flip woke the waiter prematurely");
+
+        tx.send(true).unwrap();
+        timeout(Duration::from_millis(200), probe)
+            .await
+            .expect("flip to true must wake the waiter")
+            .expect("task did not panic");
+    }
+
+    #[tokio::test]
+    async fn shutdown_requested_returns_on_sender_drop() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let probe = tokio::spawn(shutdown_requested(rx));
+        drop(tx); // Mirrors a coordinator-task crash.
+        // If the sender is gone the watch is permanently inert; we
+        // intentionally exit so the server doesn't hang forever.
+        timeout(Duration::from_millis(200), probe)
+            .await
+            .expect("sender drop must release the waiter")
+            .expect("task did not panic");
+    }
 }
