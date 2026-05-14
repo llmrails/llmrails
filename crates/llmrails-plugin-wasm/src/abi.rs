@@ -50,7 +50,13 @@ pub fn write_into<T>(
 /// Read `len` bytes from the guest's linear memory starting at `ptr`.
 /// Performs explicit overflow + bounds checks so a malicious return
 /// pointer can't read past the end of the allocation.
-pub fn read_from<T>(
+//
+// `T: 'static` is required by `wasmtime` ≥ 26 — `Memory::data(store)`
+// now constrains the store's host-data type to a static lifetime so
+// the wasm runtime can hold the slice across yield points. None of
+// our callers parameterise the store with a non-`'static` type, so
+// the bound is satisfied at every call site.
+pub fn read_from<T: 'static>(
     store: &impl AsContext<Data = T>,
     memory: &Memory,
     ptr: u32,
