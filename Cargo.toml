@@ -38,6 +38,7 @@ reqwest = { version = "0.13", default-features = false, features = [
   "json",
   "stream",
   "native-tls",
+  "http2",
 ] }
 serde = "1.0.228"
 serde_json = "1.0"

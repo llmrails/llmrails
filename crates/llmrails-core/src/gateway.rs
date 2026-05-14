@@ -11,7 +11,10 @@ use crate::{
     formats::{AnthropicMessagesFormat, OpenAIChatFormat, ResponsesApiFormat},
     provider_instance::{ProviderInstance, ProviderRegistry},
     session::{SessionStore, StoredSession},
-    streams::{BridgedStream, HubChunkStream, NativeStream, aws_event_stream_reader, sse_reader},
+    streams::{
+        BridgedStream, HubChunkStream, NativeStream, aws_event_stream_reader,
+        idle_timeout_byte_stream, sse_reader,
+    },
     traits::{ChatFormat, NativeHandler, PreparedRequest, StreamReaderKind},
     types::{
         anthropic::AnthropicMessagesRequest,
@@ -30,28 +33,102 @@ enum HttpResponseBody {
     Binary,
 }
 
+/// Per-process HTTP client tuning for upstream provider calls.
+///
+/// `reqwest::Client` only sets `connect_timeout` out of the box.
+/// Production traffic needs explicit pool sizing, HTTP/2 keepalive,
+/// and a per-chunk idle deadline for streaming bodies — otherwise a
+/// half-open TLS connection mid-stream pins file descriptors
+/// indefinitely.
+#[derive(Debug, Clone)]
+pub struct HttpClientConfig {
+    /// Max wait for the TCP+TLS handshake before giving up on a connection attempt.
+    pub connect_timeout: Duration,
+    /// Wall-clock ceiling for non-streaming requests (request +
+    /// response). Streaming requests opt out of this and rely on
+    /// `stream_idle_timeout` instead.
+    pub complete_request_timeout: Duration,
+    /// Maximum gap between consecutive bytes on a streaming response.
+    /// Tripping this terminates the stream with
+    /// `GatewayError::Stream`, which surfaces to the client via the
+    /// adapter's `stream_error_event`.
+    pub stream_idle_timeout: Duration,
+    /// Per-host idle connection cap in the pool. Caps fd usage when a
+    /// single provider absorbs most traffic.
+    pub pool_max_idle_per_host: usize,
+    /// How long an idle pooled connection lives before being closed.
+    pub pool_idle_timeout: Duration,
+    /// TCP keepalive probe interval. `None` disables.
+    pub tcp_keepalive: Option<Duration>,
+    /// HTTP/2 PING frame interval — detects dead peers on long-lived streams.
+    pub http2_keep_alive_interval: Option<Duration>,
+    /// Time the peer has to ACK a PING before the connection is dropped.
+    pub http2_keep_alive_timeout: Option<Duration>,
+}
+
+impl Default for HttpClientConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(10),
+            complete_request_timeout: Duration::from_secs(30),
+            // Reasoning models can pause for tens of seconds between
+            // tokens; 120s tolerates that without leaving a truly dead
+            // connection open forever.
+            stream_idle_timeout: Duration::from_secs(120),
+            pool_max_idle_per_host: 32,
+            pool_idle_timeout: Duration::from_secs(90),
+            tcp_keepalive: Some(Duration::from_secs(30)),
+            http2_keep_alive_interval: Some(Duration::from_secs(20)),
+            http2_keep_alive_timeout: Some(Duration::from_secs(20)),
+        }
+    }
+}
+
+impl HttpClientConfig {
+    fn build_client(&self) -> reqwest::Client {
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(self.connect_timeout)
+            .pool_max_idle_per_host(self.pool_max_idle_per_host)
+            .pool_idle_timeout(self.pool_idle_timeout);
+        if let Some(d) = self.tcp_keepalive {
+            builder = builder.tcp_keepalive(d);
+        }
+        if let Some(d) = self.http2_keep_alive_interval {
+            builder = builder.http2_keep_alive_interval(d);
+        }
+        if let Some(d) = self.http2_keep_alive_timeout {
+            builder = builder.http2_keep_alive_timeout(d);
+        }
+        builder
+            .build()
+            .expect("failed to build gateway reqwest client with configured timeouts")
+    }
+}
+
 /// Typed Layer-3 gateway entry point.
 pub struct Gateway {
     registry: ProviderRegistry,
     http_client: reqwest::Client,
     session_store: Option<Arc<dyn SessionStore>>,
+    config: HttpClientConfig,
 }
 
 impl Gateway {
-    const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-    const COMPLETE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-    /// Creates a new gateway with the provided provider registry.
+    /// Creates a new gateway with the provided provider registry and
+    /// default HTTP client tuning. Equivalent to
+    /// `Gateway::with_http_config(registry, HttpClientConfig::default())`.
     pub fn new(registry: ProviderRegistry) -> Self {
-        let http_client = reqwest::Client::builder()
-            .connect_timeout(Self::CONNECT_TIMEOUT)
-            .build()
-            .expect("failed to build gateway reqwest client with configured timeouts");
+        Self::with_http_config(registry, HttpClientConfig::default())
+    }
 
+    /// Creates a new gateway with the provided HTTP client tuning.
+    pub fn with_http_config(registry: ProviderRegistry, config: HttpClientConfig) -> Self {
+        let http_client = config.build_client();
         Self {
             registry,
             http_client,
             session_store: None,
+            config,
         }
     }
 
@@ -285,7 +362,7 @@ impl Gateway {
         let request = if stream {
             request
         } else {
-            request.timeout(Self::COMPLETE_REQUEST_TIMEOUT)
+            request.timeout(self.config.complete_request_timeout)
         };
 
         request.send().await.map_err(GatewayError::Http)
@@ -316,8 +393,11 @@ impl Gateway {
         }
 
         if stream {
-            let raw_chunks =
-                select_chat_stream_reader(instance.def.stream_reader_kind(), response)?;
+            let raw_chunks = select_chat_stream_reader(
+                instance.def.stream_reader_kind(),
+                response,
+                self.config.stream_idle_timeout,
+            )?;
             let (usage_tx, usage_rx) = oneshot::channel();
             let native_stream = NativeStream::<F>::new(raw_chunks, instance.def.clone(), usage_tx);
 
@@ -374,7 +454,11 @@ impl Gateway {
             return Err(provider_error(response, instance.def.name()).await);
         }
 
-        let raw_chunks = select_chat_stream_reader(instance.def.stream_reader_kind(), response)?;
+        let raw_chunks = select_chat_stream_reader(
+            instance.def.stream_reader_kind(),
+            response,
+            self.config.stream_idle_timeout,
+        )?;
         let mut stream = HubChunkStream::new(raw_chunks, instance.def.clone());
         stream.state.response_model = Some(request.model.clone());
         Ok(stream)
@@ -452,12 +536,15 @@ fn ensure_chat_stream_reader_supported(kind: StreamReaderKind) -> Result<()> {
 fn select_chat_stream_reader(
     kind: StreamReaderKind,
     response: reqwest::Response,
+    stream_idle_timeout: Duration,
 ) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
     ensure_chat_stream_reader_supported(kind)?;
 
+    let guarded = idle_timeout_byte_stream(response.bytes_stream(), stream_idle_timeout);
+
     match kind {
-        StreamReaderKind::Sse => Ok(sse_reader(response.bytes_stream())),
-        StreamReaderKind::AwsEventStream => Ok(aws_event_stream_reader(response.bytes_stream())),
+        StreamReaderKind::Sse => Ok(sse_reader(guarded)),
+        StreamReaderKind::AwsEventStream => Ok(aws_event_stream_reader(guarded)),
         StreamReaderKind::JsonArrayStream => {
             unreachable!(
                 "unsupported stream reader kind should be rejected before response wrapping"

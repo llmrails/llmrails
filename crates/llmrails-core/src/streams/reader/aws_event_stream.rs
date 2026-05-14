@@ -19,7 +19,7 @@ struct AwsEventStreamReaderState {
 }
 
 enum AwsEventStreamInput {
-    Chunk(std::result::Result<Bytes, reqwest::Error>),
+    Chunk(std::result::Result<Bytes, GatewayError>),
     Eof,
 }
 
@@ -32,7 +32,7 @@ enum AwsEventStreamInput {
 /// partial data.
 pub fn aws_event_stream_reader<S>(stream: S) -> Pin<Box<dyn Stream<Item = Result<String>> + Send>>
 where
-    S: Stream<Item = std::result::Result<Bytes, reqwest::Error>> + Send + 'static,
+    S: Stream<Item = std::result::Result<Bytes, GatewayError>> + Send + 'static,
 {
     let stream = stream
         .map(AwsEventStreamInput::Chunk)
@@ -58,7 +58,7 @@ where
                         state.buffer.clear();
                         state.pending_frame = false;
                         state.terminated = true;
-                        vec![Err(GatewayError::Http(error))]
+                        vec![Err(error)]
                     }
                     AwsEventStreamInput::Eof => {
                         let mut items = drain_aws_event_stream_messages(state);

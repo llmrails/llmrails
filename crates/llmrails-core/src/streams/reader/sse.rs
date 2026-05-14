@@ -14,12 +14,13 @@ struct ReaderState {
 ///
 /// The returned stream yields UTF-8 `String` values split on newline
 /// boundaries, filters out empty separator lines, and flushes any buffered
-/// partial line when the upstream stream ends cleanly. Transport failures are
-/// surfaced as `GatewayError::Http` and terminate the reader without emitting
-/// buffered partial data.
+/// partial line when the upstream stream ends cleanly. Inputs are
+/// `Result<Bytes, GatewayError>` so callers can layer per-chunk idle
+/// deadlines (and other gateway-side guards) without re-wrapping
+/// transport errors.
 pub fn sse_reader<S>(stream: S) -> Pin<Box<dyn Stream<Item = Result<String>> + Send>>
 where
-    S: Stream<Item = std::result::Result<Bytes, reqwest::Error>> + Send + 'static,
+    S: Stream<Item = std::result::Result<Bytes, GatewayError>> + Send + 'static,
 {
     let stream = stream
         .chain(futures::stream::once(async {
@@ -57,9 +58,7 @@ where
                     Err(error) => {
                         state.buffer.clear();
                         state.terminated = true;
-                        futures::future::ready(Some(futures::stream::iter(vec![Err(
-                            GatewayError::Http(error),
-                        )])))
+                        futures::future::ready(Some(futures::stream::iter(vec![Err(error)])))
                     }
                 }
             },
@@ -82,7 +81,7 @@ mod tests {
     #[tokio::test]
     async fn sse_reader_splits_lines_across_chunks() {
         let byte_stream = futures::stream::iter(vec![
-            Ok(Bytes::from("data: first\n")),
+            Ok::<_, GatewayError>(Bytes::from("data: first\n")),
             Ok(Bytes::from("data: second")),
             Ok(Bytes::from("\n")),
         ]);
@@ -97,7 +96,7 @@ mod tests {
     #[tokio::test]
     async fn sse_reader_flushes_trailing_partial_line_on_eof() {
         let byte_stream = futures::stream::iter(vec![
-            Ok(Bytes::from("data: first\n")),
+            Ok::<_, GatewayError>(Bytes::from("data: first\n")),
             Ok(Bytes::from("data: second")),
         ]);
 
@@ -110,15 +109,14 @@ mod tests {
 
     #[tokio::test]
     async fn sse_reader_does_not_flush_partial_line_after_error() {
-        let error = reqwest::Client::new()
-            .get("http://[::1")
-            .build()
-            .unwrap_err();
-        let byte_stream = futures::stream::iter(vec![Ok(Bytes::from("data: partial")), Err(error)]);
+        let byte_stream = futures::stream::iter(vec![
+            Ok::<_, GatewayError>(Bytes::from("data: partial")),
+            Err(GatewayError::Stream("idle timeout".into())),
+        ]);
 
         let mut reader = sse_reader(byte_stream);
 
-        assert_matches!(reader.next().await.unwrap(), Err(GatewayError::Http(_)));
+        assert_matches!(reader.next().await.unwrap(), Err(GatewayError::Stream(_)));
         assert!(reader.next().await.is_none());
     }
 }
