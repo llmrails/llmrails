@@ -205,6 +205,12 @@ pub struct Config {
     pub password: Option<String>,
     /// Optional TLS settings used when etcd endpoints use `https://`.
     pub tls: Option<EtcdTlsConfig>,
+    /// Path to the on-disk last-known-good cache directory. When
+    /// set, successful etcd reads are snapshotted there. When etcd
+    /// is unreachable at boot AND a snapshot exists, the gateway
+    /// enters degraded read-only mode instead of failing to start.
+    #[serde(default)]
+    pub disk_cache_dir: Option<std::path::PathBuf>,
 }
 
 impl Debug for Config {
@@ -232,22 +238,38 @@ impl Default for Config {
             user: None,
             password: None,
             tls: None,
+            disk_cache_dir: None,
         }
     }
 }
 
+/// Stable prefix on the error string the provider returns when an
+/// admin write hits the provider while it is in degraded
+/// (etcd-unreachable, serving from disk cache) mode. The admin
+/// router maps this prefix to a 503 + a stable JSON body so the UI
+/// can show a clear "control plane offline" banner.
+pub const DEGRADED_WRITE_ERROR_PREFIX: &str = "etcd config provider is in degraded mode";
+
 pub struct EtcdConfigProvider {
-    client: etcd_client::Client,
+    /// Active etcd client. `None` in degraded mode (boot fallback
+    /// from disk cache); reads route through the on-disk snapshot
+    /// and writes return [`DEGRADED_WRITE_ERROR_PREFIX`].
+    client: Option<etcd_client::Client>,
     prefix: String,
     /// Per-call deadline applied to admin-driven gets / puts /
     /// deletes. Mirrors `config.timeout`; defended against etcd
     /// partitions where a stuck call would otherwise hang an admin
     /// request indefinitely.
     request_timeout: Duration,
+    /// On-disk snapshot directory. Live mode writes through it on
+    /// every successful `get_all_raw`; degraded mode reads from it.
+    /// `None` when the operator hasn't opted in.
+    disk_cache_dir: Option<std::path::PathBuf>,
     txs: Arc<DashMap<String, mpsc::Sender<ConfigEvent>>>,
     /// Signals the supervisor loop to stop.
     shutdown: Arc<Notify>,
     /// Handle to the watch supervisor task; taken on shutdown.
+    /// `None` in degraded mode — without a client we never spawn it.
     supervisor_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -274,29 +296,89 @@ impl EtcdConfigProvider {
             .with_jitter()
             .with_max_times(8);
 
-        let client = (|| Self::connect_client(&config))
+        let connect_result: Result<etcd_client::Client> = (|| Self::connect_client(&config))
             .retry(backoff)
             .notify(|err, dur| error!("failed to connect to etcd: {err}, retrying after {:?}", dur))
             .await
-            .context("failed to connect to etcd and retry exhausted")?;
+            .context("failed to connect to etcd and retry exhausted");
+
         let txs = Arc::new(DashMap::<String, mpsc::Sender<ConfigEvent>>::new());
         let shutdown = Arc::new(Notify::new());
 
-        let handle = Self::spawn_supervisor(
-            client.clone(),
-            config.prefix.clone(),
-            txs.clone(),
-            shutdown.clone(),
-        );
+        match connect_result {
+            Ok(client) => {
+                let handle = Self::spawn_supervisor(
+                    client.clone(),
+                    config.prefix.clone(),
+                    txs.clone(),
+                    shutdown.clone(),
+                );
 
-        Ok(Self {
-            client,
-            prefix: config.prefix.clone(),
-            request_timeout: Duration::from_secs(config.timeout.max(1) as u64),
-            txs,
-            shutdown,
-            supervisor_handle: Mutex::new(Some(handle)),
-        })
+                Ok(Self {
+                    client: Some(client),
+                    prefix: config.prefix.clone(),
+                    request_timeout: Duration::from_secs(config.timeout.max(1) as u64),
+                    disk_cache_dir: config.disk_cache_dir.clone(),
+                    txs,
+                    shutdown,
+                    supervisor_handle: Mutex::new(Some(handle)),
+                })
+            }
+            Err(err) => {
+                // Etcd is unreachable. If the operator has opted in
+                // to the disk cache and a usable snapshot exists,
+                // boot in degraded read-only mode instead of
+                // exiting. The proxy hot path can keep serving
+                // traffic against the last-known-good config until
+                // etcd comes back AND the operator restarts.
+                let Some(cache_dir) = config.disk_cache_dir.clone() else {
+                    return Err(err);
+                };
+                match crate::config::disk_cache::load_snapshot(&cache_dir, &config.prefix)
+                {
+                    Ok(Some(_)) => {
+                        log::warn!(
+                            "etcd unreachable at boot; entering DEGRADED mode and serving config from disk cache at {:?}. \
+                             Admin writes will be rejected until etcd is restored and the gateway is restarted.",
+                            cache_dir
+                        );
+                        Ok(Self {
+                            client: None,
+                            prefix: config.prefix.clone(),
+                            request_timeout: Duration::from_secs(
+                                config.timeout.max(1) as u64,
+                            ),
+                            disk_cache_dir: Some(cache_dir),
+                            txs,
+                            shutdown,
+                            supervisor_handle: Mutex::new(None),
+                        })
+                    }
+                    Ok(None) => {
+                        log::error!(
+                            "etcd unreachable at boot and no usable disk-cache snapshot at {:?}; refusing to start",
+                            cache_dir
+                        );
+                        Err(err)
+                    }
+                    Err(load_err) => {
+                        log::error!(
+                            "etcd unreachable at boot and disk-cache load failed at {:?}: {load_err:#}; refusing to start",
+                            cache_dir
+                        );
+                        Err(err)
+                    }
+                }
+            }
+        }
+    }
+
+    /// `true` when the provider is serving from the on-disk
+    /// snapshot because etcd was unreachable at boot. Admin
+    /// endpoints check this to surface the read-only banner.
+    #[allow(dead_code)]
+    pub fn is_degraded(&self) -> bool {
+        self.client.is_none()
     }
 
     async fn connect_client(config: &Config) -> Result<etcd_client::Client> {
@@ -544,13 +626,58 @@ impl ConfigProvider for EtcdConfigProvider {
     async fn get_all_raw(&self, prefix: Option<&str>) -> Result<Vec<GetEntry<Vec<u8>>>, String> {
         let full_prefix = format!("{}{}", self.prefix, prefix.unwrap_or(""));
 
-        let mut client = self.client.clone();
+        // Degraded mode: serve from the on-disk snapshot. The
+        // snapshot is keyed by the bound `self.prefix` (the root
+        // etcd prefix, not the per-request sub-prefix), which is
+        // what `save_snapshot` writes during live operation.
+        let Some(mut client) = self.client.clone() else {
+            let Some(cache_dir) = self.disk_cache_dir.as_ref() else {
+                return Err(
+                    "etcd unreachable and no disk cache configured".to_string(),
+                );
+            };
+            return match crate::config::disk_cache::load_snapshot(
+                cache_dir,
+                &self.prefix,
+            ) {
+                Ok(Some(entries)) => Ok(entries
+                    .into_iter()
+                    .filter(|e| e.key.starts_with(&full_prefix))
+                    .map(|e| GetEntry {
+                        key: e
+                            .key
+                            .strip_prefix(&self.prefix)
+                            .unwrap_or(&e.key)
+                            .to_string(),
+                        value: e.value,
+                        create_revision: e.create_revision,
+                        mod_revision: e.mod_revision,
+                    })
+                    .collect()),
+                Ok(None) => Err(format!(
+                    "etcd unreachable and disk cache at {:?} has no snapshot",
+                    cache_dir
+                )),
+                Err(err) => Err(format!("disk cache load failed: {err:#}")),
+            };
+        };
+
         let call = client.get(full_prefix.as_str(), Some(GetOptions::new().with_prefix()));
         match tokio::time::timeout(self.request_timeout, call).await {
             Ok(Ok(resp)) => {
                 let mut results = Vec::new();
+                // Snapshot the FULL key (with bound prefix) so the
+                // degraded-mode loader sees the same layout it would
+                // see querying etcd directly.
+                let mut snapshot: Vec<GetEntry<Vec<u8>>> = Vec::with_capacity(resp.kvs().len());
                 for kv in resp.kvs() {
                     if let Ok(key) = kv.key_str() {
+                        snapshot.push(GetEntry {
+                            key: key.to_string(),
+                            value: kv.value().to_vec(),
+                            create_revision: kv.create_revision(),
+                            mod_revision: kv.mod_revision(),
+                        });
                         results.push(GetEntry {
                             key: key.strip_prefix(&self.prefix).unwrap_or(key).to_string(),
                             value: kv.value().to_vec(),
@@ -558,6 +685,18 @@ impl ConfigProvider for EtcdConfigProvider {
                             mod_revision: kv.mod_revision(),
                         });
                     }
+                }
+                if let Some(cache_dir) = self.disk_cache_dir.as_ref()
+                    && let Err(err) = crate::config::disk_cache::save_snapshot(
+                        cache_dir,
+                        &self.prefix,
+                        &snapshot,
+                    )
+                {
+                    log::warn!(
+                        "failed to snapshot etcd response to disk cache at {:?}: {err:#}",
+                        cache_dir
+                    );
                 }
                 Ok(results)
             }
@@ -572,7 +711,33 @@ impl ConfigProvider for EtcdConfigProvider {
     async fn get_raw(&self, key: &str) -> Result<Option<GetEntry<Vec<u8>>>, String> {
         let full_key = format!("{}{}", self.prefix, key);
 
-        let mut client = self.client.clone();
+        let Some(mut client) = self.client.clone() else {
+            // Degraded: scan the on-disk snapshot for an exact key
+            // match. The snapshot was written with full (prefixed)
+            // keys, so compare against `full_key`.
+            let Some(cache_dir) = self.disk_cache_dir.as_ref() else {
+                return Err("etcd unreachable and no disk cache configured".to_string());
+            };
+            return match crate::config::disk_cache::load_snapshot(
+                cache_dir,
+                &self.prefix,
+            ) {
+                Ok(Some(entries)) => {
+                    let found = entries.into_iter().find(|e| e.key == full_key).map(|e| {
+                        GetEntry {
+                            key: key.to_string(),
+                            value: e.value,
+                            create_revision: e.create_revision,
+                            mod_revision: e.mod_revision,
+                        }
+                    });
+                    Ok(found)
+                }
+                Ok(None) => Ok(None),
+                Err(err) => Err(format!("disk cache load failed: {err:#}")),
+            };
+        };
+
         let call = client.get(full_key.as_str(), None);
         match tokio::time::timeout(self.request_timeout, call).await {
             Ok(Ok(resp)) => {
@@ -596,9 +761,13 @@ impl ConfigProvider for EtcdConfigProvider {
     }
 
     async fn put_raw(&self, key: &str, value: Vec<u8>) -> Result<PutEntry<Vec<u8>>, String> {
+        let Some(mut client) = self.client.clone() else {
+            return Err(format!(
+                "{DEGRADED_WRITE_ERROR_PREFIX}; cannot write {key}"
+            ));
+        };
         let full_key = format!("{}{}", self.prefix, key);
 
-        let mut client = self.client.clone();
         let call = client.put(full_key, value, Some(PutOptions::new().with_prev_key()));
         match tokio::time::timeout(self.request_timeout, call).await {
             Ok(Ok(resp)) => match resp.prev_key() {
@@ -619,9 +788,13 @@ impl ConfigProvider for EtcdConfigProvider {
     }
 
     async fn delete(&self, key: &str) -> Result<i64, String> {
+        let Some(mut client) = self.client.clone() else {
+            return Err(format!(
+                "{DEGRADED_WRITE_ERROR_PREFIX}; cannot delete {key}"
+            ));
+        };
         let full_key = format!("{}{}", self.prefix, key);
 
-        let mut client = self.client.clone();
         let call = client.delete(full_key, None);
         match tokio::time::timeout(self.request_timeout, call).await {
             Ok(Ok(resp)) => Ok(resp.deleted()),

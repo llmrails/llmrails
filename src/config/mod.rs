@@ -1,3 +1,4 @@
+pub mod disk_cache;
 pub mod entities;
 pub mod etcd;
 mod types;
