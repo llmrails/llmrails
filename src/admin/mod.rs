@@ -11,6 +11,7 @@ mod observability;
 mod playground;
 mod plugins;
 mod pricing;
+pub mod principal;
 mod prompts;
 mod providers;
 mod ratelimit;
@@ -550,20 +551,34 @@ async fn auth(
         }
     };
 
-    let admin_keys = &state.config.deployment.admin.admin_key;
-    if admin_keys.is_empty() {
-        return Err(AuthError::MissingKey.into_response());
-    }
-
-    let Some(matched) = admin_keys.iter().find(|item| item.key == api_key) else {
-        return Err(AuthError::InvalidKey.into_response());
+    // If a front-end middleware (e.g. OIDC session) has already
+    // installed a `Principal`, honour it and skip the static-key
+    // path. The OIDC middleware is responsible for rejecting
+    // invalid sessions before this layer runs; we only get here
+    // when an authenticated identity is ready.
+    let principal = if let Some(existing) = req.extensions().get::<principal::Principal>().cloned() {
+        existing
+    } else {
+        let admin_keys = &state.config.deployment.admin.admin_key;
+        if admin_keys.is_empty() {
+            return Err(AuthError::MissingKey.into_response());
+        }
+        let Some(matched) = admin_keys.iter().find(|item| item.key == api_key) else {
+            return Err(AuthError::InvalidKey.into_response());
+        };
+        let p = principal::Principal::from_static_admin_key(
+            short_id(&api_key),
+            matched.access_profile.clone(),
+        );
+        req.extensions_mut().insert(p.clone());
+        p
     };
 
     // Enforce the configured access profile (if any) BEFORE the
     // request reaches the handler. Unauthorised actions return 403
     // with a profile-violation body — never reveal whether the
     // resource exists.
-    if let Some(profile_name) = matched.access_profile.as_deref()
+    if let Some(profile_name) = principal.access_profile_name.as_deref()
         && let Some((resource, action)) = describe_request(req.method(), req.uri().path())
     {
         let allowed = state
@@ -584,10 +599,12 @@ async fn auth(
         }
     }
 
-    // Stash a short admin-key fingerprint in the extensions so the
-    // audit middleware can record the actor without re-parsing the
-    // auth header.
-    req.extensions_mut().insert(AdminActor(short_id(&api_key)));
+    // Stash an audit-friendly short subject so the audit middleware
+    // can record the actor without re-parsing the auth header. For
+    // a static-key principal this is the key fingerprint; for an
+    // OIDC user it's the user resource id or sub claim.
+    req.extensions_mut()
+        .insert(AdminActor(principal.subject.clone()));
     Ok(next.run(req).await)
 }
 
