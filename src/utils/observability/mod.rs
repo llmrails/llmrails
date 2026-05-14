@@ -113,18 +113,54 @@ pub fn init_observability_metric(
 
 /// Initialize observability (logging, tracing, metrics).
 ///
+/// Logging is always initialized. OpenTelemetry traces and metrics are
+/// **opt-in**: each signal initializes only when an OTLP endpoint env var
+/// is set (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` /
+/// `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, or the catch-all
+/// `OTEL_EXPORTER_OTLP_ENDPOINT`). Without an endpoint there is no
+/// collector to talk to, so we skip the exporter entirely rather than
+/// spamming `failed to export` errors every 15 s.
+///
 /// Returns `(shutdown_sender, shutdown_task_handle)`.
 /// Call `shutdown_sender.send(())` to flush and shut down observability.
 pub fn init_observability() -> Result<(oneshot::Sender<()>, tokio::task::JoinHandle<()>)> {
     let (log_tx, log_shutdown_handle) = init_observability_log()?;
-    let (trace_tx, trace_shutdown_handle) = init_observability_trace(None, None)?;
-    let (metric_tx, metric_shutdown_handle) = init_observability_metric(None)?;
+
+    let trace_endpoint = std::env::var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+        .or_else(|_| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT"))
+        .ok();
+    let metric_endpoint = std::env::var("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+        .or_else(|_| std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT"))
+        .ok();
+
+    let trace = if let Some(ep) = trace_endpoint.as_deref() {
+        log::info!("observability: OpenTelemetry traces enabled (endpoint={ep})");
+        Some(init_observability_trace(None, None)?)
+    } else {
+        log::info!(
+            "observability: OpenTelemetry traces disabled (set OTEL_EXPORTER_OTLP_ENDPOINT to enable)"
+        );
+        None
+    };
+    let metric = if let Some(ep) = metric_endpoint.as_deref() {
+        log::info!("observability: OpenTelemetry metrics enabled (endpoint={ep})");
+        Some(init_observability_metric(None)?)
+    } else {
+        log::info!(
+            "observability: OpenTelemetry metrics disabled (set OTEL_EXPORTER_OTLP_ENDPOINT to enable)"
+        );
+        None
+    };
 
     Ok(shutdown_handler(|| async move {
-        let _ = trace_tx.send(());
-        let _ = trace_shutdown_handle.await;
-        let _ = metric_tx.send(());
-        let _ = metric_shutdown_handle.await;
+        if let Some((tx, handle)) = trace {
+            let _ = tx.send(());
+            let _ = handle.await;
+        }
+        if let Some((tx, handle)) = metric {
+            let _ = tx.send(());
+            let _ = handle.await;
+        }
         let _ = log_tx.send(());
         let _ = log_shutdown_handle.await;
     }))
