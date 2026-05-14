@@ -12,6 +12,7 @@ pub use types::ChatCompletionError;
 
 use crate::{
     gateway::{
+        error::GatewayError,
         formats::OpenAIChatFormat,
         traits::ProviderCapabilities,
         types::{
@@ -25,6 +26,34 @@ use crate::{
     mcp::ResolvedTool,
     proxy::handlers::format_handler::{FormatHandlerAdapter, PendingToolCall, ToolCallOutcome},
 };
+
+/// Build the SSE event emitted to OpenAI-compatible clients when the
+/// upstream connection fails after the initial response headers have
+/// arrived. Mirrors the shape OpenAI itself uses for mid-stream errors:
+/// a single `data:` line carrying `{"error": {...}}` with no
+/// surrounding event name. Client SDKs check for the `error` key on
+/// every chunk and surface a structured exception when present.
+///
+/// We deliberately do NOT also emit `data: [DONE]` here — the OpenAI
+/// upstream itself does not, and SDKs that follow upstream semantics
+/// (the official `openai` Python library, LangChain, etc.) treat the
+/// presence of `error` as the terminal frame.
+fn chat_completion_error_sse_event(error: &GatewayError) -> SseEvent {
+    SseEvent::default().data(chat_completion_error_payload(error))
+}
+
+fn chat_completion_error_payload(error: &GatewayError) -> String {
+    let class = error.error_class().as_str();
+    serde_json::json!({
+        "error": {
+            "message": error.to_string(),
+            "type": class,
+            "code": class,
+            "param": serde_json::Value::Null,
+        }
+    })
+    .to_string()
+}
 
 pub(crate) struct ChatCompletionsAdapter;
 
@@ -241,5 +270,71 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
 
     fn end_of_stream_event(saw_item: bool) -> Option<SseEvent> {
         saw_item.then(|| SseEvent::default().data("[DONE]"))
+    }
+
+    fn stream_error_event(error: &GatewayError) -> Option<SseEvent> {
+        Some(chat_completion_error_sse_event(error))
+    }
+}
+
+#[cfg(test)]
+mod error_event_tests {
+    use http::StatusCode;
+    use pretty_assertions::assert_eq;
+    use serde_json::Value;
+
+    use super::chat_completion_error_payload;
+    use crate::gateway::error::GatewayError;
+
+    fn parse(error: &GatewayError) -> Value {
+        serde_json::from_str(&chat_completion_error_payload(error))
+            .expect("payload is valid JSON")
+    }
+
+    #[test]
+    fn payload_matches_openai_error_envelope() {
+        let err = GatewayError::Provider {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            body: serde_json::json!({"detail": "upstream went away"}),
+            provider: "openai".into(),
+            retryable: true,
+        };
+        let v = parse(&err);
+        let envelope = &v["error"];
+        // Shape: error.{message, type, code, param}. No top-level keys
+        // besides `error`. Param is explicitly null to match upstream
+        // OpenAI behaviour when the failure doesn't pin to one field.
+        assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["error"]);
+        assert_eq!(envelope["type"], "upstream_server_error");
+        assert_eq!(envelope["code"], "upstream_server_error");
+        assert_eq!(envelope["param"], Value::Null);
+        assert!(envelope["message"]
+            .as_str()
+            .unwrap()
+            .contains("upstream went away"));
+    }
+
+    #[test]
+    fn rate_limit_classifies_as_rate_limited() {
+        let err = GatewayError::Provider {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            body: serde_json::json!({"detail": "quota exhausted"}),
+            provider: "openai".into(),
+            retryable: true,
+        };
+        let v = parse(&err);
+        assert_eq!(v["error"]["type"], "rate_limited");
+        assert_eq!(v["error"]["code"], "rate_limited");
+    }
+
+    #[test]
+    fn stream_class_carried_through_on_mid_stream_failure() {
+        let err = GatewayError::Stream("disconnected mid-frame".into());
+        let v = parse(&err);
+        assert_eq!(v["error"]["type"], "stream");
+        assert!(v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("disconnected mid-frame"));
     }
 }
