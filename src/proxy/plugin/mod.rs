@@ -36,6 +36,7 @@
 mod auth;
 mod budget;
 mod circuit_breaker;
+mod context_window;
 mod health_monitor;
 mod observability;
 pub(crate) mod rate_limit;
@@ -137,6 +138,7 @@ fn build_default(
     plugins.extend(middle);
     plugins.push(breaker.clone() as Arc<dyn Plugin>);
     plugins.push(Arc::new(BudgetPlugin::new(spend).with_webhooks(webhooks)));
+    plugins.push(Arc::new(context_window::ContextWindowPlugin));
     plugins.push(Arc::new(RateLimitPlugin));
     (PluginRegistry::new(plugins), breaker)
 }

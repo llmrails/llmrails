@@ -39,7 +39,7 @@ use crate::{
     guardrails::{self, Action as GuardrailAction, Direction as GuardrailDirection},
     mcp::ResolvedTool,
     proxy::{
-        AppState, RequestContext,
+        AppState, PromptTokenEstimate, RequestContext,
         plugin::{AuthorizationError, PluginRejection, RateLimitError},
         provider::create_provider_instance,
         utils::trace::{
@@ -405,6 +405,13 @@ where
     for (idx, model_entry) in resolved.attempts.iter().take(max_attempts).enumerate() {
         prepare_attempt_context(&mut request_ctx, model_entry).await;
         A::set_model(&mut request_data, model_entry.model.clone());
+        estimate_prompt_tokens::<A>(
+            &mut request_ctx,
+            &request_data,
+            model_entry,
+            resources.as_ref(),
+        )
+        .await;
 
         let has_next_attempt = idx + 1 < resolved.attempts.len() && idx + 1 < max_attempts;
 
@@ -599,10 +606,45 @@ where
 async fn prepare_attempt_context(ctx: &mut RequestContext, model: &ResourceEntry<Model>) {
     let mut ext = ctx.extensions_mut().await;
     ext.insert(model.clone());
+    // The prior attempt's prompt-token estimate is for a different
+    // upstream tokenizer/model; drop it so a stale value can't leak
+    // into this attempt's pre-flight guards.
+    ext.remove::<PromptTokenEstimate>();
     // Dropping the prior permit set releases the underlying semaphore
     // slots; the rate-limit plugin will acquire fresh permits for the
     // current attempt's model in its pre_upstream hook.
     crate::proxy::plugin::rate_limit::drop_attempt_state(&mut ext);
+}
+
+/// Tokenize the prompt once per attempt and stash a
+/// [`PromptTokenEstimate`] for the pre-flight guards (rate-limit TPM,
+/// budget pre-estimate, context-window 413). Failure is silent — every
+/// consumer treats a missing estimate as "skip this check" so an
+/// unflattenable request or a missing provider entry never breaks the
+/// request path.
+async fn estimate_prompt_tokens<A: FormatHandlerAdapter>(
+    ctx: &mut RequestContext,
+    request: &AdapterRequest<A>,
+    model_entry: &ResourceEntry<Model>,
+    resources: &crate::config::entities::ResourceRegistry,
+) {
+    let Some(provider_entry) = model_entry.provider(resources) else {
+        return;
+    };
+    let Ok((hub_req, _bridge)) = <AdapterFormat<A> as ChatFormat>::to_hub(request) else {
+        return;
+    };
+    let provider_type = provider_entry.provider_type().to_string();
+    let tokenizer =
+        llmrails_core::tokenizers::for_provider_and_model(&provider_type, &model_entry.model);
+    let prompt = tokenizer.count_openai_chat_messages(&hub_req.messages);
+    let estimate = PromptTokenEstimate {
+        prompt_tokens: u32::try_from(prompt).unwrap_or(u32::MAX),
+        max_completion_tokens: hub_req.max_tokens,
+        provider_type,
+        model_id: model_entry.model.clone(),
+    };
+    ctx.extensions_mut().await.insert(estimate);
 }
 
 /// Serialize the request and stash it in the context as

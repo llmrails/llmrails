@@ -109,12 +109,22 @@ impl BudgetPlugin {
     /// the request is allowed through. Returns the first budget that
     /// breaches with action=Block; emits a `warn`-level log entry for
     /// every budget that breaches with action=Warn but doesn't gate.
+    ///
+    /// `projected_usd` is the upper-bound cost of the in-flight
+    /// request (prompt + max completion, priced via the same overrides
+    /// the observability layer uses post-upstream). It is added to the
+    /// recorded spend before the comparison so a single oversized
+    /// request can't blow past the cap when there is small remaining
+    /// headroom. `0.0` collapses to the pre-change "lagging budget"
+    /// behaviour, which is what we use when no token estimate is
+    /// available or pricing data is missing.
     fn evaluate_scope(
         &self,
         kind: ScopeKind,
         scope_id: &str,
         budgets: &[Budget],
         now: SystemTime,
+        projected_usd: f64,
     ) -> Option<BudgetExceededError> {
         for budget in budgets {
             if budget.scope_kind != kind || budget.scope_id != scope_id {
@@ -125,7 +135,8 @@ impl BudgetPlugin {
             // the spend lands on a different pod than the request.
             let spent = self
                 .spend
-                .cost_in_period_aggregated(budget.period, kind, scope_id, now);
+                .cost_in_period_aggregated(budget.period, kind, scope_id, now)
+                + projected_usd;
             if spent < budget.limit_usd {
                 continue;
             }
@@ -206,12 +217,13 @@ impl Plugin for BudgetPlugin {
     }
 
     async fn pre_upstream(&self, ctx: &mut RequestContext) -> Result<(), PluginRejection> {
-        let (model, key) = {
+        let (model, key, estimate) = {
             let ext = ctx.extensions().await;
             let m = ext.get::<ResourceEntry<Model>>().cloned();
             let k = ext.get::<ResourceEntry<ApiKey>>().cloned();
+            let e = ext.get::<crate::proxy::PromptTokenEstimate>().cloned();
             match (m, k) {
-                (Some(m), Some(k)) => (m, k),
+                (Some(m), Some(k)) => (m, k, e),
                 _ => return Ok(()),
             }
         };
@@ -225,6 +237,10 @@ impl Plugin for BudgetPlugin {
         // wrapper keeps evaluate_scope easily unit-testable.
         let all: Vec<Budget> = budgets.values().map(|e| (**e).clone()).collect();
         let now = SystemTime::now();
+        let projected_usd = estimate
+            .as_ref()
+            .map(|e| project_request_cost(e, ctx.app_state()))
+            .unwrap_or(0.0);
 
         // Walk all three scopes: key, model, provider. The first
         // Block budget that fires wins; Warns log but don't gate.
@@ -233,7 +249,7 @@ impl Plugin for BudgetPlugin {
             (ScopeKind::Model, model.id.as_str()),
             (ScopeKind::Provider, model.provider_id.as_str()),
         ] {
-            if let Some(err) = self.evaluate_scope(kind, scope_id, &all, now) {
+            if let Some(err) = self.evaluate_scope(kind, scope_id, &all, now, projected_usd) {
                 let resp = err.into_response();
                 let (parts, body) = resp.into_parts();
                 return Err(PluginRejection::RateLimit(RateLimitError::Raw(
@@ -244,6 +260,38 @@ impl Plugin for BudgetPlugin {
 
         Ok(())
     }
+}
+
+/// Upper-bound USD cost for the in-flight request, mirroring the
+/// override-then-embedded precedence the observability layer uses
+/// when it records the *actual* cost post-upstream. Returns `0.0`
+/// when no pricing row matches — the request is allowed through
+/// (no projection ⇒ no extra gating), matching the pre-change
+/// "lagging budget" semantics.
+fn project_request_cost(
+    estimate: &crate::proxy::PromptTokenEstimate,
+    state: &crate::proxy::AppState,
+) -> f64 {
+    let prompt = f64::from(estimate.prompt_tokens);
+    let completion = f64::from(estimate.max_completion_tokens.unwrap_or(0));
+    if prompt == 0.0 && completion == 0.0 {
+        return 0.0;
+    }
+    let resources = state.resources();
+    if let Some(over) = resources
+        .pricing_overrides
+        .get_by_model(&estimate.model_id)
+    {
+        return prompt * over.input_per_token() + completion * over.output_per_token();
+    }
+    if let Some(row) = llmrails_core::pricing::Pricing::embedded()
+        .lookup(&estimate.provider_type, &estimate.model_id)
+    {
+        let input_rate = row.input_cost_per_token.unwrap_or(0.0);
+        let output_rate = row.output_cost_per_token.unwrap_or(0.0);
+        return prompt * input_rate + completion * output_rate;
+    }
+    0.0
 }
 
 #[cfg(test)]
@@ -276,7 +324,7 @@ mod tests {
         let plug = BudgetPlugin::new(spend);
 
         let b = budget("cap", ScopeKind::Key, "k1", 1.00, BudgetAction::Block);
-        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11());
+        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11(), 0.0);
         assert!(err.is_none());
     }
 
@@ -287,7 +335,7 @@ mod tests {
         let plug = BudgetPlugin::new(spend);
 
         let b = budget("cap", ScopeKind::Key, "k1", 1.00, BudgetAction::Block);
-        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11());
+        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11(), 0.0);
         let err = err.expect("expected block");
         assert_eq!(err.budget_name, "cap");
         assert_eq!(err.scope_kind, "key");
@@ -301,7 +349,7 @@ mod tests {
         let plug = BudgetPlugin::new(spend);
 
         let b = budget("loud", ScopeKind::Key, "k1", 1.00, BudgetAction::Warn);
-        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11());
+        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11(), 0.0);
         assert!(err.is_none(), "warn action must let traffic through");
     }
 
@@ -314,7 +362,35 @@ mod tests {
         // Budget is for a *different* scope; same plugin call should
         // not match.
         let b = budget("other", ScopeKind::Key, "k2", 1.00, BudgetAction::Block);
-        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11());
+        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11(), 0.0);
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn projection_tips_block_below_recorded() {
+        // 0.80 already recorded + 0.30 projected = 1.10, over the
+        // 1.00 cap → block, even though the recorded spend alone
+        // (0.80) is under the limit.
+        let spend = Arc::new(SpendAggregator::new());
+        spend.record(ScopeKind::Key, "k1", 0.80, 0, 0, at_2026_05_11());
+        let plug = BudgetPlugin::new(spend);
+
+        let b = budget("cap", ScopeKind::Key, "k1", 1.00, BudgetAction::Block);
+        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11(), 0.30);
+        assert!(err.is_some(), "projected spend must tip the budget");
+    }
+
+    #[test]
+    fn zero_projection_matches_legacy_behaviour() {
+        // Regression: a `0.0` projection must behave identically to
+        // the pre-change `evaluate_scope` signature so requests
+        // without a token estimate aren't gated on hypothetical cost.
+        let spend = Arc::new(SpendAggregator::new());
+        spend.record(ScopeKind::Key, "k1", 0.50, 0, 0, at_2026_05_11());
+        let plug = BudgetPlugin::new(spend);
+
+        let b = budget("cap", ScopeKind::Key, "k1", 1.00, BudgetAction::Block);
+        let err = plug.evaluate_scope(ScopeKind::Key, "k1", &[b], at_2026_05_11(), 0.0);
         assert!(err.is_none());
     }
 }

@@ -250,11 +250,11 @@ mod tests {
     async fn test_pre_check_commits_request_metrics() {
         let e = make_entity("pre_req_1", Some(10), None);
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             9
         );
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             8
         );
     }
@@ -263,11 +263,11 @@ mod tests {
     async fn test_pre_check_does_not_commit_token_metrics() {
         let e = make_entity("pre_tok_1", None, Some(1000));
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             1000
         );
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             1000
         );
     }
@@ -299,7 +299,7 @@ mod tests {
     async fn test_full_flow_with_state() {
         let e = make_entity("flow_1", Some(10), Some(1000));
         let mut state = RateLimitState::new();
-        state.store_pre_check(run_check(&e, CheckPhase::Pre).await.unwrap());
+        state.store_pre_check(run_check(&e, CheckPhase::Pre(1)).await.unwrap());
         assert_eq!(state.request_info.as_ref().unwrap().remaining, 9);
         assert_eq!(state.token_info.as_ref().unwrap().remaining, 1000);
         state.store_post_check(run_check(&e, CheckPhase::Post(150)).await.unwrap());
@@ -311,9 +311,9 @@ mod tests {
     async fn test_pre_check_exceeded() {
         let e = make_entity("exc_1", Some(3), None);
         for _ in 0..3 {
-            assert!(run_check(&e, CheckPhase::Pre).await.is_ok());
+            assert!(run_check(&e, CheckPhase::Pre(1)).await.is_ok());
         }
-        let (m, err) = run_check(&e, CheckPhase::Pre).await.unwrap_err();
+        let (m, err) = run_check(&e, CheckPhase::Pre(1)).await.unwrap_err();
         assert_matches!(m, RateLimitMetric::RPM);
         assert_matches!(err, RateLimitError::Exceeded(_));
     }
@@ -333,7 +333,7 @@ mod tests {
             id: "none".into(),
             rate_limit: None,
         };
-        assert_eq!(run_check(&e, CheckPhase::Pre).await.unwrap().len(), 0);
+        assert_eq!(run_check(&e, CheckPhase::Pre(1)).await.unwrap().len(), 0);
         assert_eq!(run_check(&e, CheckPhase::Post(100)).await.unwrap().len(), 0);
     }
 
@@ -342,11 +342,11 @@ mod tests {
         let e1 = make_entity("iso_1", Some(5), None);
         let e2 = make_entity("iso_2", Some(5), None);
         for _ in 0..5 {
-            assert!(run_check(&e1, CheckPhase::Pre).await.is_ok());
+            assert!(run_check(&e1, CheckPhase::Pre(1)).await.is_ok());
         }
-        assert!(run_check(&e1, CheckPhase::Pre).await.is_err());
+        assert!(run_check(&e1, CheckPhase::Pre(1)).await.is_err());
         assert_eq!(
-            run_check(&e2, CheckPhase::Pre).await.unwrap()[0]
+            run_check(&e2, CheckPhase::Pre(1)).await.unwrap()[0]
                 .1
                 .remaining,
             4
@@ -357,7 +357,7 @@ mod tests {
     async fn test_headers_generated() {
         let e = make_entity("hdr_1", Some(60), Some(1000));
         let mut state = RateLimitState::new();
-        state.store_pre_check(run_check(&e, CheckPhase::Pre).await.unwrap());
+        state.store_pre_check(run_check(&e, CheckPhase::Pre(1)).await.unwrap());
         state.store_post_check(run_check(&e, CheckPhase::Post(100)).await.unwrap());
         let mut headers = HeaderMap::new();
         state.add_headers(&mut headers);

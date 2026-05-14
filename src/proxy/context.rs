@@ -86,3 +86,23 @@ impl RequestContext {
         self.inner.extensions.write().await
     }
 }
+
+/// Pre-flight token count for the current attempt's upstream call,
+/// computed once in `format_handler` and shared across plugins. Read
+/// by the rate-limit TPM pre-check (cost = prompt + max_completion),
+/// the budget plugin's pre-estimate, and the context-window guard.
+///
+/// Absent when the request format can't be flattened to OpenAI-shaped
+/// messages, when no provider is resolvable, or when tokenization
+/// itself returns 0 — every consumer must treat `None` as "skip this
+/// check" so a missing estimate is never a hard error.
+#[derive(Debug, Clone)]
+pub struct PromptTokenEstimate {
+    pub prompt_tokens: u32,
+    pub max_completion_tokens: Option<u32>,
+    /// llmrails provider identifier (e.g. `openai`, `anthropic`),
+    /// suitable for `Pricing::lookup` and the tokenizer factory.
+    pub provider_type: String,
+    /// Upstream model identifier (`Model.model`, not the route alias).
+    pub model_id: String,
+}

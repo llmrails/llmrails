@@ -139,7 +139,12 @@ impl RateLimitState {
 
 #[derive(Copy, Clone)]
 pub enum CheckPhase {
-    Pre,
+    /// Carries the worst-case projected cost (`prompt + max_tokens`)
+    /// when the handler tokenized the request. Callers without a
+    /// token estimate pass `1` so the existing RPM/RPD probe semantics
+    /// — "would this single request push the bucket over?" — stay
+    /// unchanged.
+    Pre(u64),
     Post(u64),
 }
 
@@ -151,14 +156,13 @@ impl CheckPhase {
     }
     fn commit(self, metric: &RateLimitMetric) -> bool {
         match self {
-            Self::Pre => matches!(metric, RateLimitMetric::RPM | RateLimitMetric::RPD),
+            Self::Pre(_) => matches!(metric, RateLimitMetric::RPM | RateLimitMetric::RPD),
             Self::Post(_) => matches!(metric, RateLimitMetric::TPM | RateLimitMetric::TPD),
         }
     }
     fn cost(self) -> u64 {
         match self {
-            Self::Pre => 1,
-            Self::Post(cost) => cost,
+            Self::Pre(cost) | Self::Post(cost) => cost,
         }
     }
 }
@@ -275,6 +279,16 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn check_phase_pre_carries_explicit_cost() {
+        // Confirms the API contract relied on by RateLimitPlugin:
+        // Pre carries the tokenized projection, Post carries the
+        // recorded total. Both pass through `cost()` unchanged.
+        assert_eq!(CheckPhase::Pre(1).cost(), 1);
+        assert_eq!(CheckPhase::Pre(4_096).cost(), 4_096);
+        assert_eq!(CheckPhase::Post(123).cost(), 123);
+    }
 
     /// Test format_duration function with seconds only
     /// Verifies that durations less than 60 seconds are formatted as "Xs"

@@ -136,8 +136,9 @@ impl Plugin for RateLimitPlugin {
 
     async fn pre_upstream(&self, ctx: &mut RequestContext) -> Result<(), PluginRejection> {
         let (api_key, model) = get_resources(ctx).await;
-        let api_key_rate_limit_result = run_check(&api_key, CheckPhase::Pre).await;
-        let model_rate_limit_result = run_check(&model, CheckPhase::Pre).await;
+        let pre_cost = pre_check_cost(ctx).await;
+        let api_key_rate_limit_result = run_check(&api_key, CheckPhase::Pre(pre_cost)).await;
+        let model_rate_limit_result = run_check(&model, CheckPhase::Pre(pre_cost)).await;
 
         {
             let mut guard = ctx.extensions_mut().await;
@@ -277,6 +278,26 @@ async fn get_resources(ctx: &RequestContext) -> (ResourceEntry<ApiKey>, Resource
         .cloned()
         .expect("model should exist in context");
     (api_key, model)
+}
+
+/// Worst-case TPM cost for the pre-check.
+///
+/// When `format_handler` tokenized the request we charge
+/// `prompt + max_tokens` (post_upstream records the actual delta).
+/// Without an estimate we fall back to `1` — the original probe
+/// behaviour, which only fires when the bucket is literally one
+/// token from full but keeps RPM/RPD checks working.
+async fn pre_check_cost(ctx: &RequestContext) -> u64 {
+    let Some(estimate) = ctx
+        .extensions()
+        .await
+        .get::<crate::proxy::PromptTokenEstimate>()
+        .cloned()
+    else {
+        return 1;
+    };
+    u64::from(estimate.prompt_tokens)
+        + u64::from(estimate.max_completion_tokens.unwrap_or(0))
 }
 
 async fn run_post_check(ctx: &mut RequestContext, total_tokens: u64) {

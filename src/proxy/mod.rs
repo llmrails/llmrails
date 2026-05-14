@@ -5,7 +5,7 @@ mod plugin;
 mod provider;
 mod utils;
 
-pub use context::RequestContext;
+pub use context::{PromptTokenEstimate, RequestContext};
 #[allow(unused_imports)]
 pub use plugin::{
     AuthorizationError, CircuitBreakerPlugin, DEFAULT_PROBE_INTERVAL, PluginRegistry,
