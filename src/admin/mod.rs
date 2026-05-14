@@ -8,6 +8,8 @@ mod logs;
 mod mcp;
 mod models;
 mod observability;
+#[cfg(feature = "oidc-admin")]
+pub mod oidc;
 mod playground;
 mod plugins;
 mod pricing;
@@ -217,6 +219,11 @@ pub struct AppState {
     mcp: Arc<crate::mcp::McpManager>,
     #[cfg(feature = "wasm-plugins")]
     wasm_pipeline: Option<Arc<llmrails_plugin_wasm::PluginPipeline>>,
+    /// Pre-discovered OIDC client + signing material. `None` when
+    /// the feature is on but no `LLMRAILS_OIDC_*` env vars are set —
+    /// the middleware then short-circuits to a no-op.
+    #[cfg(feature = "oidc-admin")]
+    oidc: Option<Arc<oidc::OidcState>>,
 }
 
 impl AppState {
@@ -250,7 +257,19 @@ impl AppState {
             mcp,
             #[cfg(feature = "wasm-plugins")]
             wasm_pipeline: None,
+            #[cfg(feature = "oidc-admin")]
+            oidc: None,
         }
+    }
+
+    /// Attach a pre-built OIDC state. Boot calls this when the
+    /// feature is on and the env vars are populated; left `None`
+    /// when the operator hasn't configured OIDC.
+    #[cfg(feature = "oidc-admin")]
+    #[allow(dead_code)]
+    pub fn with_oidc(mut self, oidc: Arc<oidc::OidcState>) -> Self {
+        self.oidc = Some(oidc);
+        self
     }
 
     /// Attach the WASM plugin pipeline. Boot wires this once at
@@ -308,10 +327,11 @@ impl AppState {
 }
 
 pub fn create_router(state: AppState) -> Result<Router> {
-    let mut router = Router::new()
-        .nest(
-            PATH_PREFIX,
-            Router::new()
+    // Build the admin subrouter as a local binding so the
+    // `oidc-admin` feature can conditionally add its own pre-auth
+    // middleware + public-routes branch without touching the rest
+    // of the construction chain.
+    let admin_inner = Router::new()
                 .merge(
                     Router::new()
                         .route("/models", get(models::list).post(models::post))
@@ -488,8 +508,24 @@ pub fn create_router(state: AppState) -> Result<Router> {
                         .route("/mcp/activity", get(mcp::activity)),
                 )
                 .layer(axum::middleware::from_fn_with_state(state.clone(), audit_writes))
-                .layer(axum::middleware::from_fn_with_state(state.clone(), auth)),
-        )
+                .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
+
+    // OIDC: the cookie middleware wraps auth() (layers added later
+    // are outermost in axum, so this runs first and may install a
+    // pre-authenticated Principal). The login/callback/logout
+    // routes are merged AFTER the layer stack so they bypass both
+    // auth() and the OIDC middleware itself — they're the
+    // credential-acquisition flow.
+    #[cfg(feature = "oidc-admin")]
+    let admin_inner = admin_inner
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            oidc::middleware::oidc_middleware,
+        ))
+        .merge(Router::new().nest("/oidc", oidc::routes::router()));
+
+    let mut router = Router::new()
+        .nest(PATH_PREFIX, admin_inner)
         // These routes use API key authentication instead of Admin key authentication.
         .nest(
             "/playground",

@@ -300,6 +300,34 @@ pub async fn run_with_provider(
     #[cfg(feature = "wasm-plugins")]
     let admin_state = admin_state.with_wasm_pipeline(wasm_pipeline.clone());
 
+    // Initialise OIDC admin auth when the feature is on and the
+    // operator has populated the required env vars. Missing env =
+    // feature compiled in but disabled at runtime; AppState's `oidc`
+    // field stays `None` and the session-cookie middleware
+    // short-circuits to a no-op so the static-key path serves admin
+    // traffic as before.
+    #[cfg(feature = "oidc-admin")]
+    let admin_state = match admin::oidc::OidcState::from_env() {
+        Ok(oidc) => {
+            log::info!("OIDC admin auth configured; session-cookie middleware engaged");
+            admin_state.with_oidc(std::sync::Arc::new(oidc))
+        }
+        Err(admin::oidc::OidcConfigError::Missing(var)) => {
+            log::info!(
+                "OIDC admin auth feature compiled in but disabled at runtime ({} not set); \
+                 falling back to static admin keys",
+                var
+            );
+            admin_state
+        }
+        Err(err) => {
+            log::error!(
+                "OIDC admin auth misconfigured ({err}); falling back to static admin keys"
+            );
+            admin_state
+        }
+    };
+
     // Coordinated graceful shutdown. A single tokio task listens for
     // SIGINT (Ctrl-C) and, on Unix, SIGTERM. Either signal flips a
     // shared watch channel that both servers consume to initiate their

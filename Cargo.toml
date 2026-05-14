@@ -70,6 +70,13 @@ persistent-events-postgres = ["dep:sqlx"]
 # in-process `MemoryStorage` for distributed deployments where the
 # `ceil(limit / pods)` static slicing is too coarse.
 distributed-ratelimit-dragonfly = ["skp-ratelimit/redis"]
+# OIDC admin-auth flow. Adds an `/llmrails/admin/oidc/{login,callback,
+# logout}` triad and a session-cookie middleware that runs before the
+# static-key `auth()` layer. When a valid session cookie is present
+# the middleware installs an OIDC `Principal` resolved against the
+# local `User` store; otherwise the request falls through to the
+# static-key path unchanged.
+oidc-admin = ["dep:openidconnect", "dep:cookie", "dep:hmac"]
 
 [dependencies]
 llmrails-core = { path = "crates/llmrails-core" }
@@ -150,6 +157,9 @@ sqlx = { version = "0.8", default-features = false, features = [
   "postgres",
   "time",
 ], optional = true }
+openidconnect = { version = "4", optional = true }
+cookie = { version = "0.18", optional = true }
+hmac = { version = "0.12", optional = true }
 utoipa-scalar = { version = "0.3", features = ["axum"] }
 rust-embed = { version = "8.11.0", default-features = false, features = [
   "axum-ex",
