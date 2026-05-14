@@ -19,6 +19,11 @@ pub use plugin::{
 };
 pub use plugin::ratelimit_cluster;
 pub use plugin::ratelimit_peek;
+#[cfg(feature = "distributed-ratelimit-dragonfly")]
+#[allow(unused_imports)]
+pub use plugin::{DragonflyRateLimiter, DragonflyRateLimiterConfig, dragonfly_config_from_env};
+#[allow(unused_imports)]
+pub use plugin::set_rate_limiter;
 
 use std::sync::Arc;
 

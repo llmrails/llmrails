@@ -7,6 +7,14 @@ pub mod cluster;
 mod concurrent;
 mod ratelimit;
 
+#[cfg(feature = "distributed-ratelimit-dragonfly")]
+pub use ratelimit::dragonfly::{DragonflyRateLimiter, DragonflyRateLimiterConfig};
+#[cfg(feature = "distributed-ratelimit-dragonfly")]
+pub fn dragonfly_config_from_env() -> Option<DragonflyRateLimiterConfig> {
+    DragonflyRateLimiterConfig::from_env()
+}
+pub use ratelimit::set_rate_limiter;
+
 pub use peek::{peek_concurrent, peek_ratelimit};
 
 mod peek {

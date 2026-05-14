@@ -49,7 +49,9 @@ pub use budget::BudgetPlugin;
 pub use circuit_breaker::CircuitBreakerPlugin;
 pub use health_monitor::{DEFAULT_PROBE_INTERVAL, spawn as spawn_health_monitor};
 pub use observability::ObservabilityPlugin;
-pub use rate_limit::{RateLimitError, RateLimitPlugin};
+pub use rate_limit::{RateLimitError, RateLimitPlugin, set_rate_limiter};
+#[cfg(feature = "distributed-ratelimit-dragonfly")]
+pub use rate_limit::{DragonflyRateLimiter, DragonflyRateLimiterConfig, dragonfly_config_from_env};
 #[cfg(feature = "wasm-plugins")]
 pub use wasm_adapter::{
     ProxyRequestMeta, WasmPluginAdapter, entity_to_spec, reconcile as reconcile_wasm_plugins,

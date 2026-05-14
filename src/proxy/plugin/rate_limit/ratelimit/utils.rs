@@ -172,21 +172,30 @@ pub async fn run_check<T: HasRateLimit>(
     };
     let limiter = get_rate_limiter();
     let rules: Vec<(RateLimitMetric, RateLimitRule)> = rate_limit.into();
+    // A distributed limiter (DragonflyDB / Redis-shared counter)
+    // enforces the configured limit globally, so the
+    // `ceil(limit / pod_count)` static slicing should be skipped —
+    // every pod gets to authorize against the full quota.
+    let distributed = limiter.is_distributed();
     let mut results = Vec::new();
     for (metric, rule) in rules {
         if phase.should_skip(&metric) {
             continue;
         }
         let key = entity.rate_limit_key(metric.clone());
-        // Apply the cluster-wide quota slice. Without the cluster
-        // module running this is a no-op (pod_count == 1 → slice == limit).
-        let sliced = RateLimitRule::new(
-            crate::proxy::plugin::rate_limit::cluster::slice(rule.limit),
-            rule.window_secs,
-        );
+        let effective = if distributed {
+            rule
+        } else {
+            // Apply the cluster-wide quota slice. Without the cluster
+            // module running this is a no-op (pod_count == 1 → slice == limit).
+            RateLimitRule::new(
+                crate::proxy::plugin::rate_limit::cluster::slice(rule.limit),
+                rule.window_secs,
+            )
+        };
 
         match limiter
-            .incoming(&key, sliced, phase.cost(), phase.commit(&metric))
+            .incoming(&key, effective, phase.cost(), phase.commit(&metric))
             .await
         {
             Ok(info) => results.push((metric, info)),

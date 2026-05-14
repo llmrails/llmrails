@@ -8,6 +8,8 @@ use async_trait::async_trait;
 use skp_ratelimit::Quota;
 use thiserror::Error;
 
+#[cfg(feature = "distributed-ratelimit-dragonfly")]
+pub(crate) mod dragonfly;
 mod local;
 pub mod utils;
 
@@ -88,13 +90,36 @@ pub trait RateLimiter: Send + Sync {
         cost: u64,
         commit: bool,
     ) -> RateLimitResult;
+
+    /// Returns `true` when the backing storage is shared across
+    /// every gateway pod. The cluster module's
+    /// `ceil(limit / pod_count)` slicing exists to compensate for
+    /// in-process storage; a shared backend enforces the full limit
+    /// globally, so the slicing should be skipped.
+    fn is_distributed(&self) -> bool {
+        false
+    }
 }
 
-static RATE_LIMITER: LazyLock<Arc<dyn RateLimiter>> =
+/// Process-global rate limiter. Set once at boot via
+/// [`set_rate_limiter`]; default is the in-process [`LocalRateLimiter`].
+static RATE_LIMITER: std::sync::OnceLock<Arc<dyn RateLimiter>> = std::sync::OnceLock::new();
+static DEFAULT_RATE_LIMITER: LazyLock<Arc<dyn RateLimiter>> =
     LazyLock::new(|| Arc::new(self::local::LocalRateLimiter));
 
+/// Install the process-wide rate limiter. Returns `Err` if a
+/// limiter was already installed (idempotency: callers should set
+/// only once at boot).
+#[allow(dead_code)]
+pub fn set_rate_limiter(limiter: Arc<dyn RateLimiter>) -> Result<(), Arc<dyn RateLimiter>> {
+    RATE_LIMITER.set(limiter)
+}
+
 pub fn get_rate_limiter() -> Arc<dyn RateLimiter> {
-    RATE_LIMITER.clone()
+    RATE_LIMITER
+        .get()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_RATE_LIMITER.clone())
 }
 
 #[cfg(test)]

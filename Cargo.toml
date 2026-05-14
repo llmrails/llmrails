@@ -65,6 +65,11 @@ wasm-plugins = ["dep:llmrails-plugin-wasm"]
 # Persistent event sink writing to Postgres. Off by default — opt in
 # when you want long-term retention beyond the in-memory ring.
 persistent-events-postgres = ["dep:sqlx"]
+# Cluster-shared rate limiter backed by DragonflyDB (Redis-wire-
+# protocol compatible; also accepts a real Redis URL). Replaces the
+# in-process `MemoryStorage` for distributed deployments where the
+# `ceil(limit / pods)` static slicing is too coarse.
+distributed-ratelimit-dragonfly = ["skp-ratelimit/redis"]
 
 [dependencies]
 llmrails-core = { path = "crates/llmrails-core" }

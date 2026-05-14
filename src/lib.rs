@@ -101,6 +101,31 @@ pub async fn run_with_provider(
         config::entities::RuntimeStore::new(config_provider.clone()).await,
     );
 
+    // Cluster-shared rate-limit storage. When the feature is on AND
+    // an URL is configured, every pod talks to the same DragonflyDB
+    // (or Redis) instance and enforces the full quota globally.
+    // Otherwise the gateway falls back to per-pod in-memory storage
+    // sliced by `ceil(limit / pods)`.
+    #[cfg(feature = "distributed-ratelimit-dragonfly")]
+    if let Some(df_cfg) = proxy::dragonfly_config_from_env() {
+        match proxy::DragonflyRateLimiter::connect(df_cfg).await {
+            Ok(limiter) => {
+                if proxy::set_rate_limiter(std::sync::Arc::new(limiter)).is_err() {
+                    log::warn!(
+                        "DragonflyDB rate limiter was already installed; keeping the first instance"
+                    );
+                } else {
+                    log::info!("DragonflyDB rate limiter installed as the cluster-shared backend");
+                }
+            }
+            Err(err) => {
+                log::error!(
+                    "DragonflyDB rate limiter unavailable ({err:#}); falling back to in-process MemoryStorage"
+                );
+            }
+        }
+    }
+
     // Distributed pod registry: only starts when explicitly enabled
     // in config. Single-node deployments skip this entirely so the
     // slice helper stays a hot-path no-op.
