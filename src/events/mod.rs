@@ -35,6 +35,9 @@ use utoipa::ToSchema;
 
 use crate::utils::{api_key_hash::hash_api_key_id, redact::redact_secrets};
 
+#[cfg(feature = "persistent-events-postgres")]
+pub mod postgres_sink;
+
 /// Marker stashed in `RequestContext::extensions` by
 /// [`ObservabilityPlugin::on_request_received`] to communicate the
 /// sampling decision to the handler. The handler reads this and

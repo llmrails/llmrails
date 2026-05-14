@@ -137,13 +137,40 @@ pub async fn run_with_provider(
 
     // Event delivery: in-memory ring buffer for the admin /logs
     // endpoint plus structured-log fan-out so operators can still
-    // grep llmrails::events in the gateway log.
+    // grep llmrails::events in the gateway log. When the
+    // `persistent-events-postgres` feature is on and
+    // `LLMRAILS_EVENTS_POSTGRES_URL` is set, a Postgres sink is also
+    // attached for durable retention.
     let capture = events::LogCaptureConfig::from_env();
     let ring_sink = Arc::new(events::RingSink::with_runtime(runtime_store.clone()));
-    let event_bus = events::EventBus::new(Arc::new(events::TeeSink::new(vec![
+    #[allow(unused_mut)]
+    let mut sinks: Vec<Arc<dyn events::EventSink>> = vec![
         ring_sink.clone() as Arc<dyn events::EventSink>,
         Arc::new(events::LogSink),
-    ])));
+    ];
+
+    #[cfg(feature = "persistent-events-postgres")]
+    let _pg_sink_handle = if let Some(pg_cfg) = events::postgres_sink::PostgresSinkConfig::from_env() {
+        match events::postgres_sink::PostgresEventSink::spawn(pg_cfg).await {
+            Ok((pg_sink, handle)) => {
+                sinks.push(Arc::new(pg_sink) as Arc<dyn events::EventSink>);
+                Some(handle)
+            }
+            Err(err) => {
+                log::error!(
+                    "Postgres event sink failed to start ({err:#}); continuing without persistent storage"
+                );
+                None
+            }
+        }
+    } else {
+        log::info!(
+            "Postgres event sink disabled (set LLMRAILS_EVENTS_POSTGRES_URL to enable)"
+        );
+        None
+    };
+
+    let event_bus = events::EventBus::new(Arc::new(events::TeeSink::new(sinks)));
     let spend = Arc::new(spend::SpendAggregator::new());
 
     // Cluster spend sync — only starts in cluster mode when the pod

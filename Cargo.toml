@@ -62,6 +62,9 @@ rust-version = "1.85"
 [features]
 build-ui = ["llmrails-admin-ui/build-ui"]
 wasm-plugins = ["dep:llmrails-plugin-wasm"]
+# Persistent event sink writing to Postgres. Off by default — opt in
+# when you want long-term retention beyond the in-memory ring.
+persistent-events-postgres = ["dep:sqlx"]
 
 [dependencies]
 llmrails-core = { path = "crates/llmrails-core" }
@@ -137,6 +140,11 @@ skp-ratelimit = { git = "https://github.com/llmrails/skp-ratelimit.git", branch 
 ] }
 rand = "0.10.1"
 jsonschema = { version = "0.46.0", default-features = false }
+sqlx = { version = "0.8", default-features = false, features = [
+  "runtime-tokio-native-tls",
+  "postgres",
+  "time",
+], optional = true }
 utoipa-scalar = { version = "0.3", features = ["axum"] }
 rust-embed = { version = "8.11.0", default-features = false, features = [
   "axum-ex",
