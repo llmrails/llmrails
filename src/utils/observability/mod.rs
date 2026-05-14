@@ -6,8 +6,9 @@ use fastrace_opentelemetry::OpenTelemetryReporter;
 use log::error;
 use logforth::{
     append::{FastraceEvent, Stdout},
+    diagnostic::FastraceDiagnostic,
     filter::env_filter::EnvFilterBuilder,
-    layout::TextLayout,
+    layout::{JsonLayout, TextLayout},
 };
 use metrics_exporter_otel::OpenTelemetryRecorder;
 use opentelemetry::{InstrumentationScope, metrics::MeterProvider};
@@ -36,11 +37,30 @@ where
 }
 
 /// Initialize observability logging.
+///
+/// Default output is structured JSON on stdout, enriched on every
+/// record with `trace_id`/`span_id`/`sampled` pulled from the active
+/// fastrace `SpanContext`. Log shippers (Loki, Datadog, Splunk) can
+/// then pivot from a request log line straight to its distributed
+/// trace without sidecar grep.
+///
+/// Set `LLMRAILS_LOG_FORMAT=text` to fall back to the human-readable
+/// layout — useful for `cargo run` against a TTY where JSON is
+/// noise. Any other value (or unset) keeps JSON.
 pub fn init_observability_log() -> Result<(oneshot::Sender<()>, JoinHandle<()>)> {
+    let want_text = std::env::var("LLMRAILS_LOG_FORMAT")
+        .map(|v| v.eq_ignore_ascii_case("text"))
+        .unwrap_or(false);
     logforth::starter_log::builder()
         .dispatch(|d| {
-            d.filter(EnvFilterBuilder::from_default_env_or("info,opentelemetry_sdk=off").build())
-                .append(Stdout::default().with_layout(TextLayout::default()))
+            let d = d
+                .filter(EnvFilterBuilder::from_default_env_or("info,opentelemetry_sdk=off").build())
+                .diagnostic(FastraceDiagnostic::default());
+            if want_text {
+                d.append(Stdout::default().with_layout(TextLayout::default()))
+            } else {
+                d.append(Stdout::default().with_layout(JsonLayout::default()))
+            }
         })
         .dispatch(|d| {
             d.filter(EnvFilterBuilder::from_default_env_or("info").build())
