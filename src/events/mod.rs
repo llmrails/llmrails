@@ -33,7 +33,7 @@ use tokio::{
 };
 use utoipa::ToSchema;
 
-use crate::utils::api_key_hash::hash_api_key_id;
+use crate::utils::{api_key_hash::hash_api_key_id, redact::redact_secrets};
 
 /// Marker stashed in `RequestContext::extensions` by
 /// [`ObservabilityPlugin::on_request_received`] to communicate the
@@ -528,10 +528,10 @@ impl<'a> Serialize for SanitizedEvent<'a> {
             s.serialize_field("http_status", http_status)?;
         }
         if let Some(request_body) = &e.request_body {
-            s.serialize_field("request_body", request_body)?;
+            s.serialize_field("request_body", &redact_secrets(request_body))?;
         }
         if let Some(response_body) = &e.response_body {
-            s.serialize_field("response_body", response_body)?;
+            s.serialize_field("response_body", &redact_secrets(response_body))?;
         }
         s.end()
     }
@@ -909,6 +909,35 @@ mod tests {
         assert_eq!(parsed["http_status"], 503);
         assert_eq!(parsed["request_body"], r#"{"prompt":"hi"}"#);
         assert_eq!(parsed["response_body"], r#"{"id":"x"}"#);
+    }
+
+    #[test]
+    fn log_sink_redacts_secrets_in_captured_bodies() {
+        let mut event = sample_event("req-redact");
+        event.request_body = Some(
+            r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"api_key":"sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaa"}"#
+                .into(),
+        );
+        event.response_body = Some(
+            r#"{"id":"chatcmpl-1","authorization":"Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIi.SflKxwRJSMeKKF2QT4fwpMeJf36"}"#
+                .into(),
+        );
+
+        let line = serde_json::to_string(&SanitizedEvent(&event)).unwrap();
+        // No raw secret should survive in the externalized payload.
+        assert!(!line.contains("sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert!(!line.contains("eyJhbGciOiJIUzI1NiJ9"));
+        // The scrubber leaves a stable marker so log aggregators can
+        // detect that scrubbing fired.
+        assert!(line.contains("LLMRAILS_REDACTED"));
+        // Non-sensitive content survives.
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(
+            parsed["request_body"]
+                .as_str()
+                .unwrap()
+                .contains(r#""model":"gpt-4o""#)
+        );
     }
 
     #[test]
