@@ -39,6 +39,7 @@ mod circuit_breaker;
 mod health_monitor;
 mod observability;
 pub(crate) mod rate_limit;
+mod rbac;
 mod registry;
 mod types;
 #[cfg(feature = "wasm-plugins")]
@@ -50,6 +51,7 @@ pub use circuit_breaker::CircuitBreakerPlugin;
 pub use health_monitor::{DEFAULT_PROBE_INTERVAL, spawn as spawn_health_monitor};
 pub use observability::ObservabilityPlugin;
 pub use rate_limit::{RateLimitError, RateLimitPlugin, set_rate_limiter};
+pub use rbac::{ProxyRequestRoute, RbacPlugin};
 #[cfg(feature = "distributed-ratelimit-dragonfly")]
 pub use rate_limit::{DragonflyRateLimiter, DragonflyRateLimiterConfig, dragonfly_config_from_env};
 #[cfg(feature = "wasm-plugins")]
@@ -80,11 +82,15 @@ use std::sync::Arc;
 /// 1. Observability — stamps start_time + request_id first so every
 ///    later plugin can correlate its work.
 /// 2. Authorization — gates access before any state is mutated.
-/// 3. WasmPluginAdapter (if any) — user plugins see authenticated
+/// 3. RBAC — enforces `(Resource, Action)` policy on the calling
+///    api-key's access profile. Runs immediately after authorization
+///    so user plugins / breaker / budget never see traffic the
+///    profile would have denied.
+/// 4. WasmPluginAdapter (if any) — user plugins see authenticated
 ///    traffic and can short-circuit before resource-burn checks.
-/// 4. CircuitBreaker — quick reject before rate-limit work for
+/// 5. CircuitBreaker — quick reject before rate-limit work for
 ///    upstreams that are already known to be unhealthy.
-/// 5. RateLimit — last, so a request that the breaker allowed through
+/// 6. RateLimit — last, so a request that the breaker allowed through
 ///    still respects RPM/TPM/concurrent budgets.
 #[cfg_attr(feature = "wasm-plugins", allow(dead_code))]
 pub fn default_registry_with_breaker(
@@ -120,13 +126,14 @@ fn build_default(
     middle: Vec<Arc<dyn Plugin>>,
 ) -> (PluginRegistry, Arc<CircuitBreakerPlugin>) {
     let breaker: Arc<CircuitBreakerPlugin> = Arc::new(CircuitBreakerPlugin::default());
-    let mut plugins: Vec<Arc<dyn Plugin>> = Vec::with_capacity(5 + middle.len());
+    let mut plugins: Vec<Arc<dyn Plugin>> = Vec::with_capacity(6 + middle.len());
     plugins.push(Arc::new(
         ObservabilityPlugin::new(spend.clone())
             .with_capture(capture)
             .with_runtime(runtime),
     ));
     plugins.push(Arc::new(AuthorizationPlugin));
+    plugins.push(Arc::new(RbacPlugin));
     plugins.extend(middle);
     plugins.push(breaker.clone() as Arc<dyn Plugin>);
     plugins.push(Arc::new(BudgetPlugin::new(spend).with_webhooks(webhooks)));

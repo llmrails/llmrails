@@ -36,6 +36,15 @@ pub enum AuthorizationError {
     /// internal bug, not a client error.
     #[error("Apikey not found in context")]
     MissingApiKeyInContext,
+
+    /// RBAC policy denied this request. `reason` is a human-readable
+    /// description of which `(resource, action)` failed; it never
+    /// echoes the access-profile id back to the caller. Emitted by
+    /// the proxy-side [`RbacPlugin`].
+    ///
+    /// [`RbacPlugin`]: crate::proxy::plugin::RbacPlugin
+    #[error("Access denied: {reason}")]
+    AccessDenied { reason: String },
 }
 
 impl IntoResponse for AuthorizationError {
@@ -66,6 +75,17 @@ impl IntoResponse for AuthorizationError {
             AuthorizationError::MissingApiKeyInContext => {
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
+            AuthorizationError::AccessDenied { .. } => (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": {
+                        "message": self.to_string(),
+                        "type": "invalid_request_error",
+                        "code": "access_denied"
+                    }
+                })),
+            )
+                .into_response(),
         }
     }
 }

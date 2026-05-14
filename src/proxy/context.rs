@@ -46,6 +46,14 @@ impl FromRequestParts<AppState> for RequestContext {
         ctx.insert(parts.extensions.remove::<ResourceEntry<ApiKey>>().expect(
             "Authentication middleware should have inserted ApiKey into request extensions",
         ));
+        // Lightweight HTTP method + path snapshot. Always present so
+        // every plugin in the chain (most notably the RBAC plugin) can
+        // map the request to a governance `(Resource, Action)` without
+        // re-plumbing the extractor signature.
+        ctx.insert(crate::proxy::plugin::ProxyRequestRoute {
+            method: parts.method.clone(),
+            path: parts.uri.path().to_string(),
+        });
         // Capture request meta for user-authored WASM plugins. Only
         // happens when the gateway is built with `wasm-plugins`; an
         // operator who runs without the feature pays nothing for the

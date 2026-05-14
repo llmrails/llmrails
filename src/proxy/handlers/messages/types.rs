@@ -70,6 +70,12 @@ impl IntoResponse for MessagesError {
                     "API key missing in request context".to_string(),
                     None,
                 ),
+                AuthorizationError::AccessDenied { reason } => anthropic_error_response(
+                    StatusCode::FORBIDDEN,
+                    "permission_error",
+                    format!("Access denied: {reason}"),
+                    None,
+                ),
             },
             MessagesError::RateLimitError(RateLimitError::Raw(resp)) => {
                 let (parts, _) = resp.into_parts();

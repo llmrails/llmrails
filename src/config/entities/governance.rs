@@ -111,6 +111,14 @@ pub enum Resource {
     Prompt,
     Pricing,
     Mcp,
+    // Proxy-scoped resources: these gate the data-plane HTTP surface
+    // (chat completions, embeddings, etc.) rather than admin/control
+    // entities. They share the same `(resource, action)` permission
+    // model so a single `AccessProfile` can govern both sides.
+    ChatCompletion,
+    Embedding,
+    AnthropicMessages,
+    Responses,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -356,5 +364,41 @@ mod tests {
             "permissions": [{"resource": "magic", "actions": ["read"]}]
         }));
         assert!(!evaluation.flag().valid);
+    }
+
+    #[test]
+    fn access_profile_schema_accepts_proxy_resources() {
+        // The proxy-scoped resources land in the same enum as the
+        // admin ones so a single profile can govern both planes.
+        for resource in [
+            "chat_completion",
+            "embedding",
+            "anthropic_messages",
+            "responses",
+            "mcp",
+        ] {
+            let evaluation = ACCESS_PROFILES_SCHEMA.1.evaluate(&serde_json::json!({
+                "name": "proxy-profile",
+                "permissions": [{"resource": resource, "actions": ["write"]}]
+            }));
+            assert!(
+                evaluation.flag().valid,
+                "schema rejected proxy resource '{resource}'",
+            );
+        }
+    }
+
+    #[test]
+    fn access_profile_allows_proxy_resource() {
+        let p = AccessProfile {
+            name: "proxy-writer".into(),
+            permissions: vec![Permission {
+                resource: Resource::ChatCompletion,
+                actions: vec![Action::Write],
+            }],
+        };
+        assert!(p.allows(Resource::ChatCompletion, Action::Write));
+        assert!(!p.allows(Resource::ChatCompletion, Action::Read));
+        assert!(!p.allows(Resource::Embedding, Action::Write));
     }
 }

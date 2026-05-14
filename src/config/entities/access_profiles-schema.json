@@ -24,7 +24,15 @@
               "customer",
               "business_unit",
               "access_profile",
-              "audit_log"
+              "audit_log",
+              "plugin",
+              "prompt",
+              "pricing",
+              "mcp",
+              "chat_completion",
+              "embedding",
+              "anthropic_messages",
+              "responses"
             ]
           },
           "actions": {
