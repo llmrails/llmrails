@@ -28,7 +28,7 @@ RUST_LOG=info cargo run
 
 ### UI Development
 ```bash
-cd ui
+cd crates/admin-ui/ui
 pnpm install --frozen-lockfile    # Install dependencies
 pnpm dev        # Start dev server
 pnpm build      # Build for production
@@ -36,6 +36,11 @@ pnpm lint       # Run ESLint
 pnpm format     # Format with Prettier
 pnpm typecheck  # Type check without emit
 pnpm preview    # Preview production build
+```
+
+Or build via cargo (embeds UI into the gateway binary):
+```bash
+cargo build -p llmrails-admin-ui --features build-ui
 ```
 
 ### Lint
@@ -446,7 +451,7 @@ GitHub Actions workflow (`.github/workflows/build.yaml`):
 2. Setup Node.js (LTS)
 3. Setup Rust toolchain (stable)
 4. Setup environment (docker compose for etcd)
-5. Build UI (`pnpm -C ui install --frozen-lockfile && pnpm -C ui build`)
+5. Build UI (`cargo build -p llmrails-admin-ui --features build-ui`)
 6. `cargo clippy` — Lint (warnings = error)
 7. `cargo test` — Run tests
 8. E2E Test (`pnpm -C tests install --frozen-lockfile && pnpm -C tests test`)

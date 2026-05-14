@@ -61,13 +61,19 @@ docker compose -f ci/docker-compose.yaml up -d etcd
 ### 3. Build the admin UI
 
 ```bash
-pnpm -C ui install --frozen-lockfile
-pnpm -C ui build
+cargo build -p llmrails-admin-ui --features build-ui
+```
+
+Or run pnpm directly:
+
+```bash
+pnpm -C crates/admin-ui/ui install --frozen-lockfile
+pnpm -C crates/admin-ui/ui build
 ```
 
 The UI build output is embedded into the Rust binary at compile time via `rust-embed`.
 
-> **Tip:** For UI-only development, run `pnpm -C ui dev` to start a hot-reload dev server that proxies API calls to the running gateway.
+> **Tip:** For UI-only development, run `pnpm -C crates/admin-ui/ui dev` to start a hot-reload dev server that proxies API calls to the running gateway.
 
 ### 4. Build and run the gateway
 
@@ -117,17 +123,20 @@ src/
 ├── lib.rs               # Library exports
 ├── admin/               # Admin API (port 3001)
 ├── config/              # Configuration loading and etcd provider
-├── providers/           # AI provider implementations (OpenAI, Anthropic, Gemini, DeepSeek)
 ├── proxy/               # Proxy API (port 3000) — handlers, middlewares, hooks
 └── utils/               # Shared utilities
 
-ui/                      # React admin UI (Vite + TanStack Router/Query)
+crates/
+├── llmrails-core/       # Provider implementations and HTTP gateway
+├── llmrails-plugin-wasm/# WASM plugin runtime
+└── admin-ui/            # Embedded React admin UI (Vite + TanStack Router/Query)
+    └── ui/              # UI source (pnpm workspace)
+
 tests/
 ├── api.rs               # Rust integration test entry point
 ├── admin/               # Admin API tests
 ├── proxy/               # Proxy tests
-├── utils/               # Test helpers
-└── e2e/                 # TypeScript E2E tests (Vitest)
+└── utils/               # Test helpers (TypeScript E2E tests run via Vitest at repo root)
 ```
 
 ---
@@ -187,8 +196,8 @@ pnpm -C tests test
 ### Admin UI checks
 
 ```bash
-pnpm -C ui lint         # ESLint
-pnpm -C ui typecheck    # TypeScript type check (no emit)
+pnpm -C crates/admin-ui/ui lint         # ESLint
+pnpm -C crates/admin-ui/ui typecheck    # TypeScript type check (no emit)
 ```
 
 ---
@@ -249,8 +258,8 @@ use crate::config::entities::Model;
 ### TypeScript (UI and E2E tests)
 
 ```bash
-pnpm -C ui format      # Prettier (writes)
-pnpm -C ui lint        # ESLint
+pnpm -C crates/admin-ui/ui format      # Prettier (writes)
+pnpm -C crates/admin-ui/ui lint        # ESLint
 ```
 
 ---
@@ -311,7 +320,7 @@ The GitHub Actions workflow (`.github/workflows/build.yaml`) runs on every push 
 
 | Step | Command |
 |------|---------|
-| Build UI | `pnpm -C ui install --frozen-lockfile && pnpm -C ui build` |
+| Build UI | `cargo build -p llmrails-admin-ui --features build-ui` |
 | Lint | `cargo clippy --all-targets --all-features --locked -- -D warnings` |
 | Test | `cargo test --verbose` |
 | E2E Test | `pnpm -C tests install --frozen-lockfile && pnpm -C tests test` |

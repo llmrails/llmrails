@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/llmrails/llmrails/security/advisories/new
+    about: Report security issues privately. Do NOT open a public issue.
+  - name: Question or discussion
+    url: https://github.com/llmrails/llmrails/discussions
+    about: For setup help, design questions, and architecture discussion.
+  - name: Real-time chat
+    url: https://discord.gg/mAZzcRtP
+    about: Talk to the community and maintainers on Discord.

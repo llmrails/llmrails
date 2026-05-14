@@ -1,1 +1,9 @@
-* @bzp2010
+# GitHub CODEOWNERS for llmrails
+# Syntax: https://docs.github.com/en/repositories/managing-your-repositories-settings-and-customization/customizing-your-repository/about-code-owners
+#
+# Each line is a file pattern followed by one or more owners.
+# Owners listed here are automatically requested for review when a PR
+# touches matching files. When you have additional maintainers, add them
+# below or replace with a team handle (e.g. @llmrails/maintainers).
+
+* @w95

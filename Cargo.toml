@@ -130,7 +130,7 @@ opentelemetry-semantic-conventions = { version = "0.31.0", features = [
 metrics.workspace = true
 metrics-exporter-otel = "0.3.0"
 dashmap.workspace = true
-skp-ratelimit = { git = "https://github.com/bzp2010/skp-ratelimit.git", branch = "bzp/feat-custom-cost", default-features = false, features = [
+skp-ratelimit = { git = "https://github.com/llmrails/skp-ratelimit.git", branch = "bzp/feat-custom-cost", default-features = false, features = [
   "memory",
 ] }
 rand = "0.10.1"

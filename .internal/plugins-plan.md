@@ -2,7 +2,7 @@
 
 P1 shipped (Plugin entity + admin CRUD + list page). The runtime
 loader (P2+) is being built on `feat/wasm-plugins` — see
-[`internals/wasm-plugins-implementation.md`](internals/wasm-plugins-implementation.md)
+[`wasm-plugins-implementation.md`](wasm-plugins-implementation.md)
 for the full per-task plan. The sidebar entry is back to coming-soon
 until the loader lands. This doc captures the decisions made during
 planning so the next session can pick up cleanly.
@@ -140,7 +140,7 @@ Shipped pieces:
 - `examples/plugins/tenant-blocklist/` — sample that rejects blocklisted tenants.
 
 The implementation plan in
-[`internals/wasm-plugins-implementation.md`](internals/wasm-plugins-implementation.md)
+[`wasm-plugins-implementation.md`](wasm-plugins-implementation.md)
 remains the canonical reference for the locked invariants. Decisions
 that diverged from the original plan:
 

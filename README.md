@@ -72,19 +72,24 @@ Client → llmrails Gateway → [Auth] → [Model Validation] → [Rate Limit] �
 
 ## Quick Start
 
+Requires Docker with the Compose plugin.
+
 ```bash
 git clone https://github.com/llmrails/llmrails.git
 cd llmrails/quickstart
-docker compose up -d
+./quickstart.sh
 ```
 
-This boots llmrails with etcd via Docker Compose. Once running:
+The script copies `docker-compose.yaml` and `config.yaml` to `~/.llmrails/`, generates a random Admin Key, and starts llmrails with etcd. When it finishes, it prints your Admin Key and the URLs:
 
 - Proxy API: `http://127.0.0.1:3000`
 - Admin API: `http://127.0.0.1:3001/llmrails/admin`
-- Admin UI: `http://127.0.0.1:3001/ui`
+- Admin UI:  `http://127.0.0.1:3001/ui`
+- API Docs:  `http://127.0.0.1:3001/openapi`
 
-For the full setup guide including model configuration and making your first request, see the [Quick Start documentation](docs/getting-started/quick-start.md).
+Stop with `cd ~/.llmrails && docker compose down`.
+
+For model configuration and your first request, see the [Quick Start documentation](docs/getting-started/quick-start.md).
 
 ---
 
@@ -101,23 +106,27 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution guide including
 
 ### Build & Run
 
-1. Build UI
+1. Build the UI (bundled into the gateway binary)
 
     ```bash
-    cd ui
-    pnpm install --frozen-lockfile
-    pnpm build
-
-    ## Or if you don't want to, then create a stub folder.
-    ## Run this command in the root directory of the project.
-    mkdir -p ui/dist
+    cargo build -p llmrails-admin-ui --features build-ui
     ```
 
-2. Build gateway
+    Or, for UI-only development with hot reload:
+
+    ```bash
+    cd crates/admin-ui/ui
+    pnpm install --frozen-lockfile
+    pnpm dev
+    ```
+
+2. Build & run the gateway
 
     ```bash
     cargo run
     ```
+
+    > If you skip step 1, the gateway still builds and starts; the `/ui` route just returns 404 until UI assets are embedded.
 
 ## Roadmap
 

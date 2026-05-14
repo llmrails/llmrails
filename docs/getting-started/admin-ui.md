@@ -40,15 +40,21 @@ If you are running llmrails from source and want to develop the UI with hot relo
 **Build the UI** (required before running from source):
 
 ```bash
-cd ui
+cd crates/admin-ui/ui
 pnpm install --frozen-lockfile
 pnpm build
+```
+
+Alternatively, build via cargo to embed the UI into the gateway binary in one step:
+
+```bash
+cargo build -p llmrails-admin-ui --features build-ui
 ```
 
 **Start the dev server** with hot reload:
 
 ```bash
-cd ui
+cd crates/admin-ui/ui
 pnpm dev
 ```
 
