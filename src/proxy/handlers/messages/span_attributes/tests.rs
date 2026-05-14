@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use super::{
     StreamOutputCollector, chunk_span_properties, request_span_properties, response_span_properties,
 };
+use crate::proxy::utils::trace::policy::TelemetryPolicy;
 use crate::gateway::{
     providers::AnthropicDef,
     types::{
@@ -66,7 +67,7 @@ fn request_span_properties_include_system_tool_and_user_attributes() {
     };
     let provider = AnthropicDef;
 
-    let properties = request_span_properties(&request, &provider, None);
+    let properties = request_span_properties(&request, &provider, None, TelemetryPolicy::capture_all());
 
     assert_eq!(property_value(&properties, "user.id"), Some("user-123"));
     assert_eq!(
@@ -137,7 +138,7 @@ fn response_span_properties_include_output_messages_and_usage() {
         },
     };
 
-    let properties = response_span_properties(&response, &Usage::default());
+    let properties = response_span_properties(&response, &Usage::default(), TelemetryPolicy::capture_all());
 
     assert_eq!(
         property_value(&properties, "llm.output_messages.0.message.role"),

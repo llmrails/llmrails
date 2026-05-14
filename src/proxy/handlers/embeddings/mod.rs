@@ -33,7 +33,7 @@ use crate::{
         AppState, RequestContext,
         plugin::PluginRejection,
         provider::create_provider_instance,
-        utils::trace::span_attributes::apply_span_properties,
+        utils::trace::{policy::TelemetryPolicy, span_attributes::apply_span_properties},
     },
     utils::future::{WithSpan, maybe_timeout},
 };
@@ -55,6 +55,7 @@ pub async fn embeddings(
     Json(mut request_data): Json<EmbeddingRequest>,
 ) -> Result<Response, EmbeddingError> {
     let plugins = state.plugins().clone();
+    let telemetry_policy = TelemetryPolicy::from_runtime(state.runtime().current().as_ref());
 
     plugins.on_request_received(&mut request_ctx).await?;
 
@@ -184,6 +185,7 @@ pub async fn embeddings(
                 &request_data,
                 provider_instance.def.as_ref(),
                 provider_base_url.as_ref(),
+                telemetry_policy,
             ),
         );
         span.add_property(|| ("llmrails.route.attempt_idx", idx.to_string()));
@@ -200,7 +202,7 @@ pub async fn embeddings(
         match response {
             Ok(Ok(response)) => {
                 let usage = embedding_usage(&response);
-                span.add_properties(|| response_span_properties(&response, &usage));
+                span.add_properties(|| response_span_properties(&response, &usage, telemetry_policy));
                 if let Some(reason) = run_output_guardrails(&response, &output_rules).await {
                     plugins
                         .on_error(

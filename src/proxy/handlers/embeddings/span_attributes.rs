@@ -13,16 +13,16 @@ use crate::{
             embed::{EmbeddingRequest, EmbeddingResponse, OneOrMany},
         },
     },
-    proxy::utils::trace::span_attributes::append_usage_properties,
+    proxy::utils::trace::{policy::TelemetryPolicy, span_attributes::append_usage_properties},
 };
 
 pub(super) fn request_span_properties(
     request: &EmbeddingRequest,
     provider: &dyn ProviderCapabilities,
     base_url: Option<&Url>,
+    policy: TelemetryPolicy,
 ) -> Vec<(String, String)> {
     let provider_semantics = provider.semantic_conventions();
-    let input_texts = request_input_texts(request);
     let mut properties = vec![
         (GEN_AI_OPERATION_NAME.into(), "embeddings".into()),
         ("openinference.span.kind".into(), "EMBEDDING".into()),
@@ -32,7 +32,6 @@ pub(super) fn request_span_properties(
         ),
         (GEN_AI_REQUEST_MODEL.into(), request.model.clone()),
         ("embedding.model_name".into(), request.model.clone()),
-        ("input.mime_type".into(), "application/json".into()),
     ];
 
     if let Some(value) = encoding_formats_json(request.encoding_format.as_deref()) {
@@ -43,19 +42,25 @@ pub(super) fn request_span_properties(
         properties.push(("embedding.invocation_parameters".into(), value));
     }
 
-    if let Ok(value) = serde_json::to_string(&request.input) {
-        properties.push(("input.value".into(), value));
+    if policy.capture_prompts {
+        properties.push(("input.mime_type".into(), "application/json".into()));
+
+        if let Ok(value) = serde_json::to_string(&request.input) {
+            properties.push(("input.value".into(), value));
+        }
+
+        for (index, text) in request_input_texts(request).iter().enumerate() {
+            properties.push((
+                format!("embedding.embeddings.{index}.embedding.text"),
+                text.clone(),
+            ));
+        }
     }
 
-    if let Some(user_id) = request.user.as_ref().filter(|user_id| !user_id.is_empty()) {
+    if policy.capture_user_id
+        && let Some(user_id) = request.user.as_ref().filter(|user_id| !user_id.is_empty())
+    {
         properties.push((USER_ID.into(), user_id.clone()));
-    }
-
-    for (index, text) in input_texts.iter().enumerate() {
-        properties.push((
-            format!("embedding.embeddings.{index}.embedding.text"),
-            text.clone(),
-        ));
     }
 
     if let Some(base_url) = base_url {
@@ -73,11 +78,9 @@ pub(super) fn request_span_properties(
 pub(super) fn response_span_properties(
     response: &EmbeddingResponse,
     usage: &Usage,
+    policy: TelemetryPolicy,
 ) -> Vec<(String, String)> {
-    let mut properties = vec![
-        (GEN_AI_RESPONSE_MODEL.into(), response.model.clone()),
-        ("output.mime_type".into(), "application/json".into()),
-    ];
+    let mut properties = vec![(GEN_AI_RESPONSE_MODEL.into(), response.model.clone())];
 
     if let Some(first_embedding) = response.data.first() {
         properties.push((
@@ -86,16 +89,20 @@ pub(super) fn response_span_properties(
         ));
     }
 
-    if let Ok(value) = serde_json::to_string(response) {
-        properties.push(("output.value".into(), value));
-    }
+    if policy.capture_prompts {
+        properties.push(("output.mime_type".into(), "application/json".into()));
 
-    for (index, data) in response.data.iter().enumerate() {
-        if let Ok(value) = serde_json::to_string(&data.embedding) {
-            properties.push((
-                format!("embedding.embeddings.{index}.embedding.vector"),
-                value,
-            ));
+        if let Ok(value) = serde_json::to_string(response) {
+            properties.push(("output.value".into(), value));
+        }
+
+        for (index, data) in response.data.iter().enumerate() {
+            if let Ok(value) = serde_json::to_string(&data.embedding) {
+                properties.push((
+                    format!("embedding.embeddings.{index}.embedding.vector"),
+                    value,
+                ));
+            }
         }
     }
 
@@ -141,6 +148,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{request_span_properties, response_span_properties};
+    use crate::proxy::utils::trace::policy::TelemetryPolicy;
     use crate::gateway::{
         providers::openai::OpenAIDef,
         types::{
@@ -169,7 +177,7 @@ mod tests {
         let provider = OpenAIDef;
         let base_url = Url::parse("https://api.openai.com/v1").unwrap();
 
-        let properties = request_span_properties(&request, &provider, Some(&base_url));
+        let properties = request_span_properties(&request, &provider, Some(&base_url), TelemetryPolicy::capture_all());
 
         assert_eq!(
             property_value(&properties, "gen_ai.operation.name"),
@@ -262,7 +270,7 @@ mod tests {
             ..Default::default()
         };
 
-        let properties = response_span_properties(&response, &usage);
+        let properties = response_span_properties(&response, &usage, TelemetryPolicy::capture_all());
 
         assert_eq!(
             property_value(&properties, "gen_ai.response.model"),
@@ -299,5 +307,81 @@ mod tests {
         .unwrap();
         assert_eq!(vector0, json!([0.1, 0.2]));
         assert_eq!(vector1, json!([0.3, 0.4]));
+    }
+
+    #[test]
+    fn request_span_properties_default_policy_suppresses_inputs_and_user_id() {
+        let request: EmbeddingRequest = serde_json::from_value(json!({
+            "model": "text-embedding-3-large",
+            "input": ["secret prompt one", "secret prompt two"],
+            "user": "user-123"
+        }))
+        .unwrap();
+        let provider = OpenAIDef;
+        let base_url = Url::parse("https://api.openai.com/v1").unwrap();
+
+        let properties = request_span_properties(&request, &provider, Some(&base_url), TelemetryPolicy::default());
+
+        // Identifiers + non-sensitive metadata still present.
+        assert_eq!(
+            property_value(&properties, "gen_ai.request.model"),
+            Some("text-embedding-3-large")
+        );
+        assert_eq!(
+            property_value(&properties, "server.address"),
+            Some("api.openai.com")
+        );
+
+        // Sensitive payloads suppressed.
+        assert!(property_value(&properties, "input.value").is_none());
+        assert!(property_value(&properties, "input.mime_type").is_none());
+        assert!(property_value(&properties, "embedding.embeddings.0.embedding.text").is_none());
+        assert!(property_value(&properties, "user.id").is_none());
+
+        let leaked = properties.iter().any(|(_, value)| {
+            value.contains("secret prompt one") || value.contains("secret prompt two")
+        });
+        assert!(!leaked, "default policy leaked embedding input into span properties");
+    }
+
+    #[test]
+    fn response_span_properties_default_policy_suppresses_vectors() {
+        let response: EmbeddingResponse = serde_json::from_value(json!({
+            "object": "list",
+            "data": [
+                {"object": "embedding", "index": 0, "embedding": [0.1, 0.2]},
+                {"object": "embedding", "index": 1, "embedding": [0.3, 0.4]}
+            ],
+            "model": "text-embedding-3-large",
+            "usage": {"prompt_tokens": 8, "total_tokens": 8}
+        }))
+        .unwrap();
+        let usage = Usage {
+            input_tokens: Some(8),
+            total_tokens: Some(8),
+            ..Default::default()
+        };
+
+        let properties = response_span_properties(&response, &usage, TelemetryPolicy::default());
+
+        // Non-sensitive metadata still emitted.
+        assert_eq!(
+            property_value(&properties, "gen_ai.response.model"),
+            Some("text-embedding-3-large")
+        );
+        assert_eq!(
+            property_value(&properties, "gen_ai.embeddings.dimension.count"),
+            Some("2")
+        );
+        assert_eq!(
+            property_value(&properties, "llm.token_count.prompt"),
+            Some("8")
+        );
+
+        // Vector content suppressed.
+        assert!(property_value(&properties, "output.value").is_none());
+        assert!(property_value(&properties, "output.mime_type").is_none());
+        assert!(property_value(&properties, "embedding.embeddings.0.embedding.vector").is_none());
+        assert!(property_value(&properties, "embedding.embeddings.1.embedding.vector").is_none());
     }
 }

@@ -43,6 +43,24 @@
         }
       },
       "additionalProperties": false
+    },
+    "observability": {
+      "type": "object",
+      "properties": {
+        "capture": {
+          "type": "object",
+          "properties": {
+            "prompts_to_traces": {
+              "type": "boolean"
+            },
+            "user_id_to_traces": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

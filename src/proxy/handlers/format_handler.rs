@@ -42,7 +42,10 @@ use crate::{
         AppState, RequestContext,
         plugin::{AuthorizationError, PluginRejection, RateLimitError},
         provider::create_provider_instance,
-        utils::trace::span_attributes::{apply_span_properties, usage_span_properties},
+        utils::trace::{
+            policy::TelemetryPolicy,
+            span_attributes::{apply_span_properties, usage_span_properties},
+        },
     },
     utils::future::{WithSpan, maybe_timeout},
 };
@@ -180,9 +183,14 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
         request: &Self::Request,
         provider: &dyn ProviderCapabilities,
         base_url: Option<&Url>,
+        policy: TelemetryPolicy,
     ) -> Vec<(String, String)>;
 
-    fn response_span_properties(response: &Self::Response, usage: &Usage) -> Vec<(String, String)>;
+    fn response_span_properties(
+        response: &Self::Response,
+        usage: &Usage,
+        policy: TelemetryPolicy,
+    ) -> Vec<(String, String)>;
 
     fn apply_chunk_span_properties(span: &Span, chunk: &Self::StreamChunk, is_first_item: bool);
 
@@ -190,7 +198,10 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
 
     fn record_stream_item(collector: &mut Self::Collector, chunk: &Self::StreamChunk);
 
-    fn output_message_span_properties(collector: &Self::Collector) -> Vec<(String, String)>;
+    fn output_message_span_properties(
+        collector: &Self::Collector,
+        policy: TelemetryPolicy,
+    ) -> Vec<(String, String)>;
 
     /// Plain-text dump of the assembled streaming response, used to
     /// populate `Event::response_body` for streamed requests. Each
@@ -238,6 +249,7 @@ where
     A: FormatHandlerAdapter,
 {
     let plugins = state.plugins().clone();
+    let telemetry_policy = TelemetryPolicy::from_runtime(state.runtime().current().as_ref());
 
     plugins.on_request_received(&mut request_ctx).await?;
 
@@ -445,6 +457,7 @@ where
                 &request_data,
                 provider_instance.def.as_ref(),
                 provider_base_url.as_ref(),
+                telemetry_policy,
             ),
         );
         span.add_property(|| ("llmrails.route.attempt_idx", idx.to_string()));
@@ -473,7 +486,7 @@ where
                     &mcp_resolved,
                 )
                 .await?;
-                span.add_properties(|| A::response_span_properties(&response, &usage));
+                span.add_properties(|| A::response_span_properties(&response, &usage, telemetry_policy));
                 if let Some(reason) = run_output_guardrails(&response, &output_rules).await {
                     plugins
                         .on_error(
@@ -543,6 +556,7 @@ where
                     &mut request_ctx,
                     span,
                     &plugins,
+                    telemetry_policy,
                 )
                 .await;
             }
@@ -929,6 +943,7 @@ async fn handle_stream_response<A>(
     request_ctx: &mut RequestContext,
     span: Span,
     plugins: &crate::proxy::PluginRegistry,
+    telemetry_policy: TelemetryPolicy,
 ) -> Result<Response, A::Error>
 where
     A: FormatHandlerAdapter,
@@ -949,7 +964,7 @@ where
             AdapterCollector::<A>::default(),
             false,
         ),
-        |(
+        move |(
             mut stream,
             span,
             mut request_ctx,
@@ -1013,7 +1028,7 @@ where
                         &plugins,
                         &mut usage_rx,
                         &span,
-                        A::output_message_span_properties(&output_collector),
+                        A::output_message_span_properties(&output_collector, telemetry_policy),
                         A::assembled_response_text(&output_collector),
                     )
                     .await;
@@ -1044,7 +1059,7 @@ where
                         &plugins,
                         &mut usage_rx,
                         &span,
-                        A::output_message_span_properties(&output_collector),
+                        A::output_message_span_properties(&output_collector, telemetry_policy),
                         A::assembled_response_text(&output_collector),
                     )
                     .await;

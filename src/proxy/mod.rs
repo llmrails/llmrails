@@ -32,7 +32,10 @@ use axum::{
 
 use crate::{
     cache::ResponseCache,
-    config::{Config, entities::ResourceRegistry},
+    config::{
+        Config,
+        entities::{ResourceRegistry, RuntimeStore},
+    },
     events::EventBus,
     gateway::Gateway,
     mcp::McpManager,
@@ -48,9 +51,11 @@ pub struct AppState {
     plugins: PluginRegistry,
     cache: Arc<dyn ResponseCache>,
     mcp: Arc<McpManager>,
+    runtime: Arc<RuntimeStore>,
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Arc<Config>,
         resources: Arc<ResourceRegistry>,
@@ -59,6 +64,7 @@ impl AppState {
         plugins: PluginRegistry,
         cache: Arc<dyn ResponseCache>,
         mcp: Arc<McpManager>,
+        runtime: Arc<RuntimeStore>,
     ) -> Self {
         Self {
             config,
@@ -68,6 +74,7 @@ impl AppState {
             plugins,
             cache,
             mcp,
+            runtime,
         }
     }
 
@@ -93,6 +100,10 @@ impl AppState {
 
     pub fn mcp(&self) -> &Arc<McpManager> {
         &self.mcp
+    }
+
+    pub fn runtime(&self) -> &Arc<RuntimeStore> {
+        &self.runtime
     }
 }
 

@@ -160,12 +160,17 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         request: &Self::Request,
         provider: &dyn ProviderCapabilities,
         base_url: Option<&Url>,
+        policy: crate::proxy::utils::trace::policy::TelemetryPolicy,
     ) -> Vec<(String, String)> {
-        request_span_properties(request, provider, base_url)
+        request_span_properties(request, provider, base_url, policy)
     }
 
-    fn response_span_properties(response: &Self::Response, usage: &Usage) -> Vec<(String, String)> {
-        response_span_properties(response, usage)
+    fn response_span_properties(
+        response: &Self::Response,
+        usage: &Usage,
+        policy: crate::proxy::utils::trace::policy::TelemetryPolicy,
+    ) -> Vec<(String, String)> {
+        response_span_properties(response, usage, policy)
     }
 
     fn apply_chunk_span_properties(span: &Span, chunk: &Self::StreamChunk, is_first_item: bool) {
@@ -193,7 +198,13 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         collector.record_chunk(chunk);
     }
 
-    fn output_message_span_properties(collector: &Self::Collector) -> Vec<(String, String)> {
+    fn output_message_span_properties(
+        collector: &Self::Collector,
+        policy: crate::proxy::utils::trace::policy::TelemetryPolicy,
+    ) -> Vec<(String, String)> {
+        if !policy.capture_prompts {
+            return Vec::new();
+        }
         collector.output_message_span_properties()
     }
 

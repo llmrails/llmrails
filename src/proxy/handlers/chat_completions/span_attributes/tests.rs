@@ -2,6 +2,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
 use super::{StreamOutputCollector, request_span_properties, response_span_properties};
+use crate::proxy::utils::trace::policy::TelemetryPolicy;
 use crate::gateway::{
     providers::openai::OpenAIDef,
     types::{
@@ -71,7 +72,7 @@ fn request_span_properties_include_message_tool_and_user_attributes() {
     request.extra.insert("top_k".into(), json!(5));
     let provider = OpenAIDef;
 
-    let properties = request_span_properties(&request, &provider, None);
+    let properties = request_span_properties(&request, &provider, None, TelemetryPolicy::capture_all());
 
     assert_eq!(property_value(&properties, "user.id"), Some("user-123"));
     assert_eq!(
@@ -150,7 +151,7 @@ fn response_span_properties_include_output_messages_and_reasoning_tokens() {
         ..Default::default()
     };
 
-    let properties = response_span_properties(&response, &usage);
+    let properties = response_span_properties(&response, &usage, TelemetryPolicy::capture_all());
 
     assert_eq!(
         property_value(&properties, "llm.output_messages.0.message.role"),
@@ -250,3 +251,121 @@ fn stream_output_collector_accumulates_chunks_into_output_messages() {
             .unwrap();
     assert_eq!(output_messages[0]["parts"][1]["arguments"]["city"], "SF");
 }
+
+#[test]
+fn request_span_properties_default_policy_suppresses_prompts_and_user_id() {
+    let request = ChatCompletionRequest {
+        model: "gpt-4o".into(),
+        messages: vec![ChatMessage {
+            role: "user".into(),
+            content: Some(MessageContent::Text("hello secret prompt".into())),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }],
+        tools: Some(vec![Tool {
+            r#type: "function".into(),
+            function: FunctionDefinition {
+                name: "internal_tool".into(),
+                description: Some("sensitive description".into()),
+                parameters: None,
+                strict: None,
+            },
+        }]),
+        user: Some("user-123".into()),
+        ..Default::default()
+    };
+    let provider = OpenAIDef;
+
+    let properties = request_span_properties(&request, &provider, None, TelemetryPolicy::default());
+
+    // Non-sensitive attributes still present.
+    assert_eq!(
+        property_value(&properties, "gen_ai.request.model"),
+        Some("gpt-4o"),
+    );
+    assert_eq!(
+        property_value(&properties, "gen_ai.operation.name"),
+        Some("chat"),
+    );
+
+    // Sensitive attributes must NOT appear.
+    assert!(property_value(&properties, "user.id").is_none());
+    assert!(property_value(&properties, "gen_ai.input.messages").is_none());
+    assert!(property_value(&properties, "llm.input_messages.0.message.role").is_none());
+    assert!(property_value(&properties, "gen_ai.tool.definitions").is_none());
+    assert!(property_value(&properties, "llm.tools.0.tool.name").is_none());
+
+    // Ensure no property carries the raw prompt or tool name as a value.
+    let leaked = properties.iter().any(|(_, value)| {
+        value.contains("hello secret prompt") || value.contains("internal_tool")
+    });
+    assert!(!leaked, "default policy leaked prompt/tool content into span properties");
+}
+
+#[test]
+fn request_span_properties_user_id_flag_can_be_enabled_independently() {
+    let request = ChatCompletionRequest {
+        model: "gpt-4o".into(),
+        messages: vec![ChatMessage {
+            role: "user".into(),
+            content: Some(MessageContent::Text("hello secret prompt".into())),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }],
+        user: Some("user-123".into()),
+        ..Default::default()
+    };
+    let provider = OpenAIDef;
+
+    let policy = TelemetryPolicy {
+        capture_prompts: false,
+        capture_user_id: true,
+    };
+    let properties = request_span_properties(&request, &provider, None, policy);
+
+    assert_eq!(property_value(&properties, "user.id"), Some("user-123"));
+    assert!(property_value(&properties, "gen_ai.input.messages").is_none());
+}
+
+#[test]
+fn response_span_properties_default_policy_suppresses_output_messages() {
+    let response = ChatCompletionResponse {
+        id: "chatcmpl-1".into(),
+        object: "chat.completion".into(),
+        created: 0,
+        model: "gpt-4o".into(),
+        choices: vec![ChatCompletionChoice {
+            index: 0,
+            message: ChatMessage {
+                role: "assistant".into(),
+                content: Some(MessageContent::Text("secret completion".into())),
+                name: None,
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            finish_reason: Some("stop".into()),
+        }],
+        usage: None,
+        system_fingerprint: None,
+    };
+    let usage = Usage::default();
+
+    let properties = response_span_properties(&response, &usage, TelemetryPolicy::default());
+
+    // Non-sensitive identifiers still emitted.
+    assert_eq!(
+        property_value(&properties, "gen_ai.response.id"),
+        Some("chatcmpl-1"),
+    );
+    assert_eq!(property_value(&properties, "llm.finish_reason"), Some("stop"));
+
+    // Output messages suppressed.
+    assert!(property_value(&properties, "gen_ai.output.messages").is_none());
+    assert!(property_value(&properties, "llm.output_messages.0.message.role").is_none());
+
+    let leaked = properties.iter().any(|(_, value)| value.contains("secret completion"));
+    assert!(!leaked, "default policy leaked completion content into span properties");
+}
+

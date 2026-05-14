@@ -31,7 +31,10 @@ pub use plugins::{Plugin, PluginHook, PluginKind, PluginSource};
 pub use pricing::{PricingOverride, PricingOverridesStore};
 pub use prompts::{Prompt, PromptVariable};
 pub use providers::Provider;
-pub use runtime::{LoggingSettings, OperationsSettings, RuntimeSettings, RuntimeStore};
+pub use runtime::{
+    CaptureSettings, LoggingSettings, ObservabilitySettings, OperationsSettings, RuntimeSettings,
+    RuntimeStore,
+};
 pub use routes::{
     GuardrailRule, Route, RouteAttempt, RouteCacheConfig, RouteGuardrails, RouteRetryPolicy,
     RouteStrategy,

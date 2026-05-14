@@ -227,6 +227,7 @@ pub async fn run_with_provider(
         plugins,
         response_cache.clone(),
         mcp_manager.clone(),
+        runtime_store.clone(),
     ))
     .context("failed to create proxy router")?;
 

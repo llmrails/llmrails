@@ -94,11 +94,53 @@ fn default_health_probe_interval_secs() -> u64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, Default)]
+pub struct ObservabilitySettings {
+    #[serde(default)]
+    pub capture: CaptureSettings,
+}
+
+/// What span-attached payload kinds may be emitted to trace backends.
+///
+/// All capture toggles default to `false` because span attributes are
+/// typically persisted unredacted by trace backends (Jaeger, Tempo,
+/// Honeycomb, etc.). Operators that explicitly accept the storage and
+/// access risk can enable capture per axis.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CaptureSettings {
+    /// Attach prompt/completion bodies, tool definitions, embedding
+    /// inputs/outputs, and assembled streaming text to spans.
+    #[serde(default = "default_capture_prompts_to_traces")]
+    pub prompts_to_traces: bool,
+    /// Attach the request-supplied end-user identifier (`user` field /
+    /// Anthropic `metadata.user_id`) to spans as OTel `gen_ai.user.id`.
+    #[serde(default = "default_capture_user_id_to_traces")]
+    pub user_id_to_traces: bool,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            prompts_to_traces: default_capture_prompts_to_traces(),
+            user_id_to_traces: default_capture_user_id_to_traces(),
+        }
+    }
+}
+
+fn default_capture_prompts_to_traces() -> bool {
+    false
+}
+fn default_capture_user_id_to_traces() -> bool {
+    false
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, Default)]
 pub struct RuntimeSettings {
     #[serde(default)]
     pub logging: LoggingSettings,
     #[serde(default)]
     pub operations: OperationsSettings,
+    #[serde(default)]
+    pub observability: ObservabilitySettings,
 }
 
 impl RuntimeSettings {
@@ -256,6 +298,42 @@ mod tests {
     #[test]
     fn webhook_retries_capped() {
         let v = serde_json::json!({ "operations": { "webhook_max_retries": 100 } });
+        assert!(RuntimeSettings::validate_json(&v).is_err());
+    }
+
+    #[test]
+    fn observability_capture_defaults_to_false() {
+        let v: RuntimeSettings = serde_json::from_value(serde_json::json!({}))
+            .expect("empty object accepted");
+        assert!(!v.observability.capture.prompts_to_traces);
+        assert!(!v.observability.capture.user_id_to_traces);
+    }
+
+    #[test]
+    fn observability_capture_round_trips() {
+        let v: RuntimeSettings = serde_json::from_value(serde_json::json!({
+            "observability": { "capture": { "prompts_to_traces": true, "user_id_to_traces": true } }
+        }))
+        .expect("capture round-trip parses");
+        assert!(v.observability.capture.prompts_to_traces);
+        assert!(v.observability.capture.user_id_to_traces);
+    }
+
+    #[test]
+    fn observability_capture_partial_object_uses_defaults_for_missing_flags() {
+        let v: RuntimeSettings = serde_json::from_value(serde_json::json!({
+            "observability": { "capture": { "prompts_to_traces": true } }
+        }))
+        .expect("partial capture parses");
+        assert!(v.observability.capture.prompts_to_traces);
+        assert!(!v.observability.capture.user_id_to_traces);
+    }
+
+    #[test]
+    fn observability_rejects_unknown_capture_field() {
+        let v = serde_json::json!({
+            "observability": { "capture": { "unknown_field": true } }
+        });
         assert!(RuntimeSettings::validate_json(&v).is_err());
     }
 }

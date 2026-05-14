@@ -26,8 +26,11 @@ use crate::{
             },
         },
     },
-    proxy::utils::trace::span_attributes::{
-        append_finish_reason_properties, append_usage_properties, collect_finish_reasons,
+    proxy::utils::trace::{
+        policy::TelemetryPolicy,
+        span_attributes::{
+            append_finish_reason_properties, append_usage_properties, collect_finish_reasons,
+        },
     },
 };
 
@@ -35,13 +38,18 @@ pub(in crate::proxy::handlers::chat_completions) fn request_span_properties(
     request: &ChatCompletionRequest,
     provider: &dyn ProviderCapabilities,
     base_url: Option<&Url>,
+    policy: TelemetryPolicy,
 ) -> Vec<(String, String)> {
     let provider_semantics = provider.semantic_conventions();
-    let input_messages: Vec<_> = request
-        .messages
-        .iter()
-        .map(message_view_from_chat_message)
-        .collect();
+    let input_messages: Vec<_> = if policy.capture_prompts {
+        request
+            .messages
+            .iter()
+            .map(message_view_from_chat_message)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut properties = vec![
         (GEN_AI_OPERATION_NAME.into(), "chat".into()),
         ("openinference.span.kind".into(), "LLM".into()),
@@ -104,21 +112,29 @@ pub(in crate::proxy::handlers::chat_completions) fn request_span_properties(
         properties.push(("llm.invocation_parameters".into(), value));
     }
 
-    if let Some(user_id) = request.user.as_ref().filter(|user_id| !user_id.is_empty()) {
+    if policy.capture_user_id
+        && let Some(user_id) = request.user.as_ref().filter(|user_id| !user_id.is_empty())
+    {
         properties.push((USER_ID.into(), user_id.clone()));
     }
 
-    append_openinference_message_properties(&mut properties, "llm.input_messages", &input_messages);
+    if policy.capture_prompts {
+        append_openinference_message_properties(
+            &mut properties,
+            "llm.input_messages",
+            &input_messages,
+        );
 
-    if let Some(value) = gen_ai_input_messages_json(&input_messages) {
-        properties.push(("gen_ai.input.messages".into(), value));
-    }
+        if let Some(value) = gen_ai_input_messages_json(&input_messages) {
+            properties.push(("gen_ai.input.messages".into(), value));
+        }
 
-    if let Some(tools) = request.tools.as_deref() {
-        append_openinference_tool_properties(&mut properties, tools);
+        if let Some(tools) = request.tools.as_deref() {
+            append_openinference_tool_properties(&mut properties, tools);
 
-        if let Some(value) = gen_ai_tool_definitions_json(tools) {
-            properties.push(("gen_ai.tool.definitions".into(), value));
+            if let Some(value) = gen_ai_tool_definitions_json(tools) {
+                properties.push(("gen_ai.tool.definitions".into(), value));
+            }
         }
     }
 
@@ -137,8 +153,8 @@ pub(in crate::proxy::handlers::chat_completions) fn request_span_properties(
 pub(in crate::proxy::handlers::chat_completions) fn response_span_properties(
     response: &ChatCompletionResponse,
     usage: &Usage,
+    policy: TelemetryPolicy,
 ) -> Vec<(String, String)> {
-    let output_messages = response_output_message_views(response);
     let mut properties = vec![
         (GEN_AI_RESPONSE_ID.into(), response.id.clone()),
         (GEN_AI_RESPONSE_MODEL.into(), response.model.clone()),
@@ -150,14 +166,18 @@ pub(in crate::proxy::handlers::chat_completions) fn response_span_properties(
         collect_finish_reasons(response.choices.iter().map(choice_finish_reason)),
     );
     append_response_usage_properties(&mut properties, usage, response.usage.as_ref());
-    append_openinference_output_message_properties(
-        &mut properties,
-        "llm.output_messages",
-        &output_messages,
-    );
 
-    if let Some(value) = gen_ai_output_messages_json(&output_messages) {
-        properties.push(("gen_ai.output.messages".into(), value));
+    if policy.capture_prompts {
+        let output_messages = response_output_message_views(response);
+        append_openinference_output_message_properties(
+            &mut properties,
+            "llm.output_messages",
+            &output_messages,
+        );
+
+        if let Some(value) = gen_ai_output_messages_json(&output_messages) {
+            properties.push(("gen_ai.output.messages".into(), value));
+        }
     }
 
     properties

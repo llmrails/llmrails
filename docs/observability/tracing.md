@@ -24,6 +24,32 @@ LLMRAILS_OBSERVABILITY_TRACE_SAMPLE_RATIO=0.05
 
 Sample at 100% in dev/staging, 1–5% in production. The cost is bandwidth + collector load — at 10K rps × 100% trace, you're shipping ~10K spans/s per pod, which becomes the dominant network egress.
 
+## Prompt and end-user-id capture
+
+Prompt bodies, completion bodies, embedding inputs/outputs, tool definitions, and the request-supplied `user` identifier are **omitted from spans by default**. Most trace backends (Jaeger, Tempo, Honeycomb) persist span attributes in plaintext and grant broader read access than your production database — sending raw prompts there is rarely what an operator wants.
+
+Opt in per axis via the hot-reloadable runtime settings at etcd key `/llmrails/settings/runtime`:
+
+```json
+{
+  "observability": {
+    "capture": {
+      "prompts_to_traces": true,
+      "user_id_to_traces": false
+    }
+  }
+}
+```
+
+| Flag | What it gates |
+| :--- | :--- |
+| `prompts_to_traces` | `gen_ai.input.messages`, `gen_ai.output.messages`, `llm.input_messages.*`, `llm.output_messages.*`, `gen_ai.tool.definitions`, `llm.tools.*`, embeddings `input.value` / `output.value` / per-vector text and vectors, streaming assembled-text properties. |
+| `user_id_to_traces` | OTel `gen_ai.user.id` (sourced from OpenAI `user`, Anthropic `metadata.user_id`, Responses input `user`). |
+
+Both default to `false`. Token counts, latency, finish reasons, request/response IDs, model names, and provider metadata are always captured regardless — they are not considered sensitive.
+
+When the flags are off, the same payloads are still available via the [Event log](./event-log.md) if `logging.sample_rate > 0`; that store is in-process only and easier to access-control.
+
 ## Span hierarchy
 
 ```
