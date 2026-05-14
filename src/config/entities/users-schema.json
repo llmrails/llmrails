@@ -4,7 +4,8 @@
   "properties": {
     "email": { "type": "string", "minLength": 1 },
     "name": { "type": "string", "minLength": 1 },
-    "status": { "type": "string", "enum": ["active", "disabled"] }
+    "status": { "type": "string", "enum": ["active", "disabled"] },
+    "access_profile_id": { "type": "string", "minLength": 1 }
   },
   "required": ["email", "name"],
   "additionalProperties": false

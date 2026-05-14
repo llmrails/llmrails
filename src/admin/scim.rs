@@ -189,6 +189,7 @@ pub async fn create_user(State(state): State<AppState>, body: Bytes) -> Response
         } else {
             crate::config::entities::UserStatus::Disabled
         },
+        access_profile_id: None,
     };
     let id = Uuid::new_v4().to_string();
     let key = format!("/users/{id}");
