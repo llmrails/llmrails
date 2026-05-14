@@ -2,7 +2,7 @@ use std::{fmt::Debug, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
-use backon::{ConstantBuilder, Retryable};
+use backon::{ExponentialBuilder, Retryable};
 use dashmap::{DashMap, Entry};
 use etcd_client::{GetOptions, PutOptions, WatchOptions};
 use log::{debug, error, warn};
@@ -239,6 +239,11 @@ impl Default for Config {
 pub struct EtcdConfigProvider {
     client: etcd_client::Client,
     prefix: String,
+    /// Per-call deadline applied to admin-driven gets / puts /
+    /// deletes. Mirrors `config.timeout`; defended against etcd
+    /// partitions where a stuck call would otherwise hang an admin
+    /// request indefinitely.
+    request_timeout: Duration,
     txs: Arc<DashMap<String, mpsc::Sender<ConfigEvent>>>,
     /// Signals the supervisor loop to stop.
     shutdown: Arc<Notify>,
@@ -255,12 +260,22 @@ impl EtcdConfigProvider {
     pub async fn new(config: Config) -> Result<Self> {
         validate_connect_config(&config)?;
 
+        // Exponential backoff capped at MAX_BACKOFF rather than the
+        // previous 5×5s constant. The shorter early delays speed up
+        // recovery when etcd is briefly unreachable at boot (DNS
+        // flapping, sidecar still starting); the cap prevents a long
+        // outage from being mistaken for a permanent failure too
+        // quickly. Jitter spreads reconnects so a fleet restart
+        // doesn't synchronise onto etcd.
+        let backoff = ExponentialBuilder::default()
+            .with_min_delay(INITIAL_BACKOFF)
+            .with_max_delay(MAX_BACKOFF)
+            .with_factor(2.0)
+            .with_jitter()
+            .with_max_times(8);
+
         let client = (|| Self::connect_client(&config))
-            .retry(
-                ConstantBuilder::default()
-                    .with_delay(Duration::from_secs(5))
-                    .with_max_times(5),
-            )
+            .retry(backoff)
             .notify(|err, dur| error!("failed to connect to etcd: {err}, retrying after {:?}", dur))
             .await
             .context("failed to connect to etcd and retry exhausted")?;
@@ -277,6 +292,7 @@ impl EtcdConfigProvider {
         Ok(Self {
             client,
             prefix: config.prefix.clone(),
+            request_timeout: Duration::from_secs(config.timeout.max(1) as u64),
             txs,
             shutdown,
             supervisor_handle: Mutex::new(Some(handle)),
@@ -529,11 +545,9 @@ impl ConfigProvider for EtcdConfigProvider {
         let full_prefix = format!("{}{}", self.prefix, prefix.unwrap_or(""));
 
         let mut client = self.client.clone();
-        match client
-            .get(full_prefix.as_str(), Some(GetOptions::new().with_prefix()))
-            .await
-        {
-            Ok(resp) => {
+        let call = client.get(full_prefix.as_str(), Some(GetOptions::new().with_prefix()));
+        match tokio::time::timeout(self.request_timeout, call).await {
+            Ok(Ok(resp)) => {
                 let mut results = Vec::new();
                 for kv in resp.kvs() {
                     if let Ok(key) = kv.key_str() {
@@ -547,7 +561,11 @@ impl ConfigProvider for EtcdConfigProvider {
                 }
                 Ok(results)
             }
-            Err(err) => Err(format!("etcd get all failed: {}", err)),
+            Ok(Err(err)) => Err(format!("etcd get all failed: {}", err)),
+            Err(_) => Err(format!(
+                "etcd get all timed out after {:?}",
+                self.request_timeout
+            )),
         }
     }
 
@@ -555,8 +573,9 @@ impl ConfigProvider for EtcdConfigProvider {
         let full_key = format!("{}{}", self.prefix, key);
 
         let mut client = self.client.clone();
-        match client.get(full_key.as_str(), None).await {
-            Ok(resp) => {
+        let call = client.get(full_key.as_str(), None);
+        match tokio::time::timeout(self.request_timeout, call).await {
+            Ok(Ok(resp)) => {
                 if let Some(kv) = resp.kvs().first() {
                     Ok(Some(GetEntry {
                         key: key.to_string(),
@@ -568,7 +587,11 @@ impl ConfigProvider for EtcdConfigProvider {
                     Ok(None)
                 }
             }
-            Err(err) => Err(format!("etcd get failed: {}", err)),
+            Ok(Err(err)) => Err(format!("etcd get failed: {}", err)),
+            Err(_) => Err(format!(
+                "etcd get timed out after {:?}",
+                self.request_timeout
+            )),
         }
     }
 
@@ -576,11 +599,9 @@ impl ConfigProvider for EtcdConfigProvider {
         let full_key = format!("{}{}", self.prefix, key);
 
         let mut client = self.client.clone();
-        match client
-            .put(full_key, value, Some(PutOptions::new().with_prev_key()))
-            .await
-        {
-            Ok(resp) => match resp.prev_key() {
+        let call = client.put(full_key, value, Some(PutOptions::new().with_prev_key()));
+        match tokio::time::timeout(self.request_timeout, call).await {
+            Ok(Ok(resp)) => match resp.prev_key() {
                 Some(kv) => Ok(PutEntry::Updated(GetEntry {
                     key: key.to_string(),
                     value: kv.value().to_vec(),
@@ -589,7 +610,11 @@ impl ConfigProvider for EtcdConfigProvider {
                 })),
                 None => Ok(PutEntry::Created),
             },
-            Err(err) => Err(format!("etcd put failed: {}", err)),
+            Ok(Err(err)) => Err(format!("etcd put failed: {}", err)),
+            Err(_) => Err(format!(
+                "etcd put timed out after {:?}",
+                self.request_timeout
+            )),
         }
     }
 
@@ -597,9 +622,14 @@ impl ConfigProvider for EtcdConfigProvider {
         let full_key = format!("{}{}", self.prefix, key);
 
         let mut client = self.client.clone();
-        match client.delete(full_key, None).await {
-            Ok(resp) => Ok(resp.deleted()),
-            Err(err) => Err(format!("etcd delete failed: {}", err)),
+        let call = client.delete(full_key, None);
+        match tokio::time::timeout(self.request_timeout, call).await {
+            Ok(Ok(resp)) => Ok(resp.deleted()),
+            Ok(Err(err)) => Err(format!("etcd delete failed: {}", err)),
+            Err(_) => Err(format!(
+                "etcd delete timed out after {:?}",
+                self.request_timeout
+            )),
         }
     }
 
