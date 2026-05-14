@@ -186,7 +186,7 @@ pub async fn stats(State(state): State<AppState>) -> Response {
             server_name: entry.name.clone(),
             enabled: entry.enabled,
             url: entry.url.clone(),
-            transport: serde_json::to_value(&entry.transport)
+            transport: serde_json::to_value(entry.transport)
                 .ok()
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
                 .unwrap_or_default(),

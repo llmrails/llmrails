@@ -241,7 +241,7 @@ pub fn slice(limit: u64) -> u64 {
         return limit;
     }
     // ceil(limit / pods), saturating at 1.
-    ((limit + pods - 1) / pods).max(1)
+    limit.div_ceil(pods).max(1)
 }
 
 #[cfg(test)]
@@ -266,7 +266,7 @@ mod tests {
             if pods <= 1 {
                 return limit;
             }
-            ((limit + pods - 1) / pods).max(1)
+            limit.div_ceil(pods).max(1)
         }
         assert_eq!(s(100, 3), 34);
         assert_eq!(s(100, 4), 25);

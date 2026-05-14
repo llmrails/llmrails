@@ -47,7 +47,7 @@ pub struct Deployment {
     pub cluster: ClusterConfig,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct ClusterConfig {
     /// When `true`, the gateway registers itself in `/llmrails/pods/` and
     /// every other gateway can discover its peers. Rate-limit checks
@@ -55,12 +55,6 @@ pub struct ClusterConfig {
     /// Defaults to `false` (single-node behaviour).
     #[serde(default)]
     pub enabled: bool,
-}
-
-impl Default for ClusterConfig {
-    fn default() -> Self {
-        Self { enabled: false }
-    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
