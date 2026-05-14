@@ -26,12 +26,14 @@ use std::{sync::Arc, time::SystemTime};
 
 use async_trait::async_trait;
 use metrics::counter;
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeStruct};
 use tokio::{
     sync::mpsc::{self, error::TrySendError},
     task::JoinHandle,
 };
 use utoipa::ToSchema;
+
+use crate::utils::api_key_hash::hash_api_key_id;
 
 /// Marker stashed in `RequestContext::extensions` by
 /// [`ObservabilityPlugin::on_request_received`] to communicate the
@@ -446,13 +448,21 @@ impl EventSink for TeeSink {
 
 /// Sink that writes one JSON line per event at `info` level on the
 /// `llmrails::events` log target.
+///
+/// Events shipped via `LogSink` typically leave the process — log
+/// aggregators (stdout collectors, Loki, Datadog) forward them to
+/// systems with broader read access than the in-process ring buffer.
+/// The raw `key_id` is replaced with `key_id_hash` in this sink so
+/// shared trace/log backends cannot correlate requests back to a
+/// specific tenant by resource id.
 pub struct LogSink;
 
 #[async_trait]
 impl EventSink for LogSink {
     async fn emit_batch(&self, events: &[Event]) {
         for event in events {
-            match serde_json::to_string(event) {
+            let sanitized = SanitizedEvent(event);
+            match serde_json::to_string(&sanitized) {
                 Ok(line) => log::info!(target: "llmrails::events", "{line}"),
                 Err(err) => log::warn!(
                     target: "llmrails::events",
@@ -460,6 +470,85 @@ impl EventSink for LogSink {
                 ),
             }
         }
+    }
+}
+
+/// Serialize wrapper that emits `key_id_hash` (truncated SHA-256 of the
+/// raw resource id) in place of `key_id`. Used by `LogSink` to keep
+/// tenant identifiers out of externally-shipped logs.
+struct SanitizedEvent<'a>(&'a Event);
+
+impl<'a> Serialize for SanitizedEvent<'a> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let e = self.0;
+        // Match the field count of `Event`'s derived Serialize so
+        // downstream JSON consumers see the same shape minus the
+        // key_id → key_id_hash swap. Optional fields skip when None
+        // (parity with `#[serde(skip_serializing_if = "Option::is_none")]`).
+        let mut field_count = 18; // required fields including key_id_hash
+        if e.error_class.is_some() {
+            field_count += 1;
+        }
+        if e.http_status.is_some() {
+            field_count += 1;
+        }
+        if e.request_body.is_some() {
+            field_count += 1;
+        }
+        if e.response_body.is_some() {
+            field_count += 1;
+        }
+
+        let mut s = serializer.serialize_struct("Event", field_count)?;
+        s.serialize_field("request_id", &e.request_id)?;
+        s.serialize_field("ts", &SystemTimeSecs(e.ts))?;
+        s.serialize_field("latency_ms", &e.latency_ms)?;
+        s.serialize_field("key_id_hash", &hash_api_key_id(&e.key_id))?;
+        s.serialize_field("requested_model", &e.requested_model)?;
+        s.serialize_field("model_id", &e.model_id)?;
+        s.serialize_field("model_name", &e.model_name)?;
+        s.serialize_field("upstream_model", &e.upstream_model)?;
+        s.serialize_field("provider_id", &e.provider_id)?;
+        s.serialize_field("provider_type", &e.provider_type)?;
+        s.serialize_field("streamed", &e.streamed)?;
+        s.serialize_field("input_tokens", &e.input_tokens)?;
+        s.serialize_field("output_tokens", &e.output_tokens)?;
+        s.serialize_field("total_tokens", &e.total_tokens)?;
+        s.serialize_field("cache_read_input_tokens", &e.cache_read_input_tokens)?;
+        s.serialize_field(
+            "cache_creation_input_tokens",
+            &e.cache_creation_input_tokens,
+        )?;
+        s.serialize_field("cost_usd", &e.cost_usd)?;
+        s.serialize_field("status", &e.status)?;
+        if let Some(error_class) = &e.error_class {
+            s.serialize_field("error_class", error_class)?;
+        }
+        if let Some(http_status) = &e.http_status {
+            s.serialize_field("http_status", http_status)?;
+        }
+        if let Some(request_body) = &e.request_body {
+            s.serialize_field("request_body", request_body)?;
+        }
+        if let Some(response_body) = &e.response_body {
+            s.serialize_field("response_body", response_body)?;
+        }
+        s.end()
+    }
+}
+
+/// Wrapper that mirrors `serialize_system_time` so `SanitizedEvent`
+/// emits the same numeric epoch-seconds shape as a plain `Event`.
+struct SystemTimeSecs(SystemTime);
+
+impl Serialize for SystemTimeSecs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let secs = self
+            .0
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        serializer.serialize_f64(secs)
     }
 }
 
@@ -763,5 +852,75 @@ mod tests {
         assert!(line.contains(r#""status":"ok""#));
         assert!(line.contains(r#""streamed":false"#));
         assert!(line.contains(r#""upstream_model":"gpt-4o""#));
+    }
+
+    #[test]
+    fn raw_event_still_carries_unhashed_key_id_for_admin_api() {
+        // RingSink → admin API still serves the raw resource id because
+        // admin clients have already authenticated and need the join key
+        // to map events back to ApiKey entities. Only externalized sinks
+        // (LogSink stdout) replace it with the hash.
+        let line = serde_json::to_string(&sample_event("req-1")).unwrap();
+        assert!(line.contains(r#""key_id":"key-1""#));
+        assert!(!line.contains("key_id_hash"));
+    }
+
+    #[test]
+    fn log_sink_serializes_hashed_key_id_only() {
+        let sanitized = SanitizedEvent(&sample_event("req-1"));
+        let line = serde_json::to_string(&sanitized).unwrap();
+
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        // Raw resource id must NOT appear anywhere in the externalized payload.
+        assert!(parsed.get("key_id").is_none());
+        assert!(!line.contains(r#""key-1""#));
+
+        // Hashed form is present, deterministic, and 16 hex chars wide.
+        let hashed = parsed
+            .get("key_id_hash")
+            .and_then(|v| v.as_str())
+            .expect("key_id_hash field present");
+        assert_eq!(hashed.len(), 16);
+        assert_eq!(hashed, hash_api_key_id("key-1"));
+
+        // Non-sensitive fields preserved.
+        assert_eq!(parsed["request_id"], "req-1");
+        assert_eq!(parsed["status"], "ok");
+        assert_eq!(parsed["streamed"], false);
+        assert_eq!(parsed["upstream_model"], "gpt-4o");
+        assert_eq!(parsed["model_id"], "m-1");
+        assert_eq!(parsed["provider_id"], "p-1");
+        assert_eq!(parsed["latency_ms"], 42);
+    }
+
+    #[test]
+    fn log_sink_preserves_optional_fields() {
+        let mut event = sample_event("req-2");
+        event.status = EventStatus::Error;
+        event.error_class = Some("upstream_server_error".into());
+        event.http_status = Some(503);
+        event.request_body = Some(r#"{"prompt":"hi"}"#.into());
+        event.response_body = Some(r#"{"id":"x"}"#.into());
+
+        let line = serde_json::to_string(&SanitizedEvent(&event)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["status"], "error");
+        assert_eq!(parsed["error_class"], "upstream_server_error");
+        assert_eq!(parsed["http_status"], 503);
+        assert_eq!(parsed["request_body"], r#"{"prompt":"hi"}"#);
+        assert_eq!(parsed["response_body"], r#"{"id":"x"}"#);
+    }
+
+    #[test]
+    fn log_sink_omits_optional_fields_when_none() {
+        let line = serde_json::to_string(&SanitizedEvent(&sample_event("req-3"))).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        // Mirror the `skip_serializing_if = "Option::is_none"` behavior
+        // of the underlying Event so downstream consumers don't see new
+        // null-bearing keys.
+        assert!(parsed.get("error_class").is_none());
+        assert!(parsed.get("http_status").is_none());
+        assert!(parsed.get("request_body").is_none());
+        assert!(parsed.get("response_body").is_none());
     }
 }

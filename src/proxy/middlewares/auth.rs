@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::{
     config::entities::{ApiKey, ResourceEntry},
     proxy::AppState,
+    utils::api_key_hash::hash_api_key_id,
 };
 
 #[derive(Debug)]
@@ -77,7 +78,7 @@ pub async fn auth(
         }
     };
 
-    span.add_property(|| ("llmrails.apikey_id", api_key.id.clone()));
+    span.add_property(|| ("llmrails.apikey_id_hash", hash_api_key_id(&api_key.id)));
 
     req.extensions_mut()
         .insert::<ResourceEntry<ApiKey>>(api_key);

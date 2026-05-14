@@ -89,7 +89,7 @@ The trace follows the OpenTelemetry semantic conventions for GenAI plus llmrails
 | `http.response.status_code` | Final response status. |
 | `llmrails.route.name` | Route the client asked for (may be a Route name or a bare Model name). |
 | `llmrails.request.id` | The gateway-assigned request UUID. Same value appears in event log + audit log. |
-| `llmrails.key.id` | API key resource UUID (never the secret). |
+| `llmrails.apikey_id_hash` | Truncated SHA-256 (16 hex chars) of the API-key resource id. Stable per tenant, but the raw id is never sent to the trace backend — see [Event log → key_id_hash](./event-log.md#field-reference) for the rationale. |
 
 ### On `llmrails.llm.*` spans
 

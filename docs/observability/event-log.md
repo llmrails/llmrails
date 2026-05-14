@@ -29,7 +29,7 @@ In-memory: the same events are kept in a bounded ring (default 10 000) so the Ad
   "ts": 1778538342.144,
   "latency_ms": 4163,
 
-  "key_id": "577efa2f-b37a-47e7-8bc7-352542d47704",
+  "key_id_hash": "fb13bc01429bf3a3",
   "requested_model": "smart-chat",
   "model_id": "1c3707af-0cd1-432f-970a-ec1f2927e0a4",
   "model_name": "fast-claude",
@@ -63,7 +63,7 @@ In-memory: the same events are kept in a bounded ring (default 10 000) so the Ad
 | `request_id` | UUID assigned at intake. Matches the trace's root-span attribute. |
 | `ts` | Wall clock at event emit time, fractional unix seconds. |
 | `latency_ms` | End-to-end gateway latency. For streaming requests this is total stream duration. |
-| `key_id` | Resource UUID of the API key (never the secret). |
+| `key_id_hash` | Truncated SHA-256 (16 hex chars) of the API-key resource id. Stable and deterministic — every event from the same API key carries the same hash, so log-aggregator joins still work — but the raw resource id never leaves the process via the log sink. The unhashed `key_id` is available on the in-memory ring via the Admin API (`GET /llmrails/admin/logs`), where the caller has already authenticated as an operator. |
 | `requested_model` | What the client put in `model:` — usually a Route name, sometimes a bare Model name. |
 | `model_id`, `model_name` | The Model that actually served (after route resolution + fallback). |
 | `upstream_model` | The model string sent over the wire to the provider. |
