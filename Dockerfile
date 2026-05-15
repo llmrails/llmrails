@@ -1,6 +1,12 @@
 # Stage 1: Build UI
 FROM node:lts-slim AS ui-builder
-RUN corepack enable pnpm
+# Install the pinned pnpm version directly instead of using corepack.
+# `crates/admin-ui/ui/package.json` declares `packageManager: pnpm@10.32.1`;
+# corepack on recent node images ships pnpm v11 and refuses to switch
+# versions, which made every `pnpm install --frozen-lockfile` fail with
+# `ERR_PNPM_PACKAGE_MANAGER_VERSION_MISMATCH`. Same fix shape as the
+# CI workflow's switch to `pnpm/action-setup` (commit ae3c456).
+RUN npm install -g pnpm@10.32.1
 WORKDIR /app
 COPY crates/admin-ui/ui/package.json crates/admin-ui/ui/pnpm-lock.yaml ./ui/
 RUN cd ui && pnpm install --frozen-lockfile
