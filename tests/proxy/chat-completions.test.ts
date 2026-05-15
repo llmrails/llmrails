@@ -418,7 +418,7 @@ describe('proxy /v1/chat/completions', () => {
     expect(parseSseDataEvents(String(resp.data))).toHaveLength(0);
   });
 
-  test('streaming response ends without [DONE] when upstream disconnects mid-stream', async () => {
+  test('streaming response ends with an error envelope when upstream disconnects mid-stream', async () => {
     upstream?.configure({ disconnectAfterEvents: 2 });
 
     const resp = await proxyPost(
@@ -437,20 +437,40 @@ describe('proxy /v1/chat/completions', () => {
     expect(resp.status).toBe(200);
     expect(String(resp.headers['content-type'])).toContain('text/event-stream');
 
+    // Mid-stream upstream failures now emit an OpenAI-style
+    // `{"error": {...}}` envelope as the terminal SSE frame instead
+    // of silently truncating. We still never write [DONE] in this
+    // path; the error envelope IS the terminal marker and SDKs that
+    // follow OpenAI's wire shape (the official `openai` library,
+    // LangChain, etc.) treat the presence of `error` as the end of
+    // the stream.
     const events = expectStreamStopsBeforeDone(String(resp.data));
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
 
     const chunks = events.map(
       (item) =>
         JSON.parse(item) as {
-          object: string;
-          choices: Array<{ delta: { content?: string; role?: string } }>;
+          object?: string;
+          choices?: Array<{ delta: { content?: string; role?: string } }>;
+          error?: { message: string; type: string; code: string; param: null };
         },
     );
 
+    // Two well-formed deltas before the disconnect.
     expect(chunks[0]?.object).toBe('chat.completion.chunk');
-    expect(chunks[0]?.choices[0]?.delta.role).toBe('assistant');
-    expect(chunks[1]?.choices[0]?.delta.content).toBe('from mock upstream');
+    expect(chunks[0]?.choices?.[0]?.delta.role).toBe('assistant');
+    expect(chunks[1]?.choices?.[0]?.delta.content).toBe('from mock upstream');
+
+    // Final frame is the typed error envelope. `type` / `code` come
+    // from `GatewayError::error_class()`; the stream-disconnect
+    // failure lands in the `stream` bucket. `param` is null because
+    // the failure isn't pinned to a specific request field.
+    expect(chunks[2]?.error).toBeDefined();
+    expect(typeof chunks[2]?.error?.message).toBe('string');
+    expect(chunks[2]?.error?.message.length ?? 0).toBeGreaterThan(0);
+    expect(chunks[2]?.error?.type).toBe('stream');
+    expect(chunks[2]?.error?.code).toBe('stream');
+    expect(chunks[2]?.error?.param).toBeNull();
   });
 
   test('accepts common optional parameters', async () => {
