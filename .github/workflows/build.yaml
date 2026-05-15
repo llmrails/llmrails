@@ -20,7 +20,18 @@ jobs:
         run: |
           sudo apt update
           sudo apt install -y protobuf-compiler
-          corepack enable pnpm
+
+      # Use pnpm/action-setup pinned to the version both
+      # `tests/package.json` and `crates/admin-ui/ui/package.json`
+      # declare in their `packageManager` field. Corepack-shipped
+      # pnpm on the runner is newer and refuses to switch versions
+      # under corepack, which is what caused the CI mismatch when a
+      # PR ran against pnpm v11 while the repo pins v10.32.1.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 10.32.1
+          run_install: false
 
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # 6.3.0
