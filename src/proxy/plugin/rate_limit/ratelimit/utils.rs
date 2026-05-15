@@ -139,11 +139,11 @@ impl RateLimitState {
 
 #[derive(Copy, Clone)]
 pub enum CheckPhase {
-    /// Carries the worst-case projected cost (`prompt + max_tokens`)
-    /// when the handler tokenized the request. Callers without a
-    /// token estimate pass `1` so the existing RPM/RPD probe semantics
-    /// — "would this single request push the bucket over?" — stay
-    /// unchanged.
+    /// Carries the worst-case projected *token* cost
+    /// (`prompt + max_tokens`) when the handler tokenized the
+    /// request. Used as the cost for TPM/TPD peeks; RPM/RPD always
+    /// consume `1` per request regardless of the carried value.
+    /// Callers without a token estimate pass `1`.
     Pre(u64),
     Post(u64),
 }
@@ -160,9 +160,22 @@ impl CheckPhase {
             Self::Post(_) => matches!(metric, RateLimitMetric::TPM | RateLimitMetric::TPD),
         }
     }
-    fn cost(self) -> u64 {
-        match self {
-            Self::Pre(cost) | Self::Post(cost) => cost,
+    /// Cost to charge for a specific metric.
+    ///
+    /// * RPM / RPD always charge `1` — these are *requests*-per-minute
+    ///   buckets. Charging the token estimate would let a single
+    ///   8K-token request blow through a 60-RPM cap on the first hit.
+    /// * TPM / TPD charge the carried token count (Pre = projection,
+    ///   Post = recorded actual).
+    /// * Concurrency is filtered out upstream by `should_skip` and
+    ///   reaches this function only in tests with malformed inputs;
+    ///   we charge `1` as a safe default.
+    fn cost(self, metric: &RateLimitMetric) -> u64 {
+        match metric {
+            RateLimitMetric::RPM | RateLimitMetric::RPD | RateLimitMetric::Concurrency => 1,
+            RateLimitMetric::TPM | RateLimitMetric::TPD => match self {
+                Self::Pre(c) | Self::Post(c) => c,
+            },
         }
     }
 }
@@ -199,7 +212,7 @@ pub async fn run_check<T: HasRateLimit>(
         };
 
         match limiter
-            .incoming(&key, effective, phase.cost(), phase.commit(&metric))
+            .incoming(&key, effective, phase.cost(&metric), phase.commit(&metric))
             .await
         {
             Ok(info) => results.push((metric, info)),
@@ -281,13 +294,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn check_phase_pre_carries_explicit_cost() {
-        // Confirms the API contract relied on by RateLimitPlugin:
-        // Pre carries the tokenized projection, Post carries the
-        // recorded total. Both pass through `cost()` unchanged.
-        assert_eq!(CheckPhase::Pre(1).cost(), 1);
-        assert_eq!(CheckPhase::Pre(4_096).cost(), 4_096);
-        assert_eq!(CheckPhase::Post(123).cost(), 123);
+    fn cost_is_metric_aware() {
+        // Request-bucket metrics charge exactly one regardless of the
+        // carried token estimate. Token-bucket metrics pass the
+        // projection through. The metric-aware dispatch is the only
+        // thing keeping a tokenized Pre call from burning an
+        // 8K-token RPM bucket in a single request.
+        assert_eq!(CheckPhase::Pre(8_192).cost(&RateLimitMetric::RPM), 1);
+        assert_eq!(CheckPhase::Pre(8_192).cost(&RateLimitMetric::RPD), 1);
+        assert_eq!(CheckPhase::Pre(4_096).cost(&RateLimitMetric::TPM), 4_096);
+        assert_eq!(CheckPhase::Pre(4_096).cost(&RateLimitMetric::TPD), 4_096);
+        assert_eq!(CheckPhase::Post(123).cost(&RateLimitMetric::TPM), 123);
+        assert_eq!(CheckPhase::Post(1).cost(&RateLimitMetric::RPM), 1);
     }
 
     /// Test format_duration function with seconds only

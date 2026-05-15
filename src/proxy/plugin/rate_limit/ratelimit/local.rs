@@ -353,6 +353,61 @@ mod tests {
         );
     }
 
+    /// Regression: a tokenized `Pre(N)` for a large N must NOT
+    /// decrement the RPM bucket by N. RPM is a *requests*-per-minute
+    /// counter, so a single request always consumes one slot. Before
+    /// the metric-aware `cost()` lookup landed, an 8K-token request
+    /// against a `request_per_minute=10` rule would burn the bucket
+    /// on the first call.
+    #[tokio::test]
+    async fn pre_check_with_token_estimate_charges_rpm_as_one() {
+        let e = make_entity("rpm_token_est", Some(10), Some(100_000));
+        // Simulate the production path: format_handler stamps a
+        // realistic 8 192-token estimate, RateLimitPlugin passes it
+        // through CheckPhase::Pre.
+        let results = run_check(&e, CheckPhase::Pre(8_192)).await.unwrap();
+
+        let rpm_remaining = results
+            .iter()
+            .find(|(m, _)| matches!(m, RateLimitMetric::RPM))
+            .map(|(_, info)| info.remaining)
+            .expect("RPM should be present in pre-check results");
+        assert_eq!(
+            rpm_remaining, 9,
+            "RPM bucket must decrement by exactly 1 per request, not by the token estimate"
+        );
+
+        // TPM is a peek in Pre (commit=false) so the bucket is
+        // unchanged; the estimate flows into the limit check only.
+        let tpm_remaining = results
+            .iter()
+            .find(|(m, _)| matches!(m, RateLimitMetric::TPM))
+            .map(|(_, info)| info.remaining)
+            .expect("TPM should be present in pre-check results");
+        assert_eq!(tpm_remaining, 100_000, "TPM peek should not consume tokens");
+    }
+
+    /// TPM Pre is a *peek* (commit=false) and the underlying
+    /// FixedWindow::check does not evaluate against cost — it only
+    /// reports the current window state. The actual TPM enforcement
+    /// happens at Post time when the real token total is known.
+    /// Hard pre-flight context-window rejection is the
+    /// `ContextWindowPlugin`'s job (returns 413), not the TPM peek.
+    #[tokio::test]
+    async fn pre_check_with_token_estimate_does_not_consume_tpm() {
+        let e = make_entity("tpm_peek_only", Some(10_000), Some(1_000));
+        let results = run_check(&e, CheckPhase::Pre(2_000)).await.unwrap();
+        let tpm_remaining = results
+            .iter()
+            .find(|(m, _)| matches!(m, RateLimitMetric::TPM))
+            .map(|(_, info)| info.remaining)
+            .expect("TPM should be present in pre-check results");
+        assert_eq!(
+            tpm_remaining, 1_000,
+            "Pre is commit=false on TPM so the bucket must be untouched"
+        );
+    }
+
     #[tokio::test]
     async fn test_headers_generated() {
         let e = make_entity("hdr_1", Some(60), Some(1000));
