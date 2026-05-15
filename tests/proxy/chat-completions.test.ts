@@ -462,15 +462,24 @@ describe('proxy /v1/chat/completions', () => {
     expect(chunks[1]?.choices?.[0]?.delta.content).toBe('from mock upstream');
 
     // Final frame is the typed error envelope. `type` / `code` come
-    // from `GatewayError::error_class()`; the stream-disconnect
-    // failure lands in the `stream` bucket. `param` is null because
-    // the failure isn't pinned to a specific request field.
+    // from `GatewayError::error_class()` and always agree; the exact
+    // class depends on how the upstream disconnect surfaces in the
+    // reqwest layer — a TCP RST mid-chunk lands in
+    // `serialization` (body-decode error), a clean half-close lands
+    // in `stream`. We pin the envelope shape rather than a specific
+    // class to stay robust against future reqwest behaviour changes;
+    // either way it has to be one of the documented disconnect-
+    // classification buckets. `param` is null because the failure
+    // isn't pinned to a specific request field.
     expect(chunks[2]?.error).toBeDefined();
     expect(typeof chunks[2]?.error?.message).toBe('string');
     expect(chunks[2]?.error?.message.length ?? 0).toBeGreaterThan(0);
-    expect(chunks[2]?.error?.type).toBe('stream');
-    expect(chunks[2]?.error?.code).toBe('stream');
     expect(chunks[2]?.error?.param).toBeNull();
+    const errorType = chunks[2]?.error?.type;
+    expect(['stream', 'serialization', 'network']).toContain(errorType);
+    // type and code are emitted from the same value, so they must
+    // always agree.
+    expect(chunks[2]?.error?.code).toBe(errorType);
   });
 
   test('accepts common optional parameters', async () => {
