@@ -2756,7 +2756,7 @@ dependencies = [
  "openssl",
  "opentelemetry",
  "opentelemetry-otlp",
- "opentelemetry-semantic-conventions 0.31.0",
+ "opentelemetry-semantic-conventions 0.32.0",
  "opentelemetry_sdk",
  "percent-encoding",
  "pin-project",
@@ -3439,9 +3439,9 @@ checksum = "83d059a296a47436748557a353c5e6c5705b9470ef6c95cfc52c21a8814ddac2"
 
 [[package]]
 name = "opentelemetry-semantic-conventions"
-version = "0.31.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e62e29dfe041afb8ed2a6c9737ab57db4907285d999ef8ad3a59092a36bdc846"
+checksum = "6ca2f98a0437b427b4b08f19f1caa3c44db885a202bc12cfea13d6c702243d68"
 
 [[package]]
 name = "opentelemetry_sdk"
