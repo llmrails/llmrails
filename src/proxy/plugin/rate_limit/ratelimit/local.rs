@@ -250,11 +250,11 @@ mod tests {
     async fn test_pre_check_commits_request_metrics() {
         let e = make_entity("pre_req_1", Some(10), None);
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             9
         );
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             8
         );
     }
@@ -263,11 +263,11 @@ mod tests {
     async fn test_pre_check_does_not_commit_token_metrics() {
         let e = make_entity("pre_tok_1", None, Some(1000));
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             1000
         );
         assert_eq!(
-            run_check(&e, CheckPhase::Pre).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
             1000
         );
     }
@@ -299,7 +299,7 @@ mod tests {
     async fn test_full_flow_with_state() {
         let e = make_entity("flow_1", Some(10), Some(1000));
         let mut state = RateLimitState::new();
-        state.store_pre_check(run_check(&e, CheckPhase::Pre).await.unwrap());
+        state.store_pre_check(run_check(&e, CheckPhase::Pre(1)).await.unwrap());
         assert_eq!(state.request_info.as_ref().unwrap().remaining, 9);
         assert_eq!(state.token_info.as_ref().unwrap().remaining, 1000);
         state.store_post_check(run_check(&e, CheckPhase::Post(150)).await.unwrap());
@@ -311,9 +311,9 @@ mod tests {
     async fn test_pre_check_exceeded() {
         let e = make_entity("exc_1", Some(3), None);
         for _ in 0..3 {
-            assert!(run_check(&e, CheckPhase::Pre).await.is_ok());
+            assert!(run_check(&e, CheckPhase::Pre(1)).await.is_ok());
         }
-        let (m, err) = run_check(&e, CheckPhase::Pre).await.unwrap_err();
+        let (m, err) = run_check(&e, CheckPhase::Pre(1)).await.unwrap_err();
         assert_matches!(m, RateLimitMetric::RPM);
         assert_matches!(err, RateLimitError::Exceeded(_));
     }
@@ -333,7 +333,7 @@ mod tests {
             id: "none".into(),
             rate_limit: None,
         };
-        assert_eq!(run_check(&e, CheckPhase::Pre).await.unwrap().len(), 0);
+        assert_eq!(run_check(&e, CheckPhase::Pre(1)).await.unwrap().len(), 0);
         assert_eq!(run_check(&e, CheckPhase::Post(100)).await.unwrap().len(), 0);
     }
 
@@ -342,14 +342,69 @@ mod tests {
         let e1 = make_entity("iso_1", Some(5), None);
         let e2 = make_entity("iso_2", Some(5), None);
         for _ in 0..5 {
-            assert!(run_check(&e1, CheckPhase::Pre).await.is_ok());
+            assert!(run_check(&e1, CheckPhase::Pre(1)).await.is_ok());
         }
-        assert!(run_check(&e1, CheckPhase::Pre).await.is_err());
+        assert!(run_check(&e1, CheckPhase::Pre(1)).await.is_err());
         assert_eq!(
-            run_check(&e2, CheckPhase::Pre).await.unwrap()[0]
+            run_check(&e2, CheckPhase::Pre(1)).await.unwrap()[0]
                 .1
                 .remaining,
             4
+        );
+    }
+
+    /// Regression: a tokenized `Pre(N)` for a large N must NOT
+    /// decrement the RPM bucket by N. RPM is a *requests*-per-minute
+    /// counter, so a single request always consumes one slot. Before
+    /// the metric-aware `cost()` lookup landed, an 8K-token request
+    /// against a `request_per_minute=10` rule would burn the bucket
+    /// on the first call.
+    #[tokio::test]
+    async fn pre_check_with_token_estimate_charges_rpm_as_one() {
+        let e = make_entity("rpm_token_est", Some(10), Some(100_000));
+        // Simulate the production path: format_handler stamps a
+        // realistic 8 192-token estimate, RateLimitPlugin passes it
+        // through CheckPhase::Pre.
+        let results = run_check(&e, CheckPhase::Pre(8_192)).await.unwrap();
+
+        let rpm_remaining = results
+            .iter()
+            .find(|(m, _)| matches!(m, RateLimitMetric::RPM))
+            .map(|(_, info)| info.remaining)
+            .expect("RPM should be present in pre-check results");
+        assert_eq!(
+            rpm_remaining, 9,
+            "RPM bucket must decrement by exactly 1 per request, not by the token estimate"
+        );
+
+        // TPM is a peek in Pre (commit=false) so the bucket is
+        // unchanged; the estimate flows into the limit check only.
+        let tpm_remaining = results
+            .iter()
+            .find(|(m, _)| matches!(m, RateLimitMetric::TPM))
+            .map(|(_, info)| info.remaining)
+            .expect("TPM should be present in pre-check results");
+        assert_eq!(tpm_remaining, 100_000, "TPM peek should not consume tokens");
+    }
+
+    /// TPM Pre is a *peek* (commit=false) and the underlying
+    /// FixedWindow::check does not evaluate against cost — it only
+    /// reports the current window state. The actual TPM enforcement
+    /// happens at Post time when the real token total is known.
+    /// Hard pre-flight context-window rejection is the
+    /// `ContextWindowPlugin`'s job (returns 413), not the TPM peek.
+    #[tokio::test]
+    async fn pre_check_with_token_estimate_does_not_consume_tpm() {
+        let e = make_entity("tpm_peek_only", Some(10_000), Some(1_000));
+        let results = run_check(&e, CheckPhase::Pre(2_000)).await.unwrap();
+        let tpm_remaining = results
+            .iter()
+            .find(|(m, _)| matches!(m, RateLimitMetric::TPM))
+            .map(|(_, info)| info.remaining)
+            .expect("TPM should be present in pre-check results");
+        assert_eq!(
+            tpm_remaining, 1_000,
+            "Pre is commit=false on TPM so the bucket must be untouched"
         );
     }
 
@@ -357,7 +412,7 @@ mod tests {
     async fn test_headers_generated() {
         let e = make_entity("hdr_1", Some(60), Some(1000));
         let mut state = RateLimitState::new();
-        state.store_pre_check(run_check(&e, CheckPhase::Pre).await.unwrap());
+        state.store_pre_check(run_check(&e, CheckPhase::Pre(1)).await.unwrap());
         state.store_post_check(run_check(&e, CheckPhase::Post(100)).await.unwrap());
         let mut headers = HeaderMap::new();
         state.add_headers(&mut headers);

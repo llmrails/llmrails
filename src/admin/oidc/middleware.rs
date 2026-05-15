@@ -23,13 +23,16 @@ use axum::{
 use cookie::Cookie;
 use log::{debug, warn};
 
-use crate::admin::{
-    AppState,
-    oidc::{
-        OidcState,
-        session::{SESSION_COOKIE_NAME, Session, decode},
+use crate::{
+    admin::{
+        AppState,
+        oidc::{
+            OidcState,
+            session::{SESSION_COOKIE_NAME, Session, decode},
+        },
+        principal::{Principal, PrincipalKind},
     },
-    principal::{Principal, PrincipalKind},
+    config::entities::governance::User,
 };
 
 /// Axum middleware that opportunistically installs an OIDC
@@ -74,9 +77,14 @@ pub async fn oidc_middleware(
 /// using the persisted `user_id` (set at callback time) as the
 /// primary key — that lookup is what actually links the session to
 /// the `Principal`. The IdP `sub` is preserved on the `Principal`
-/// for audit; the `User` entity itself doesn't carry an
-/// `access_profile_id` yet, so OIDC users land with an unscoped
-/// admin profile, matching the static-key default.
+/// for audit.
+///
+/// When the `User` carries an `access_profile_id`, resolve it to the
+/// profile's name and stamp it on the `Principal` so the downstream
+/// admin policy gate enforces it — same code path static admin keys
+/// already flow through. A dangling id (deleted/renamed profile) is
+/// **fail-closed**: silently dropping the gate would escalate the
+/// user to full admin.
 fn resolve_principal(
     state: &AppState,
     oidc: &Arc<OidcState>,
@@ -93,23 +101,46 @@ fn resolve_principal(
     // is reachable from the middleware too. No runtime work.
     let _ = oidc.config.extra_scopes.len();
 
+    build_principal(&session.sub, &entry, |id| {
+        state
+            .resources
+            .access_profiles
+            .get(id)
+            .map(|p| p.name.clone())
+    })
+}
+
+/// Pure helper extracted so the lookup logic (including the
+/// fail-closed branch when an `access_profile_id` is set but the
+/// profile is gone) is unit-testable without standing up a real
+/// `AppState`. `resolve_profile_name` returns `Some(name)` when the
+/// id resolves and `None` when it doesn't — the same shape
+/// `AccessProfilesStore::get(id).map(|p| p.name.clone())` produces.
+fn build_principal(
+    session_sub: &str,
+    user: &User,
+    resolve_profile_name: impl FnOnce(&str) -> Option<String>,
+) -> Result<Principal, AuthFailure> {
+    let access_profile_name = match user.access_profile_id.as_deref() {
+        Some(id) => {
+            let name = resolve_profile_name(id)
+                .ok_or_else(|| AuthFailure::UnknownAccessProfile(id.to_string()))?;
+            Some(name)
+        }
+        None => None,
+    };
+
     Ok(Principal {
         kind: PrincipalKind::OidcUser,
-        subject: session.sub.clone(),
-        email: Some(entry.email.clone()),
-        display_name: Some(entry.name.clone()),
+        subject: session_sub.to_string(),
+        email: Some(user.email.clone()),
+        display_name: Some(user.name.clone()),
         // The id-token's `groups` claim is folded into the session
         // when richer per-request authorisation arrives. For now the
         // policy layer only consults `access_profile_name`, so we
         // ship an empty vector to keep the wire shape stable.
         groups: Vec::new(),
-        // The `User` schema doesn't expose an `access_profile_id`
-        // column yet (see governance.rs). Leaving this `None` makes
-        // the policy layer treat the OIDC user as full-admin,
-        // mirroring the behaviour of a static admin key without an
-        // explicit `access_profile`. Plug the lookup in once the
-        // schema grows the field.
-        access_profile_name: None,
+        access_profile_name,
     })
 }
 
@@ -133,8 +164,10 @@ pub(crate) fn read_cookie(
 
 /// Discrete failure path so the route can return the same 401 body
 /// regardless of which lookup failed.
+#[derive(Debug)]
 enum AuthFailure {
     UnknownUser,
+    UnknownAccessProfile(String),
 }
 
 impl IntoResponse for AuthFailure {
@@ -146,6 +179,23 @@ impl IntoResponse for AuthFailure {
                     http::StatusCode::UNAUTHORIZED,
                     Json(serde_json::json!({
                         "error_msg": "session does not map to a provisioned user",
+                    })),
+                )
+                    .into_response()
+            }
+            AuthFailure::UnknownAccessProfile(profile_id) => {
+                // Log the offending profile id so an operator can
+                // grep audit logs for the broken link, but keep the
+                // user identity off the log line — the email/sub is
+                // available in the request-level audit middleware.
+                warn!(
+                    "OIDC user's access_profile_id={profile_id} does not resolve; \
+                     rejecting fail-closed to avoid silent privilege escalation"
+                );
+                (
+                    http::StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error_msg": "user's access profile is no longer configured",
                     })),
                 )
                     .into_response()
@@ -190,5 +240,70 @@ mod tests {
             read_cookie(&headers, SESSION_COOKIE_NAME).as_deref(),
             Some("value")
         );
+    }
+
+    use crate::config::entities::governance::UserStatus;
+
+    fn user_fixture(access_profile_id: Option<&str>) -> User {
+        User {
+            email: "alice@example.com".into(),
+            name: "Alice".into(),
+            status: UserStatus::Active,
+            access_profile_id: access_profile_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn build_principal_with_profile_sets_name() {
+        // User has access_profile_id set + the profile resolves →
+        // Principal carries the profile's *name* (admin gate keys
+        // policy by name, not id).
+        let user = user_fixture(Some("ap-readers"));
+        let principal = build_principal("idp-sub-123", &user, |id| {
+            assert_eq!(id, "ap-readers");
+            Some("budget-readers".into())
+        })
+        .expect("profile resolves so the principal should build");
+
+        assert_eq!(principal.subject, "idp-sub-123");
+        assert_eq!(principal.email.as_deref(), Some("alice@example.com"));
+        assert_eq!(principal.display_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            principal.access_profile_name.as_deref(),
+            Some("budget-readers"),
+        );
+        assert!(principal.groups.is_empty());
+        assert!(matches!(principal.kind, PrincipalKind::OidcUser));
+    }
+
+    #[test]
+    fn build_principal_without_profile_leaves_none() {
+        // User has no access_profile_id → unscoped (admin-style)
+        // session. Regression for pre-bridge behaviour; the policy
+        // gate treats `None` as full admin.
+        let user = user_fixture(None);
+        let principal = build_principal("idp-sub-456", &user, |_| {
+            panic!("no access_profile_id is set, lookup must not run");
+        })
+        .expect("missing profile id is a valid no-op");
+
+        assert_eq!(principal.access_profile_name, None);
+    }
+
+    #[test]
+    fn build_principal_with_unknown_profile_fails_closed() {
+        // User claims access_profile_id=ghost but the lookup returns
+        // None → must reject rather than silently escalating the
+        // user to full admin.
+        let user = user_fixture(Some("ghost"));
+        let err = build_principal("idp-sub-789", &user, |_| None)
+            .expect_err("dangling profile id must fail closed");
+
+        match err {
+            AuthFailure::UnknownAccessProfile(id) => assert_eq!(id, "ghost"),
+            AuthFailure::UnknownUser => {
+                panic!("UnknownUser is not the right failure here");
+            }
+        }
     }
 }

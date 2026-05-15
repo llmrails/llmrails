@@ -59,6 +59,8 @@ pub struct User {
     pub name: String,
     #[serde(default, skip_serializing_if = "is_default_status")]
     pub status: UserStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_profile_id: Option<String>,
 }
 
 fn is_default_status(s: &UserStatus) -> bool {
@@ -335,6 +337,39 @@ mod tests {
         let user: User = serde_json::from_value(json).unwrap();
         assert_eq!(user.email, "alice@example.com");
         assert_eq!(user.status, UserStatus::Active);
+        assert_eq!(user.access_profile_id, None);
+    }
+
+    #[test]
+    fn user_with_access_profile_round_trip() {
+        let json = serde_json::json!({
+            "email": "alice@example.com",
+            "name": "Alice",
+            "access_profile_id": "profile-readers"
+        });
+        let user: User = serde_json::from_value(json).unwrap();
+        assert_eq!(user.access_profile_id.as_deref(), Some("profile-readers"));
+
+        // `skip_serializing_if = "Option::is_none"` must keep the
+        // wire shape stable for users without a profile.
+        let bare = User {
+            email: "b@example.com".into(),
+            name: "B".into(),
+            status: UserStatus::Active,
+            access_profile_id: None,
+        };
+        let serialized = serde_json::to_value(&bare).unwrap();
+        assert!(serialized.get("access_profile_id").is_none());
+    }
+
+    #[test]
+    fn user_access_profile_id_rejects_empty_string() {
+        let evaluation = USERS_SCHEMA.1.evaluate(&serde_json::json!({
+            "email": "alice@example.com",
+            "name": "Alice",
+            "access_profile_id": ""
+        }));
+        assert!(!evaluation.flag().valid);
     }
 
     #[test]
