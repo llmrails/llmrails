@@ -10,6 +10,12 @@ on:
 
 jobs:
   notify:
+    # Guard against missing `DOCS_SYNC_TOKEN`. Without the gate
+    # every docs/** push fails the workflow with
+    # `Username and password required`; set the
+    # `DOCS_DISPATCH_ENABLED` repository variable to `true` once
+    # the PAT is wired up so the dispatch fires.
+    if: ${{ vars.DOCS_DISPATCH_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Dispatch docs update event

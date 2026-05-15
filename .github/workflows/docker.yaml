@@ -53,8 +53,14 @@ jobs:
       sbom: true
       set-meta-annotations: true
       set-meta-labels: true
+      # Push to ghcr.io only by default — the integrated registry
+      # uses `secrets.GITHUB_TOKEN` (always available) and matches
+      # the rest of the OSS launch surface. docker.io requires
+      # `secrets.DOCKER_USERNAME` / `secrets.DOCKER_PASSWORD` to be
+      # populated; when those land in repo secrets, re-add
+      # `docker.io/${{ github.repository }}` to `meta-images` and
+      # the matching `registry-auths` entry below.
       meta-images: |
-        docker.io/${{ github.repository }}
         ghcr.io/${{ github.repository }}
       meta-tags: |
         type=semver,pattern={{version}}
@@ -62,9 +68,6 @@ jobs:
         type=raw,value=dev,enable={{is_default_branch}}
     secrets:
       registry-auths: |
-        - registry: docker.io
-          username: "${{ secrets.DOCKER_USERNAME }}"
-          password: "${{ secrets.DOCKER_PASSWORD }}"
         - registry: ghcr.io
           username: "${{ github.actor }}"
           password: "${{ secrets.GITHUB_TOKEN }}"

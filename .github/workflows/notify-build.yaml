@@ -9,6 +9,14 @@ permissions: {}
 
 jobs:
   notify:
+    # Skip entirely when the dispatch secret isn't configured.
+    # Without this guard every push to main produces a red workflow
+    # run with `Username and password required` from
+    # repository-dispatch — pure noise that drowns out real CI
+    # failures. Set the repo variable `BUILD_DISPATCH_ENABLED=true`
+    # once `secrets.BUILD_DISPATCH_TOKEN` + `secrets.BUILD_REPOSITORY`
+    # are populated and the downstream builder is wired up.
+    if: ${{ vars.BUILD_DISPATCH_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Build (dev)
