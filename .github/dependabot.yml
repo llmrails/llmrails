@@ -50,17 +50,10 @@ updates:
       - "dependencies"
       - "rust"
 
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-      timezone: "Etc/UTC"
-    open-pull-requests-limit: 3
-    labels:
-      - "dependencies"
-      - "github-actions"
+  # github-actions are managed by Renovate (see /renovate.json) so SHA
+  # pins and their trailing `# version` comments stay in sync. Dependabot
+  # is intentionally not configured for github-actions to avoid duplicate
+  # PRs against the same workflow files.
 
   - package-ecosystem: "docker"
     directory: "/"
