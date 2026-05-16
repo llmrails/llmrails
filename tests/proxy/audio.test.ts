@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   MODELS_URL,
   PROVIDERS_URL,
+  ROUTES_URL,
   adminPost,
   adminPut,
   bearerAuthHeader,
@@ -205,5 +206,86 @@ describe('proxy /v1/audio', () => {
     expect(resp.status).toBe(502);
     const body = (await resp.json()) as { error: { code: string } };
     expect(body.error.code).toBe('provider_error');
+  });
+
+  test('speech response cache: repeat request hits cache, not upstream', async () => {
+    // Wire a route over the same model with cache enabled so the
+    // handler picks up route.cache.{enabled, ttl_seconds}. The
+    // identifier the proxy resolves is the route name.
+    const auth = bearerAuthHeader(ADMIN_KEY);
+    const routeName = `speech-cached-route-${Date.now()}`;
+    const routeResp = await adminPost(
+      ROUTES_URL,
+      {
+        name: routeName,
+        attempts: [{ model_name: modelName }],
+        cache: { enabled: true, ttl_seconds: 60, ignore_fields: [] },
+      },
+      auth,
+    );
+    expect(routeResp.status).toBe(201);
+
+    // Grant the proxy key access to the route name (used as the
+    // identifier on resolve_attempts).
+    const cachedKey = `${PROXY_KEY}-cached`;
+    const keyResp = await adminPost(
+      '/apikeys',
+      { key: cachedKey, allowed_models: [routeName] },
+      auth,
+    );
+    expect(keyResp.status).toBe(201);
+    await waitConfigPropagation();
+
+    const audioBytes = Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x10, 0x20]);
+    upstream?.configure({
+      audioSpeech: { bytes: audioBytes, contentType: 'audio/ogg' },
+    });
+    upstream?.takeRecordedRequests();
+
+    const requestBody = {
+      model: routeName,
+      input: 'cache-this-prompt',
+      voice: 'alloy',
+      response_format: 'opus',
+    };
+
+    // First call — cache miss, upstream is hit.
+    const first = await proxyPost('/v1/audio/speech', requestBody, cachedKey, {
+      responseType: 'arraybuffer',
+    });
+    expect(first.status).toBe(200);
+    expect(first.headers['content-type']).toBe('audio/ogg');
+    expect(Buffer.from(first.data as ArrayBuffer).equals(audioBytes)).toBe(true);
+
+    const recordedAfterFirst = upstream?.takeRecordedRequests() ?? [];
+    expect(recordedAfterFirst).toHaveLength(1);
+
+    // Second identical call — should be served from cache. Upstream
+    // sees zero new requests.
+    const second = await proxyPost(
+      '/v1/audio/speech',
+      requestBody,
+      cachedKey,
+      { responseType: 'arraybuffer' },
+    );
+    expect(second.status).toBe(200);
+    expect(second.headers['content-type']).toBe('audio/ogg');
+    expect(second.headers['x-llmrails-cache']).toBe('hit');
+    expect(Buffer.from(second.data as ArrayBuffer).equals(audioBytes)).toBe(true);
+
+    const recordedAfterSecond = upstream?.takeRecordedRequests() ?? [];
+    expect(recordedAfterSecond).toHaveLength(0);
+
+    // Sanity: a *different* input lands a fresh upstream call.
+    const third = await proxyPost(
+      '/v1/audio/speech',
+      { ...requestBody, input: 'different-prompt' },
+      cachedKey,
+      { responseType: 'arraybuffer' },
+    );
+    expect(third.status).toBe(200);
+    expect(third.headers['x-llmrails-cache']).toBeUndefined();
+    const recordedAfterThird = upstream?.takeRecordedRequests() ?? [];
+    expect(recordedAfterThird).toHaveLength(1);
   });
 });

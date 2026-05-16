@@ -601,6 +601,7 @@ where
                                     ttl: Duration::from_secs(ttl_secs),
                                     source_id: resolved.route.as_ref().map(|r| r.name.clone()),
                                     stream_frames: None,
+                                    bytes_body: None,
                                 },
                             )
                             .await;
@@ -1321,6 +1322,7 @@ where
                                     ttl: spec.ttl,
                                     source_id: spec.source_id.clone(),
                                     stream_frames: Some(std::mem::take(&mut captured_frames)),
+                                    bytes_body: None,
                                 },
                             )
                             .await;

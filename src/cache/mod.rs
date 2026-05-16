@@ -55,6 +55,17 @@ pub struct CachedSseFrame {
     pub event: Option<String>,
 }
 
+/// A binary response body captured from an endpoint that returns
+/// raw bytes (today: only `POST /v1/audio/speech`). On a cache hit
+/// the handler echoes these bytes back with the matching
+/// `Content-Type`, so the cached response is wire-identical to the
+/// live upstream reply.
+#[derive(Debug, Clone)]
+pub struct CachedBinaryBody {
+    pub content_type: String,
+    pub bytes: bytes::Bytes,
+}
+
 #[derive(Debug, Clone)]
 pub struct CachedResponse {
     pub body: serde_json::Value,
@@ -73,6 +84,12 @@ pub struct CachedResponse {
     /// derive chunks via `FormatHandlerAdapter::replay_cached_chunks`
     /// (streaming request, legacy path).
     pub stream_frames: Option<Vec<CachedSseFrame>>,
+    /// Raw binary response body captured from a binary-out endpoint
+    /// (today: text-to-speech). When `Some`, a cache hit replies with
+    /// these bytes + the carried `Content-Type` verbatim. `None` for
+    /// JSON / streaming entries — `body` / `stream_frames` already
+    /// cover those.
+    pub bytes_body: Option<CachedBinaryBody>,
 }
 
 impl CachedResponse {
@@ -214,6 +231,7 @@ mod tests {
             ttl: Duration::from_secs(60),
             source_id: source.map(|s| s.to_string()),
             stream_frames: None,
+            bytes_body: None,
         }
     }
 
@@ -257,6 +275,7 @@ mod tests {
                     ttl: Duration::from_secs(60),
                     source_id: Some("route-stream".into()),
                     stream_frames: Some(frames.clone()),
+                    bytes_body: None,
                 },
             )
             .await;
@@ -276,6 +295,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn binary_body_round_trips_through_cache() {
+        let cache = InMemoryCache::new();
+        let key = "k-binary".to_string();
+        let payload = bytes::Bytes::from_static(b"OggS\x00\x01\x02\x03");
+        cache
+            .store(
+                key.clone(),
+                CachedResponse {
+                    body: serde_json::Value::Null,
+                    usage: Usage::default(),
+                    stored_at: Instant::now(),
+                    ttl: Duration::from_secs(60),
+                    source_id: Some("route-tts".into()),
+                    stream_frames: None,
+                    bytes_body: Some(CachedBinaryBody {
+                        content_type: "audio/ogg".into(),
+                        bytes: payload.clone(),
+                    }),
+                },
+            )
+            .await;
+
+        let got = cache.lookup(&key).await.expect("binary entry should hit");
+        let binary = got
+            .bytes_body
+            .as_ref()
+            .expect("entry was stored with bytes_body");
+        assert_eq!(binary.content_type, "audio/ogg");
+        assert_eq!(&binary.bytes[..], &payload[..]);
+        // The other body fields stay neutral so a JSON read path
+        // would distinguish this from a non-binary entry.
+        assert!(got.body.is_null());
+        assert!(got.stream_frames.is_none());
+    }
+
+    #[tokio::test]
     async fn expired_entries_return_none() {
         let cache = InMemoryCache::new();
         let key = "expired".to_string();
@@ -291,6 +346,7 @@ mod tests {
                     ttl: Duration::from_secs(60),
                     source_id: None,
                     stream_frames: None,
+                    bytes_body: None,
                 },
             )
             .await;

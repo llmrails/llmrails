@@ -41,11 +41,21 @@ pub use types::AudioError;
 use uuid::Uuid;
 
 use crate::{
+    cache::{CacheKeyConfig, CachedBinaryBody, CachedResponse, build_cache_key},
     config::entities::{Model, ResourceEntry, RouteRetryPolicy},
     gateway::error::GatewayError,
     proxy::{AppState, RequestContext, provider::create_provider_instance},
     utils::future::{WithSpan, maybe_timeout},
 };
+
+/// Per-entry size cap on the `/v1/audio/speech` cache. The in-memory
+/// `ResponseCache` backend has no global memory ceiling today;
+/// individual TTS responses can be hundreds of KB to a few MB. 5 MB
+/// is generous for normal prompts (~5 min of mp3) and small enough
+/// that an operator hitting 1000 cached entries stays under 5 GB RAM.
+/// Oversized responses bypass the cache (live path still returns
+/// them) with a log warning.
+const SPEECH_CACHE_MAX_ENTRY_BYTES: usize = 5 * 1024 * 1024;
 
 pub async fn transcriptions(
     state: State<AppState>,
@@ -344,6 +354,64 @@ pub async fn speech(
         .min(resolved.attempts.len())
         .max(1);
 
+    // Cache machinery — same shape as the chat / embeddings / images
+    // handlers. `(model, voice, input, response_format)` is fully
+    // captured by the JSON body so a body-hashed cache key is correct
+    // for speech without any extra normalisation.
+    let cache_active = resolved
+        .route
+        .as_ref()
+        .and_then(|r| r.cache.as_ref())
+        .is_some_and(|c| c.enabled);
+    let cache_key = if cache_active {
+        let body = serde_json::to_value(&request_data).unwrap_or(serde_json::Value::Null);
+        let ignore = resolved
+            .route
+            .as_ref()
+            .and_then(|r| r.cache.as_ref())
+            .map(|c| c.ignore_fields.clone())
+            .unwrap_or_default();
+        let cfg = CacheKeyConfig { ignore_fields: ignore };
+        Some(build_cache_key(&identifier, &body, &cfg))
+    } else {
+        None
+    };
+
+    if let Some(key) = cache_key.as_deref() {
+        match state.cache().lookup(key).await {
+            Some(hit) => {
+                if let Some(binary) = hit.bytes_body.as_ref() {
+                    crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
+                    if let Some(primary) = resolved.attempts.first() {
+                        prepare_attempt_context(&mut request_ctx, primary).await;
+                    }
+                    plugins.post_upstream(&mut request_ctx, &hit.usage, false).await;
+                    let mut resp = Response::builder()
+                        .status(200)
+                        .header(CONTENT_TYPE, binary.content_type.clone())
+                        .body(Body::from(binary.bytes.clone()))
+                        .map_err(|e| {
+                            AudioError::GatewayError(GatewayError::Internal(format!(
+                                "build audio response: {e}"
+                            )))
+                        })?;
+                    resp.headers_mut()
+                        .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
+                    plugins
+                        .inject_response_headers(&mut request_ctx, resp.headers_mut())
+                        .await;
+                    return Ok(resp);
+                }
+                // Legacy/wrong-kind entry — count as miss and fall
+                // through to the live upstream path.
+                crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
+            }
+            None => crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS),
+        }
+    } else {
+        crate::cache::record_lookup(crate::cache::CACHE_RESULT_SKIP);
+    }
+
     let gateway = state.gateway();
     let mut last_error: Option<AudioError> = None;
 
@@ -409,6 +477,42 @@ pub async fn speech(
         match response {
             Ok(Ok(audio)) => {
                 let usage = Usage::default();
+                // Cache store — skip oversized entries so the
+                // in-memory backend doesn't blow up on unusual prompts.
+                if let Some(key) = cache_key.clone()
+                    && audio.bytes.len() <= SPEECH_CACHE_MAX_ENTRY_BYTES
+                {
+                    let ttl_secs = resolved
+                        .route
+                        .as_ref()
+                        .and_then(|r| r.cache.as_ref())
+                        .map(|c| c.ttl_seconds)
+                        .unwrap_or(300);
+                    state
+                        .cache()
+                        .store(
+                            key,
+                            CachedResponse {
+                                body: serde_json::Value::Null,
+                                usage: usage.clone(),
+                                stored_at: std::time::Instant::now(),
+                                ttl: Duration::from_secs(ttl_secs),
+                                source_id: resolved.route.as_ref().map(|r| r.name.clone()),
+                                stream_frames: None,
+                                bytes_body: Some(CachedBinaryBody {
+                                    content_type: audio.content_type.clone(),
+                                    bytes: audio.bytes.clone(),
+                                }),
+                            },
+                        )
+                        .await;
+                } else if cache_key.is_some() {
+                    log::warn!(
+                        "skipping /v1/audio/speech cache write — entry size {} > limit {}",
+                        audio.bytes.len(),
+                        SPEECH_CACHE_MAX_ENTRY_BYTES
+                    );
+                }
                 let body_bytes: Bytes = audio.bytes;
                 let mut resp = Response::builder()
                     .status(200)

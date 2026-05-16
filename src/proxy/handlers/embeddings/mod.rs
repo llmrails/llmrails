@@ -240,6 +240,7 @@ pub async fn embeddings(
                                     ttl: Duration::from_secs(ttl_secs),
                                     source_id: resolved.route.as_ref().map(|r| r.name.clone()),
                                     stream_frames: None,
+                                    bytes_body: None,
                                 },
                             )
                             .await;
