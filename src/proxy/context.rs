@@ -92,6 +92,21 @@ impl RequestContext {
 /// by the rate-limit TPM pre-check (cost = prompt + max_completion),
 /// the budget plugin's pre-estimate, and the context-window guard.
 ///
+/// Wall-clock duration of the upstream `gateway.chat()` call for the
+/// *winning* attempt. Set by the format handler around the upstream
+/// invocation; read by the observability plugin's `post_upstream`
+/// hook to derive `proxy_overhead = request_total - upstream_elapsed`.
+///
+/// Streaming caveat: for streaming responses, `gateway.chat()` returns
+/// once the upstream replies with stream headers; the actual byte
+/// drain happens after this duration is captured. As a result, in the
+/// streaming case `upstream_elapsed` is "time-to-first-byte" and the
+/// drain time accumulates into `proxy_overhead` rather than
+/// `upstream`. Acceptable approximation — most operator alerts care
+/// about the *non-streaming* p99 anyway.
+#[derive(Debug, Clone, Copy)]
+pub struct UpstreamCallElapsed(pub std::time::Duration);
+
 /// Absent when the request format can't be flattened to OpenAI-shaped
 /// messages, when no provider is resolvable, or when tokenization
 /// itself returns 0 — every consumer must treat `None` as "skip this

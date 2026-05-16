@@ -338,33 +338,47 @@ where
     } else {
         None
     };
-    if let Some(key) = cache_key.as_deref()
-        && let Some(hit) = state.cache().lookup(key).await
-        && let Some(primary) = resolved.attempts.first()
-    {
-        if streaming {
-            if let Some(events) = A::replay_cached_chunks(&hit.body) {
-                return cache_hit_stream_response::<A>(
-                    events,
-                    hit.usage.clone(),
-                    &mut request_ctx,
-                    &plugins,
-                    primary,
-                )
-                .await;
-            }
-            // Adapter doesn't support replay — fall through to a
-            // real upstream call.
-        } else {
-            return cache_hit_response::<A>(
-                hit,
-                &mut request_ctx,
-                &plugins,
-                primary,
-                &output_rules,
-            )
-            .await;
+    if let Some(key) = cache_key.as_deref() {
+        match state.cache().lookup(key).await {
+            Some(hit) => match resolved.attempts.first() {
+                Some(primary) => {
+                    if streaming {
+                        if let Some(events) = A::replay_cached_chunks(&hit.body) {
+                            crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
+                            return cache_hit_stream_response::<A>(
+                                events,
+                                hit.usage.clone(),
+                                &mut request_ctx,
+                                &plugins,
+                                primary,
+                            )
+                            .await;
+                        }
+                        // Adapter can't replay: count as a miss since
+                        // we fall through to a real upstream call.
+                        crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
+                    } else {
+                        crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
+                        return cache_hit_response::<A>(
+                            hit,
+                            &mut request_ctx,
+                            &plugins,
+                            primary,
+                            &output_rules,
+                        )
+                        .await;
+                    }
+                }
+                None => {
+                    // No attempt resolved — count as a miss (we won't
+                    // serve from cache).
+                    crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
+                }
+            },
+            None => crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS),
         }
+    } else {
+        crate::cache::record_lookup(crate::cache::CACHE_RESULT_SKIP);
     }
 
     // Resolve route-attached MCP tool groups to a concrete tool list
@@ -480,6 +494,7 @@ where
             span.add_property(|| ("llmrails.route.name", route.name.clone()));
         }
 
+        let upstream_call_start = std::time::Instant::now();
         let (response, span) = (WithSpan {
             inner: maybe_timeout(
                 timeout,
@@ -488,9 +503,25 @@ where
             span: Some(span),
         })
         .await;
+        // Record the chat() call's wall time so post_upstream can
+        // derive `proxy_overhead = total - upstream`. For non-streaming
+        // this is the full upstream RPC; for streaming it's the
+        // setup-to-first-byte, with stream draining attributed to
+        // "proxy overhead" downstream — documented limitation.
+        let upstream_elapsed = upstream_call_start.elapsed();
+        request_ctx
+            .extensions_mut()
+            .await
+            .insert(crate::proxy::UpstreamCallElapsed(upstream_elapsed));
 
         match response {
             Ok(Ok(ChatResponse::Complete { response, usage })) => {
+                crate::utils::metrics::record_upstream_attempt(
+                    &model_entry.provider_id,
+                    &model_entry.model,
+                    crate::utils::metrics::OUTCOME_SUCCESS,
+                    idx,
+                );
                 let (response, usage) = run_tool_loop::<A>(
                     &state,
                     &provider_instance,
@@ -549,6 +580,12 @@ where
                     .await;
             }
             Ok(Ok(ChatResponse::Stream { stream, usage_rx })) => {
+                crate::utils::metrics::record_upstream_attempt(
+                    &model_entry.provider_id,
+                    &model_entry.model,
+                    crate::utils::metrics::OUTCOME_SUCCESS,
+                    idx,
+                );
                 // The upstream call has already started producing tokens
                 // for the client — fallback is no longer safe.
                 if mcp_streaming_passthrough {
@@ -578,6 +615,12 @@ where
             Ok(Err(err)) => {
                 span.add_property(|| ("error.type", "gateway_error"));
                 let class = err.error_class();
+                crate::utils::metrics::record_upstream_attempt(
+                    &model_entry.provider_id,
+                    &model_entry.model,
+                    class.as_str(),
+                    idx,
+                );
                 let http_status = if let GatewayError::Provider { status, .. } = &err {
                     Some(status.as_u16())
                 } else {
@@ -613,6 +656,12 @@ where
             }
             Err(elapsed) => {
                 span.add_property(|| ("error.type", "timeout"));
+                crate::utils::metrics::record_upstream_attempt(
+                    &model_entry.provider_id,
+                    &model_entry.model,
+                    crate::utils::metrics::OUTCOME_TIMEOUT,
+                    idx,
+                );
                 plugins
                     .on_error(&mut request_ctx, ProviderErrorClass::Timeout, None)
                     .await;
@@ -1023,6 +1072,12 @@ where
 
     let stream_request_ctx = request_ctx.clone();
     let stream_plugins = plugins.clone();
+    let model_name_for_ttbt = {
+        let ext = stream_request_ctx.extensions().await;
+        ext.get::<crate::proxy::plugin::RequestModel>()
+            .map(|m| m.0.clone())
+            .unwrap_or_else(|| "unknown".to_string())
+    };
     let sse_stream = futures::stream::unfold(
         (
             stream,
@@ -1034,6 +1089,8 @@ where
             Some(usage_rx),
             AdapterCollector::<A>::default(),
             false,
+            None::<std::time::Instant>,
+            model_name_for_ttbt,
         ),
         move |(
             mut stream,
@@ -1045,6 +1102,8 @@ where
             mut usage_rx,
             mut output_collector,
             mut first_output_arrived,
+            mut last_chunk_at,
+            model_name,
         )| async move {
             if should_terminate {
                 drop(span);
@@ -1065,6 +1124,25 @@ where
                         );
                     }
 
+                    // Inter-token (time-to-between-tokens) histogram.
+                    // Sampled only on chunks that actually carry output
+                    // tokens — control frames (role / start-of-message)
+                    // are noise for this measurement.
+                    let now = std::time::Instant::now();
+                    if A::starts_output(&chunk)
+                        && let Some(prev) = last_chunk_at
+                    {
+                        let gap_ms = now.duration_since(prev).as_millis() as f64;
+                        metrics::histogram!(
+                            crate::utils::metrics::LLM_INTER_TOKEN_LATENCY_KEY,
+                            "model" => model_name.clone(),
+                        )
+                        .record(gap_ms);
+                    }
+                    if A::starts_output(&chunk) {
+                        last_chunk_at = Some(now);
+                    }
+
                     A::apply_chunk_span_properties(&span, &chunk, !saw_item);
 
                     Some((
@@ -1079,6 +1157,8 @@ where
                             usage_rx,
                             output_collector,
                             first_output_arrived,
+                            last_chunk_at,
+                            model_name,
                         ),
                     ))
                 }
@@ -1117,6 +1197,8 @@ where
                                 usage_rx,
                                 output_collector,
                                 first_output_arrived,
+                                last_chunk_at,
+                                model_name,
                             ),
                         ))
                     } else {
@@ -1148,6 +1230,8 @@ where
                                 usage_rx,
                                 output_collector,
                                 first_output_arrived,
+                                last_chunk_at,
+                                model_name,
                             ),
                         ))
                     } else {

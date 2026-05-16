@@ -128,21 +128,29 @@ pub async fn embeddings(
     } else {
         None
     };
-    if let Some(key) = cache_key.as_deref()
-        && let Some(hit) = state.cache().lookup(key).await
-        && let Some(primary) = resolved.attempts.first()
-    {
-        prepare_attempt_context(&mut request_ctx, primary).await;
-        plugins
-            .post_upstream(&mut request_ctx, &hit.usage, false)
-            .await;
-        let mut resp = Json(hit.body).into_response();
-        resp.headers_mut()
-            .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
-        plugins
-            .inject_response_headers(&mut request_ctx, resp.headers_mut())
-            .await;
-        return Ok(resp);
+    if let Some(key) = cache_key.as_deref() {
+        match state.cache().lookup(key).await {
+            Some(hit) => {
+                if let Some(primary) = resolved.attempts.first() {
+                    crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
+                    prepare_attempt_context(&mut request_ctx, primary).await;
+                    plugins
+                        .post_upstream(&mut request_ctx, &hit.usage, false)
+                        .await;
+                    let mut resp = Json(hit.body).into_response();
+                    resp.headers_mut()
+                        .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
+                    plugins
+                        .inject_response_headers(&mut request_ctx, resp.headers_mut())
+                        .await;
+                    return Ok(resp);
+                }
+                crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
+            }
+            None => crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS),
+        }
+    } else {
+        crate::cache::record_lookup(crate::cache::CACHE_RESULT_SKIP);
     }
 
     let gateway = state.gateway();

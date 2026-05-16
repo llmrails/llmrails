@@ -46,7 +46,7 @@ mod types;
 #[cfg(feature = "wasm-plugins")]
 pub mod wasm_adapter;
 
-pub use auth::{AuthorizationError, AuthorizationPlugin};
+pub use auth::{AuthorizationError, AuthorizationPlugin, RequestModel};
 pub use budget::BudgetPlugin;
 pub use circuit_breaker::CircuitBreakerPlugin;
 pub use health_monitor::{DEFAULT_PROBE_INTERVAL, spawn as spawn_health_monitor};

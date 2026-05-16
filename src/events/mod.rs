@@ -25,7 +25,7 @@
 use std::{sync::Arc, time::SystemTime};
 
 use async_trait::async_trait;
-use metrics::counter;
+use metrics::{counter, gauge};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 use tokio::{
     sync::mpsc::{self, error::TrySendError},
@@ -558,6 +558,14 @@ impl Serialize for SystemTimeSecs {
 const DEFAULT_CHANNEL_CAPACITY: usize = 16_384;
 const DRAIN_BATCH_LIMIT: usize = 256;
 const DROPPED_METRIC: &str = "llmrails_event_bus_dropped_total";
+const QUEUE_DEPTH_METRIC: &str = "llmrails_event_bus_queue_depth";
+
+fn emit_queue_depth_gauge_rx(rx: &mpsc::Receiver<Event>) {
+    // `max_capacity - capacity` = currently occupied slots. Both are
+    // semaphore-derived in tokio mpsc, so this is a cheap atomic load.
+    let depth = rx.max_capacity().saturating_sub(rx.capacity());
+    gauge!(QUEUE_DEPTH_METRIC).set(depth as f64);
+}
 
 /// Producer-side handle to the event pipeline. Clone freely; all clones
 /// share the same underlying channel.
@@ -586,6 +594,16 @@ impl EventBus {
         let handle = tokio::spawn(async move {
             let mut batch: Vec<Event> = Vec::with_capacity(DRAIN_BATCH_LIMIT);
             loop {
+                // Sample queue depth before blocking on recv: when the
+                // bus drains faster than it fills, this fires once per
+                // recv cycle and the gauge reflects steady state. When
+                // the bus is back-logged, the inner try_recv loop only
+                // exits after emptying down to the high-water; we
+                // sample again after the batch flushes. Sampled from
+                // the *receiver* — holding a Sender clone here would
+                // pin the channel open and prevent orderly shutdown
+                // when all producer-side senders are dropped.
+                emit_queue_depth_gauge_rx(&rx);
                 let Some(first) = rx.recv().await else {
                     // All senders dropped; flush nothing and exit.
                     return;
@@ -599,6 +617,7 @@ impl EventBus {
                 }
                 sink.emit_batch(&batch).await;
                 batch.clear();
+                emit_queue_depth_gauge_rx(&rx);
             }
         });
 

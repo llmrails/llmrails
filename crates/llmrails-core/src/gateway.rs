@@ -407,6 +407,7 @@ impl Gateway {
         })
     }
 
+    #[fastrace::trace(name = "gateway.send_request")]
     async fn send_request(
         &self,
         instance: &ProviderInstance,
@@ -420,6 +421,14 @@ impl Gateway {
             stream,
         } = request;
 
+        // OTel semantic-convention attrs: emit on the span so traces in
+        // Tempo/Jaeger/Honeycomb show method, target host, and status
+        // without a separate enrichment step.
+        let method_str = method.as_str().to_string();
+        let host = url.host_str().unwrap_or("-").to_string();
+        fastrace::prelude::LocalSpan::add_property(|| ("http.request.method", method_str.clone()));
+        fastrace::prelude::LocalSpan::add_property(|| ("server.address", host.clone()));
+
         let client = self.client_for(instance);
         let request = client.request(method, url).headers(headers).body(body);
         let request = if stream {
@@ -428,7 +437,41 @@ impl Gateway {
             request.timeout(self.config.complete_request_timeout)
         };
 
-        request.send().await.map_err(GatewayError::Http)
+        match request.send().await {
+            Ok(response) => {
+                let status = response.status();
+                fastrace::prelude::LocalSpan::add_property(|| {
+                    ("http.response.status_code", status.as_u16().to_string())
+                });
+                if !status.is_success() {
+                    // Span status = error so trace UIs flag the call,
+                    // even though the request returned `Ok` at the HTTP
+                    // layer.
+                    let class = if status.is_server_error() {
+                        "upstream_server_error"
+                    } else if status.as_u16() == 429 {
+                        "rate_limited"
+                    } else {
+                        "upstream_client_error"
+                    };
+                    fastrace::prelude::LocalSpan::add_property(|| ("error.type", class));
+                }
+                Ok(response)
+            }
+            Err(err) => {
+                let class = if err.is_timeout() {
+                    "timeout"
+                } else if err.is_connect() {
+                    "network_connect"
+                } else if err.is_request() {
+                    "network_request"
+                } else {
+                    "http_other"
+                };
+                fastrace::prelude::LocalSpan::add_property(|| ("error.type", class));
+                Err(GatewayError::Http(err))
+            }
+        }
     }
 
     async fn call_chat_native<F: ChatFormat>(

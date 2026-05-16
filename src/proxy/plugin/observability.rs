@@ -197,6 +197,26 @@ async fn record_completion(
         "model" => model_name.clone(),
     )
     .record(latency_ms as f64);
+
+    // Proxy overhead = total request window minus upstream call wall
+    // time, as captured by the format handler. Absent on paths that
+    // never invoked an upstream (cache hit) — in which case there's no
+    // meaningful proxy_overhead to emit.
+    if let Some(upstream) = ctx
+        .extensions()
+        .await
+        .get::<crate::proxy::UpstreamCallElapsed>()
+        .copied()
+    {
+        let upstream_ms = upstream.0.as_millis() as u64;
+        let overhead_ms = latency_ms.saturating_sub(upstream_ms);
+        histogram!(
+            crate::utils::metrics::PROXY_OVERHEAD_KEY,
+            "model" => model_name.clone(),
+        )
+        .record(overhead_ms as f64);
+    }
+
     record_token_usage(&model_name, usage);
 
     let resources = ctx.app_state().resources();

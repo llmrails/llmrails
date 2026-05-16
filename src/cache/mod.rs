@@ -24,6 +24,22 @@ use std::{
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
+/// Record a cache lookup outcome on the central counter. `result` is
+/// a stable `&'static str` so cardinality is bounded to the set of
+/// constants defined here:
+/// * `"hit"` — cache had the entry and it was served back to the client.
+/// * `"miss"` — cache key was present in the request path but produced
+///   no usable hit (key absent, expired, or hit found but streaming
+///   adapter couldn't replay).
+/// * `"skip"` — route had no cache config, so no lookup ran at all.
+pub fn record_lookup(result: &'static str) {
+    metrics::counter!("llmrails_cache_lookup_total", "result" => result).increment(1);
+}
+
+pub const CACHE_RESULT_HIT: &str = "hit";
+pub const CACHE_RESULT_MISS: &str = "miss";
+pub const CACHE_RESULT_SKIP: &str = "skip";
+
 use crate::gateway::types::common::Usage;
 
 #[derive(Debug, Clone)]
