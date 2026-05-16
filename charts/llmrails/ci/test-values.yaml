@@ -33,6 +33,17 @@ podDisruptionBudget:
   maxUnavailable: 1
 networkPolicy:
   enabled: true
+# Exercise the S3 files-backend branch so the helm-template + lint
+# in CI catches typos in the new env-var rendering. The bucket /
+# region values are fake; templating doesn't try to reach S3.
+files:
+  backend: s3
+  s3:
+    bucket: "llmrails-test-bucket"
+    prefix: "ci-test-prefix"
+    region: "us-east-1"
+    endpointUrl: ""
+    credentialsSecretName: "ci-aws-creds"
 extraEnv:
   - name: OTEL_EXPORTER_OTLP_ENDPOINT
     value: http://otel-collector.observability:4317

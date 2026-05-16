@@ -11,7 +11,18 @@ rust-version = "1.88"
 anyhow = "1"
 async-trait = "0.1"
 assert_matches = "1.5"
+aws-config = { version = "1.6.0", default-features = false, features = [
+  "rt-tokio",
+  "credentials-process",
+  "sso",
+  "behavior-version-latest",
+] }
 aws-credential-types = "1.2.14"
+aws-sdk-s3 = { version = "1.65", default-features = false, features = [
+  "rt-tokio",
+  "behavior-version-latest",
+  "rustls",
+] }
 aws-sigv4 = { version = "1.4.3", features = ["http1"] }
 aws-smithy-eventstream = "0.60.20"
 aws-smithy-runtime-api = "1.12.0"
@@ -86,6 +97,14 @@ distributed-ratelimit-dragonfly = ["skp-ratelimit/redis"]
 # local `User` store; otherwise the request falls through to the
 # static-key path unchanged.
 oidc-admin = ["dep:openidconnect", "dep:cookie", "dep:hmac"]
+# Object-store backend for /v1/files. Adds aws-sdk-s3 + aws-config
+# (heavy: ~10 MiB binary, ~5 min cold compile). Off by default so
+# the OSS quickstart stays lean; enable when an operator runs the
+# gateway against a real S3-compatible store (AWS S3, MinIO, GCS via
+# its S3-compat shim, Cloudflare R2, …). LocalFileStore stays the
+# default backend; selection happens at runtime via
+# LLMRAILS_FILES_BACKEND.
+s3-files = ["dep:aws-sdk-s3", "dep:aws-config"]
 
 [dependencies]
 llmrails-core = { path = "crates/llmrails-core" }
@@ -100,7 +119,9 @@ axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
+aws-config = { workspace = true, optional = true }
 aws-credential-types.workspace = true
+aws-sdk-s3 = { workspace = true, optional = true }
 aws-sigv4.workspace = true
 aws-smithy-eventstream.workspace = true
 aws-smithy-runtime-api.workspace = true

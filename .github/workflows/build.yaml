@@ -90,6 +90,14 @@ jobs:
       - name: Test (oidc-admin feature)
         run: cargo test --features oidc-admin --locked
 
+      # s3-files canary: feature pulls in aws-sdk-s3 + aws-config
+      # (~70 transitive crates). Compile-check only; the impl uses
+      # the AWS credential chain, which would need real fixtures
+      # to test end-to-end. Catches dep-graph breakage on dependabot
+      # bumps the same way the oidc-admin canary does for hmac/sha2.
+      - name: Lint (s3-files feature)
+        run: cargo clippy --features s3-files --all-targets --locked -- -D warnings
+
       - name: Run E2E Test
         run: |
           pnpm -C tests install --frozen-lockfile

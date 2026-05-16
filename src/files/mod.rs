@@ -43,7 +43,14 @@ pub enum FileStoreError {
     MetadataCorrupt { id: String, message: String },
     #[error("invalid file id: {0}")]
     InvalidId(String),
+    #[error("object-store error: {0}")]
+    Backend(String),
 }
+
+#[cfg(feature = "s3-files")]
+pub mod s3;
+#[cfg(feature = "s3-files")]
+pub use s3::S3FileStore;
 
 /// Trait every file-storage backend implements.
 #[async_trait]

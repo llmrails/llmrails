@@ -277,27 +277,7 @@ pub async fn run_with_provider(
     // the /v1/files routes but every operation returns 501, so the
     // surface is discoverable but inert. Switching backends later
     // (S3, GCS) is a one-line swap in this block.
-    let files_store: std::sync::Arc<dyn files::FileStore> =
-        match std::env::var("LLMRAILS_FILES_ROOT") {
-            Ok(root) if !root.is_empty() => match files::LocalFileStore::new(root.clone()) {
-                Ok(s) => {
-                    log::info!("files API enabled (local FS backend at {root})");
-                    std::sync::Arc::new(s)
-                }
-                Err(e) => {
-                    log::warn!(
-                        "files API enabled in env but local backend failed to init at {root}: {e}; files API disabled"
-                    );
-                    files::default_store()
-                }
-            },
-            _ => {
-                log::info!(
-                    "files API disabled (set LLMRAILS_FILES_ROOT to enable the local FS backend)"
-                );
-                files::default_store()
-            }
-        };
+    let files_store: std::sync::Arc<dyn files::FileStore> = build_files_store().await;
 
     let proxy_router = proxy::create_router(proxy::AppState::new(
         config.clone(),
@@ -583,6 +563,84 @@ async fn serve(
     }
 
     Ok(())
+}
+
+/// Resolve which [`files::FileStore`] backend to use at boot from env.
+///
+/// Selection order:
+/// 1. `LLMRAILS_FILES_BACKEND=s3` → S3 backend (requires the
+///    `s3-files` cargo feature). Reads `LLMRAILS_FILES_S3_*`.
+///    Falls back to disabled if bucket missing or init fails so
+///    the rest of the gateway boots.
+/// 2. `LLMRAILS_FILES_ROOT=<path>` → local filesystem backend.
+/// 3. Neither set → `DisabledFileStore` (the `/v1/files` routes
+///    are still registered; every call answers a 501-shaped
+///    error consistent with v0.2.x behaviour).
+async fn build_files_store() -> std::sync::Arc<dyn files::FileStore> {
+    let backend = std::env::var("LLMRAILS_FILES_BACKEND")
+        .unwrap_or_default()
+        .to_lowercase();
+    if backend == "s3" {
+        #[cfg(feature = "s3-files")]
+        {
+            match files::s3::S3FileStoreConfig::from_env() {
+                Some(cfg) => match files::S3FileStore::new(cfg.clone()).await {
+                    Ok(s) => {
+                        log::info!(
+                            "files API enabled (S3 backend bucket={} prefix={})",
+                            cfg.bucket,
+                            cfg.prefix
+                        );
+                        return std::sync::Arc::new(s);
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "files API requested S3 backend but init failed: {e}; \
+                             files API disabled — fix LLMRAILS_FILES_S3_* config + redeploy"
+                        );
+                        return files::default_store();
+                    }
+                },
+                None => {
+                    log::warn!(
+                        "files API requested S3 backend but LLMRAILS_FILES_S3_BUCKET is unset; \
+                         files API disabled"
+                    );
+                    return files::default_store();
+                }
+            }
+        }
+        #[cfg(not(feature = "s3-files"))]
+        {
+            log::warn!(
+                "LLMRAILS_FILES_BACKEND=s3 but this binary was built without the \
+                 `s3-files` cargo feature; files API disabled"
+            );
+            return files::default_store();
+        }
+    }
+    match std::env::var("LLMRAILS_FILES_ROOT") {
+        Ok(root) if !root.is_empty() => match files::LocalFileStore::new(root.clone()) {
+            Ok(s) => {
+                log::info!("files API enabled (local FS backend at {root})");
+                std::sync::Arc::new(s)
+            }
+            Err(e) => {
+                log::warn!(
+                    "files API enabled in env but local backend failed to init at {root}: {e}; \
+                     files API disabled"
+                );
+                files::default_store()
+            }
+        },
+        _ => {
+            log::info!(
+                "files API disabled (set LLMRAILS_FILES_ROOT for local FS or \
+                 LLMRAILS_FILES_BACKEND=s3 for object storage)"
+            );
+            files::default_store()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`InMemoryCache` memory ceiling** with FIFO eviction. New
+  `CacheLimits { max_entries, max_total_bytes }` config — defaults
+  10 000 entries / 1 GiB total — caps the in-memory response cache
+  so a bad route config or attacker spraying unique prompts can't
+  fill gateway RAM. Eviction emits the new
+  `llmrails_cache_evictions_total{reason=bytes|entries}` counter
+  so operators can see when the caps are binding.
+- **S3-compatible files-API backend** behind a new `s3-files`
+  cargo feature (off by default; the `ghcr.io/llmrails/llmrails`
+  image ships with it on). `S3FileStore` implements the existing
+  `FileStore` trait — sidecar JSON metadata per object, paginated
+  list, standard AWS credential chain. Works with AWS S3, MinIO,
+  Cloudflare R2, and GCS via its S3-compat shim.
+  Runtime selection via `LLMRAILS_FILES_BACKEND={local,s3}` +
+  `LLMRAILS_FILES_S3_{BUCKET,PREFIX,REGION,ENDPOINT_URL}`.
+  Unblocks multi-pod deployments of `/v1/files`. Helm chart values
+  expose the new backend at `values.files.{backend,local,s3}`;
+  CI lints both branches via the existing `ci/test-values.yaml`.
+
 ## [0.2.1] — 2026-05-16
 
 CI / supply-chain patch release. No functional changes to the

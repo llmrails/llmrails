@@ -87,12 +87,38 @@ spec:
                   name: {{ if .Values.secrets.existingSessionHmacSecret }}{{ .Values.secrets.existingSessionHmacSecret }}{{ else }}{{ include "llmrails.fullname" . }}-session{{ end }}
                   key: LLMRAILS_SESSION_HMAC_KEY
             {{- end }}
+            {{- if eq .Values.files.backend "local" }}
+            - name: LLMRAILS_FILES_ROOT
+              value: {{ .Values.files.local.root | quote }}
+            {{- else if eq .Values.files.backend "s3" }}
+            - name: LLMRAILS_FILES_BACKEND
+              value: "s3"
+            - name: LLMRAILS_FILES_S3_BUCKET
+              value: {{ required "files.s3.bucket is required when files.backend=s3" .Values.files.s3.bucket | quote }}
+            - name: LLMRAILS_FILES_S3_PREFIX
+              value: {{ .Values.files.s3.prefix | quote }}
+            {{- if .Values.files.s3.region }}
+            - name: LLMRAILS_FILES_S3_REGION
+              value: {{ .Values.files.s3.region | quote }}
+            {{- end }}
+            {{- if .Values.files.s3.endpointUrl }}
+            - name: LLMRAILS_FILES_S3_ENDPOINT_URL
+              value: {{ .Values.files.s3.endpointUrl | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with .Values.extraEnvFrom }}
+          {{- $s3Secret := (and (eq .Values.files.backend "s3") .Values.files.s3.credentialsSecretName) }}
+          {{- if or .Values.extraEnvFrom $s3Secret }}
           envFrom:
+            {{- if $s3Secret }}
+            - secretRef:
+                name: {{ .Values.files.s3.credentialsSecretName }}
+            {{- end }}
+            {{- with .Values.extraEnvFrom }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}

@@ -129,6 +129,68 @@ Set `oidc.enabled=true` and provide:
 The `groupsClaim` value flows into `Principal.groups`, which the RBAC
 plugin consults for `access_profile` mapping.
 
+## Files API backend
+
+`/v1/files` is **disabled by default** — `files.backend=disabled`.
+Pick a backend explicitly:
+
+### Local FS (single-pod, dev / quickstart)
+
+```yaml
+files:
+  backend: local
+  local:
+    root: /var/lib/llmrails/files
+```
+
+Mount a PVC at that path if you want persistence across pod restarts:
+
+```yaml
+# Quick PVC sketch — add the actual PVC + volume/volumeMount blocks
+# to the Deployment via `extraVolumes` / `extraVolumeMounts` (TODO:
+# expose those chart values when the first operator asks).
+```
+
+Doesn't survive replica scale-out (each pod has its own FS) — use
+the S3 backend for any multi-pod deployment.
+
+### S3 (multi-pod, production)
+
+Works with AWS S3, MinIO, Cloudflare R2, GCS S3-compat.
+
+```yaml
+files:
+  backend: s3
+  s3:
+    bucket: my-llmrails-files
+    prefix: llmrails-files          # multiple instances can share a bucket
+    region: us-east-1
+    endpointUrl: ""                 # leave empty for real AWS S3
+    credentialsSecretName: ""       # leave empty for IRSA / GKE workload identity
+```
+
+For static credentials, create a Secret first and point at it:
+
+```bash
+kubectl -n llmrails create secret generic llmrails-aws-creds \
+  --from-literal=AWS_ACCESS_KEY_ID="$AWS_KEY" \
+  --from-literal=AWS_SECRET_ACCESS_KEY="$AWS_SECRET"
+
+helm upgrade llmrails ./charts/llmrails \
+  --set files.s3.credentialsSecretName=llmrails-aws-creds \
+  --set files.s3.bucket=my-llmrails-files \
+  --set files.backend=s3
+```
+
+For EKS with IRSA or GKE with workload identity, just leave
+`credentialsSecretName` empty — the AWS SDK picks the role
+automatically. Pass the role's IAM ARN via the chart's
+`serviceAccount.annotations` block.
+
+Requires a binary built with the `s3-files` cargo feature.
+The `ghcr.io/llmrails/llmrails` image ships with it on; if you're
+building locally make sure `cargo build --release --features s3-files`.
+
 ## Observability
 
 llmrails emits traces and metrics via OpenTelemetry OTLP (push, not

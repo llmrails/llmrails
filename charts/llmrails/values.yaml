@@ -240,6 +240,38 @@ oidc:
 # -----------------------------------------------------------------------------
 # Extra env vars
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# Files API backend (gateway-owned /v1/files storage)
+# -----------------------------------------------------------------------------
+# Today: local FS by default. Multi-pod deployments should switch
+# to the S3-compatible backend (works with AWS S3, MinIO, R2, GCS
+# S3-compat). When `files.backend=s3`, the binary must be built
+# with the `s3-files` cargo feature (the `ghcr.io/llmrails/llmrails`
+# image ships with it on); otherwise the gateway logs a warning and
+# disables the files API.
+files:
+  # `local` | `s3` | `disabled`. Default `disabled` so a fresh
+  # `helm install` doesn't accidentally start serving /v1/files
+  # without an explicit operator choice.
+  backend: disabled
+  local:
+    # Mount path inside the pod. Operators wanting persistence
+    # across restarts add a PVC and mount it here.
+    root: /var/lib/llmrails/files
+  s3:
+    bucket: ""
+    prefix: "llmrails-files"
+    region: ""
+    # For MinIO / Cloudflare R2 / GCS S3-compat. Leave empty for
+    # real AWS S3 (the SDK picks the regional endpoint).
+    endpointUrl: ""
+    # When using static credentials, point at an existing Secret
+    # that has `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`. Most
+    # operators leave this empty and use IRSA (EKS) or workload
+    # identity (GKE) — the SDK's default credential chain picks up
+    # both automatically.
+    credentialsSecretName: ""
+
 # Free-form env passthrough. Use for OTEL_EXPORTER_OTLP_ENDPOINT and
 # friends, or any binary-recognized LLMRAILS_* flag.
 extraEnv: []

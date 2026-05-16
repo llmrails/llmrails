@@ -23,7 +23,7 @@ COPY src/ src/
 COPY crates/ crates/
 # Pre-built UI from stage 1 (matches rust_embed folder = "ui-dist/" in crates/admin-ui/src/lib.rs)
 COPY --from=ui-builder /app/ui-dist/ crates/admin-ui/ui-dist/
-RUN cargo build --locked --release --features wasm-plugins
+RUN cargo build --locked --release --features wasm-plugins,s3-files
 
 # Stage 3: Runtime (Google Distroless — minimal CVE surface)
 # cc-debian12 already includes OpenSSL, CA certificates, and tzdata.

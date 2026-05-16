@@ -218,7 +218,9 @@ impl IntoResponse for FilesError {
                     })),
                 )
                     .into_response(),
-                FileStoreError::Io(_) | FileStoreError::MetadataCorrupt { .. } => (
+                FileStoreError::Io(_)
+                | FileStoreError::MetadataCorrupt { .. }
+                | FileStoreError::Backend(_) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({
                         "error": {
