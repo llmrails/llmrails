@@ -16,7 +16,7 @@
 //! is gated on `?stream` being absent. Documented limitation.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::RwLock,
     time::{Duration, Instant},
 };
@@ -109,11 +109,76 @@ pub trait ResponseCache: Send + Sync {
     async fn purge_all(&self) -> usize;
 }
 
+/// Caps on the in-memory cache. `None` on either field disables that
+/// gate. Defaults aim for "operate cleanly on a 1-pod gateway with
+/// ~16 GiB of RAM":
+/// * 10_000 entries — comfortably above typical hit-set sizes
+/// * 1 GiB total bytes — bounds worst-case memory under attack /
+///   prompt-spray scenarios. Streamed responses (multi-MB) and
+///   speech bytes (≤5 MiB each per F3 cap) all fit comfortably.
+#[derive(Debug, Clone, Copy)]
+pub struct CacheLimits {
+    pub max_entries: Option<usize>,
+    pub max_total_bytes: Option<u64>,
+}
+
+impl Default for CacheLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: Some(10_000),
+            max_total_bytes: Some(1024 * 1024 * 1024),
+        }
+    }
+}
+
+/// Rough byte-cost estimate for a single cache entry. Counts the
+/// key, the JSON body (serialized length, upper-bound for `Value`
+/// memory), captured SSE frames, and the binary body. Skips the
+/// fixed-size scalar fields (`stored_at`, `ttl`, `usage`) — those
+/// are < 64 B per entry and noise vs. the variable-size fields.
+fn entry_bytes(key: &str, value: &CachedResponse) -> u64 {
+    let mut n = key.len() as u64;
+    n += value.body.to_string().len() as u64;
+    if let Some(sid) = &value.source_id {
+        n += sid.len() as u64;
+    }
+    if let Some(frames) = &value.stream_frames {
+        for f in frames {
+            n += f.data.len() as u64;
+            if let Some(e) = &f.event {
+                n += e.len() as u64;
+            }
+        }
+    }
+    if let Some(b) = &value.bytes_body {
+        n += b.content_type.len() as u64;
+        n += b.bytes.len() as u64;
+    }
+    n
+}
+
+#[derive(Debug, Default)]
+struct InMemoryCacheInner {
+    entries: HashMap<String, CachedResponse>,
+    /// Insertion order, for FIFO eviction. On re-store of an existing
+    /// key, the old key position is removed and a fresh one pushed
+    /// onto the back — so updates "renew" the entry.
+    order: VecDeque<String>,
+    total_bytes: u64,
+}
+
 /// In-memory backend. Single-process correctness — fine for a single
 /// gateway instance. Production clusters should swap in a Redis impl.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InMemoryCache {
-    inner: RwLock<HashMap<String, CachedResponse>>,
+    inner: RwLock<InMemoryCacheInner>,
+    limits: CacheLimits,
+}
+
+impl Default for InMemoryCache {
+    fn default() -> Self {
+        Self::with_limits(CacheLimits::default())
+    }
 }
 
 impl InMemoryCache {
@@ -121,14 +186,56 @@ impl InMemoryCache {
         Self::default()
     }
 
+    pub fn with_limits(limits: CacheLimits) -> Self {
+        Self {
+            inner: RwLock::new(InMemoryCacheInner::default()),
+            limits,
+        }
+    }
+
     /// Number of currently-stored entries (including expired ones
     /// that haven't been swept yet). Useful for tests.
     pub fn len(&self) -> usize {
-        self.inner.read().map(|m| m.len()).unwrap_or(0)
+        self.inner.read().map(|m| m.entries.len()).unwrap_or(0)
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Total tracked bytes across all entries. Test / introspection only.
+    pub fn total_bytes(&self) -> u64 {
+        self.inner.read().map(|m| m.total_bytes).unwrap_or(0)
+    }
+}
+
+impl InMemoryCacheInner {
+    fn evict_until_under(&mut self, limits: &CacheLimits) {
+        loop {
+            let over_count = limits
+                .max_entries
+                .is_some_and(|m| self.entries.len() > m);
+            let over_bytes = limits
+                .max_total_bytes
+                .is_some_and(|m| self.total_bytes > m);
+            if !over_count && !over_bytes {
+                break;
+            }
+            let Some(victim) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(v) = self.entries.remove(&victim) {
+                self.total_bytes = self
+                    .total_bytes
+                    .saturating_sub(entry_bytes(&victim, &v));
+                let reason = if over_bytes { "bytes" } else { "entries" };
+                metrics::counter!(
+                    "llmrails_cache_evictions_total",
+                    "reason" => reason
+                )
+                .increment(1);
+            }
+        }
     }
 }
 
@@ -136,7 +243,7 @@ impl InMemoryCache {
 impl ResponseCache for InMemoryCache {
     async fn lookup(&self, key: &str) -> Option<CachedResponse> {
         let guard = self.inner.read().ok()?;
-        let entry = guard.get(key)?;
+        let entry = guard.entries.get(key)?;
         if entry.is_expired() {
             return None;
         }
@@ -144,26 +251,59 @@ impl ResponseCache for InMemoryCache {
     }
 
     async fn store(&self, key: String, value: CachedResponse) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard.insert(key, value);
+        let Ok(mut guard) = self.inner.write() else {
+            return;
+        };
+        let new_bytes = entry_bytes(&key, &value);
+        // Re-store of an existing key: subtract old size first and
+        // strip the prior order entry so the renewed entry lives at
+        // the FIFO tail.
+        if let Some(old) = guard.entries.remove(&key) {
+            guard.total_bytes = guard
+                .total_bytes
+                .saturating_sub(entry_bytes(&key, &old));
+            if let Some(pos) = guard.order.iter().position(|k| k == &key) {
+                guard.order.remove(pos);
+            }
         }
+        guard.entries.insert(key.clone(), value);
+        guard.order.push_back(key);
+        guard.total_bytes = guard.total_bytes.saturating_add(new_bytes);
+        let limits = self.limits;
+        guard.evict_until_under(&limits);
     }
 
     async fn purge_source(&self, source_id: &str) -> usize {
         let Ok(mut guard) = self.inner.write() else {
             return 0;
         };
-        let before = guard.len();
-        guard.retain(|_, v| v.source_id.as_deref() != Some(source_id));
-        before - guard.len()
+        let to_remove: Vec<String> = guard
+            .entries
+            .iter()
+            .filter(|(_, v)| v.source_id.as_deref() == Some(source_id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut purged = 0;
+        for key in &to_remove {
+            if let Some(v) = guard.entries.remove(key) {
+                guard.total_bytes = guard
+                    .total_bytes
+                    .saturating_sub(entry_bytes(key, &v));
+                purged += 1;
+            }
+        }
+        guard.order.retain(|k| !to_remove.iter().any(|r| r == k));
+        purged
     }
 
     async fn purge_all(&self) -> usize {
         let Ok(mut guard) = self.inner.write() else {
             return 0;
         };
-        let n = guard.len();
-        guard.clear();
+        let n = guard.entries.len();
+        guard.entries.clear();
+        guard.order.clear();
+        guard.total_bytes = 0;
         n
     }
 }
@@ -432,5 +572,99 @@ mod tests {
         let a = build_cache_key("route-a", &body("user", "x"), &cfg);
         let b = build_cache_key("route-b", &body("user", "x"), &cfg);
         assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn fifo_evicts_oldest_when_entry_cap_hit() {
+        let cache = InMemoryCache::with_limits(CacheLimits {
+            max_entries: Some(2),
+            max_total_bytes: None,
+        });
+        cache.store("a".into(), cached(serde_json::json!({"v": 1}), None)).await;
+        cache.store("b".into(), cached(serde_json::json!({"v": 2}), None)).await;
+        cache.store("c".into(), cached(serde_json::json!({"v": 3}), None)).await;
+        assert_eq!(cache.len(), 2);
+        // Oldest entry (a) is gone; b and c survive.
+        assert!(cache.lookup("a").await.is_none());
+        assert!(cache.lookup("b").await.is_some());
+        assert!(cache.lookup("c").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn fifo_evicts_oldest_when_byte_cap_hit() {
+        let cache = InMemoryCache::with_limits(CacheLimits {
+            max_entries: None,
+            max_total_bytes: Some(2500),
+        });
+        // Each chunky ~ 1200 B (1200 "x"s + JSON framing).
+        let chunky = |label: &str| {
+            serde_json::json!({ "payload": format!("{}{}", label, "x".repeat(1200)) })
+        };
+        cache.store("a".into(), cached(chunky("A"), None)).await;
+        cache.store("b".into(), cached(chunky("B"), None)).await;
+        // Storing `c` (a third ~1200 B entry) pushes total over
+        // 2500 B → oldest (a) is evicted until we're back under cap.
+        cache.store("c".into(), cached(chunky("C"), None)).await;
+        assert!(cache.lookup("a").await.is_none(), "oldest entry evicted");
+        assert!(cache.lookup("b").await.is_some());
+        assert!(cache.lookup("c").await.is_some());
+        assert!(cache.total_bytes() <= 2500);
+    }
+
+    #[tokio::test]
+    async fn entry_larger_than_byte_cap_is_not_cached() {
+        // Edge case: a single entry whose size alone exceeds the cap.
+        // The store succeeds (cache::store doesn't return a result)
+        // but eviction immediately drops the just-written entry to
+        // stay under the limit — predictable, no oversized entries
+        // linger.
+        let cache = InMemoryCache::with_limits(CacheLimits {
+            max_entries: None,
+            max_total_bytes: Some(100),
+        });
+        let big = serde_json::json!({"payload": "x".repeat(500)});
+        cache.store("a".into(), cached(big, None)).await;
+        assert!(cache.lookup("a").await.is_none(), "oversize entry shouldn't linger");
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn store_renews_existing_key_position_in_fifo() {
+        let cache = InMemoryCache::with_limits(CacheLimits {
+            max_entries: Some(2),
+            max_total_bytes: None,
+        });
+        cache.store("a".into(), cached(serde_json::json!({"v": 1}), None)).await;
+        cache.store("b".into(), cached(serde_json::json!({"v": 2}), None)).await;
+        // Re-storing `a` moves it to the tail; the next store should
+        // evict `b` (now the oldest), not `a`.
+        cache.store("a".into(), cached(serde_json::json!({"v": 99}), None)).await;
+        cache.store("c".into(), cached(serde_json::json!({"v": 3}), None)).await;
+        assert!(cache.lookup("a").await.is_some(), "renewed entry should survive");
+        assert!(cache.lookup("b").await.is_none(), "stale entry should be evicted");
+        assert!(cache.lookup("c").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn purge_source_releases_tracked_bytes() {
+        let cache = InMemoryCache::new();
+        cache
+            .store(
+                "a".into(),
+                cached(serde_json::json!({"v": 1}), Some("route-x")),
+            )
+            .await;
+        cache
+            .store(
+                "b".into(),
+                cached(serde_json::json!({"v": 2}), Some("route-y")),
+            )
+            .await;
+        let before = cache.total_bytes();
+        let purged = cache.purge_source("route-x").await;
+        assert_eq!(purged, 1);
+        assert!(cache.total_bytes() < before);
+        assert_eq!(cache.len(), 1);
     }
 }

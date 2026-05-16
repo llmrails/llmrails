@@ -22,6 +22,7 @@ pub const RATELIMIT_CONSUMPTION_PCT_KEY: &str = "llmrails_ratelimit_consumption_
 pub const BACKGROUND_TASK_PANICS_KEY: &str = "llmrails_background_task_panics_total";
 pub const GATEWAY_PROVIDER_CLIENTS_KEY: &str = "llmrails_gateway_provider_clients_total";
 pub const CACHE_LOOKUP_KEY: &str = "llmrails_cache_lookup_total";
+pub const CACHE_EVICTIONS_KEY: &str = "llmrails_cache_evictions_total";
 pub const UPSTREAM_ATTEMPT_KEY: &str = "llmrails_upstream_attempt_total";
 
 /// Stable outcome label values for [`record_upstream_attempt`]. New
@@ -76,10 +77,15 @@ pub const GAUGE_METRICS: [MetricDef; 2] = [
     },
 ];
 
-pub const COUNTER_METRICS: [MetricDef; 7] = [
+pub const COUNTER_METRICS: [MetricDef; 8] = [
     MetricDef {
         key: BACKGROUND_TASK_PANICS_KEY,
         description: "Total panics in supervised long-running background tasks, by `task` label. Should normally be 0 — any increase points to a bug worth investigating.",
+        unit: Unit::Count,
+    },
+    MetricDef {
+        key: CACHE_EVICTIONS_KEY,
+        description: "InMemoryCache evictions, by `reason={bytes,entries}`. Steady non-zero rate indicates the cache caps are tighter than working-set size — bump CacheLimits or shorten TTL.",
         unit: Unit::Count,
     },
     MetricDef {
