@@ -144,6 +144,19 @@ pub fn create_router(state: AppState) -> Result<Router> {
             "/v1/images/generations",
             post(handlers::images::image_generations),
         )
+        // Image edits + variations: multipart in, image PNG ≤ 4 MB
+        // per OpenAI, plus optional mask + text fields. 8 MB body
+        // limit gives headroom for both the image and the mask.
+        .route(
+            "/v1/images/edits",
+            post(handlers::images::image_edits)
+                .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/images/variations",
+            post(handlers::images::image_variations)
+                .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
         // Audio endpoints. OpenAI caps audio uploads at 25 MB on
         // Whisper / gpt-4o-transcribe — match that ceiling so we
         // bounce oversize requests at the gateway instead of letting

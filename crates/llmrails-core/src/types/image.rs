@@ -9,6 +9,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+// Reuse the multipart file blob from audio. Name carries `Audio` for
+// historical reasons — it's just a byte container + metadata, valid
+// for any binary-file form field.
+pub use crate::types::audio::AudioFileBlob as ImageFileBlob;
+
 /// Transport body abstractions for image-generation gateway calls.
 /// Kept parallel with [`crate::types::embed::EmbedRequestBody`] so the
 /// gateway's send/receive plumbing can stay endpoint-agnostic.
@@ -89,6 +94,37 @@ pub struct ImageGenerationResponse {
     pub data: Vec<ImageGenerationData>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<ImageUsage>,
+}
+
+/// Parsed form fields for `POST /v1/images/edits`. The image (and
+/// optional mask) are held separately as [`ImageFileBlob`]s and
+/// forwarded to the upstream as multipart parts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ImageEditRequest {
+    pub model: String,
+    pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+/// Parsed form fields for `POST /v1/images/variations`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ImageVariationRequest {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 #[cfg(test)]

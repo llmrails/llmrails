@@ -135,6 +135,16 @@ impl ImageGenTransform for AzureDef {
         remove_model_field(&mut body);
         Ok(ImageRequestBody::Json(body))
     }
+
+    // Azure OpenAI does not currently expose image edits or
+    // variations — return `None` so the handler answers 501 instead
+    // of letting requests reach a path that always 404s upstream.
+    fn image_edits_endpoint_path(&self, _model: &str) -> Option<Cow<'static, str>> {
+        None
+    }
+    fn image_variations_endpoint_path(&self, _model: &str) -> Option<Cow<'static, str>> {
+        None
+    }
 }
 
 impl AudioTransform for AzureDef {

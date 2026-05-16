@@ -369,6 +369,151 @@ impl Gateway {
         transform.transform_image_generation_response(response_body)
     }
 
+    /// `POST /v1/images/edits` — multipart in, JSON out. Forwards an
+    /// image + optional mask + form fields to the upstream's edit
+    /// endpoint. Returns `ImageGenerationNotSupported` if the
+    /// provider doesn't support edits.
+    #[fastrace::trace]
+    pub async fn image_edit(
+        &self,
+        request: &crate::types::image::ImageEditRequest,
+        image: &crate::types::image::ImageFileBlob,
+        mask: Option<&crate::types::image::ImageFileBlob>,
+        instance: &ProviderInstance,
+    ) -> Result<crate::types::image::ImageGenerationResponse> {
+        let transform = instance.def.as_image_gen_transform().ok_or_else(|| {
+            GatewayError::ImageGenerationNotSupported {
+                provider: instance.def.name().to_string(),
+            }
+        })?;
+        let endpoint_path = transform
+            .image_edits_endpoint_path(&request.model)
+            .ok_or_else(|| GatewayError::ImageGenerationNotSupported {
+                provider: instance.def.name().to_string(),
+            })?;
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path.as_ref());
+        let headers = instance.build_headers()?;
+        let fields = transform.transform_image_edit_fields(request)?;
+
+        let mut form = reqwest::multipart::Form::new();
+        for (k, v) in fields {
+            form = form.text(k, v);
+        }
+        form = form.part(
+            "image",
+            reqwest::multipart::Part::bytes(image.bytes.to_vec())
+                .file_name(image.filename.clone())
+                .mime_str(&image.content_type)
+                .map_err(|e| {
+                    GatewayError::Validation(format!("invalid image mime type: {e}"))
+                })?,
+        );
+        if let Some(mask) = mask {
+            form = form.part(
+                "mask",
+                reqwest::multipart::Part::bytes(mask.bytes.to_vec())
+                    .file_name(mask.filename.clone())
+                    .mime_str(&mask.content_type)
+                    .map_err(|e| {
+                        GatewayError::Validation(format!("invalid mask mime type: {e}"))
+                    })?,
+            );
+        }
+
+        let client = self.client_for(instance);
+        let req = client
+            .request(
+                Method::POST,
+                reqwest::Url::parse(&url).map_err(|e| {
+                    GatewayError::Validation(format!(
+                        "provider {} produced invalid request url {}: {}",
+                        instance.def.name(),
+                        url,
+                        e
+                    ))
+                })?,
+            )
+            .headers(headers)
+            .headers(fastrace_reqwest::traceparent_headers())
+            .multipart(form)
+            .timeout(self.config.complete_request_timeout);
+        let response = req.send().await.map_err(GatewayError::Http)?;
+        if !response.status().is_success() {
+            return Err(provider_error(response, instance.def.name()).await);
+        }
+        let bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        serde_json::from_slice(&bytes).map_err(|e| GatewayError::Transform(e.to_string()))
+    }
+
+    /// `POST /v1/images/variations` — image-only multipart in, JSON
+    /// out. No prompt; the upstream generates N variations of the
+    /// provided image.
+    #[fastrace::trace]
+    pub async fn image_variation(
+        &self,
+        request: &crate::types::image::ImageVariationRequest,
+        image: &crate::types::image::ImageFileBlob,
+        instance: &ProviderInstance,
+    ) -> Result<crate::types::image::ImageGenerationResponse> {
+        let transform = instance.def.as_image_gen_transform().ok_or_else(|| {
+            GatewayError::ImageGenerationNotSupported {
+                provider: instance.def.name().to_string(),
+            }
+        })?;
+        let endpoint_path = transform
+            .image_variations_endpoint_path(&request.model)
+            .ok_or_else(|| GatewayError::ImageGenerationNotSupported {
+                provider: instance.def.name().to_string(),
+            })?;
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path.as_ref());
+        let headers = instance.build_headers()?;
+        let fields = transform.transform_image_variation_fields(request)?;
+
+        let mut form = reqwest::multipart::Form::new();
+        for (k, v) in fields {
+            form = form.text(k, v);
+        }
+        form = form.part(
+            "image",
+            reqwest::multipart::Part::bytes(image.bytes.to_vec())
+                .file_name(image.filename.clone())
+                .mime_str(&image.content_type)
+                .map_err(|e| {
+                    GatewayError::Validation(format!("invalid image mime type: {e}"))
+                })?,
+        );
+
+        let client = self.client_for(instance);
+        let req = client
+            .request(
+                Method::POST,
+                reqwest::Url::parse(&url).map_err(|e| {
+                    GatewayError::Validation(format!(
+                        "provider {} produced invalid request url {}: {}",
+                        instance.def.name(),
+                        url,
+                        e
+                    ))
+                })?,
+            )
+            .headers(headers)
+            .headers(fastrace_reqwest::traceparent_headers())
+            .multipart(form)
+            .timeout(self.config.complete_request_timeout);
+        let response = req.send().await.map_err(GatewayError::Http)?;
+        if !response.status().is_success() {
+            return Err(provider_error(response, instance.def.name()).await);
+        }
+        let bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        serde_json::from_slice(&bytes).map_err(|e| GatewayError::Transform(e.to_string()))
+    }
+
     /// Audio transcription / translation entry point. Streams the
     /// multipart body to the upstream untouched aside from the
     /// field-rename hook on the provider transform. Returns the JSON

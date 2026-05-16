@@ -372,6 +372,18 @@ pub trait ImageGenTransform: Send + Sync + 'static {
         Cow::Borrowed("/v1/images/generations")
     }
 
+    /// Endpoint path for `POST /v1/images/edits`. Returning `None`
+    /// signals the provider doesn't implement edits — handler 501s.
+    fn image_edits_endpoint_path(&self, _model: &str) -> Option<Cow<'static, str>> {
+        Some(Cow::Borrowed("/v1/images/edits"))
+    }
+
+    /// Endpoint path for `POST /v1/images/variations`. Returning
+    /// `None` signals the provider doesn't implement variations.
+    fn image_variations_endpoint_path(&self, _model: &str) -> Option<Cow<'static, str>> {
+        Some(Cow::Borrowed("/v1/images/variations"))
+    }
+
     fn transform_image_generation_request(
         &self,
         request: &ImageGenerationRequest,
@@ -387,6 +399,52 @@ pub trait ImageGenTransform: Send + Sync + 'static {
     ) -> Result<ImageGenerationResponse> {
         let ImageResponseBody::Json(body) = body;
         serde_json::from_value(body).map_err(|error| GatewayError::Transform(error.to_string()))
+    }
+
+    /// Map an edit request to the form fields the upstream expects.
+    /// Default emits exactly the OpenAI shape — providers with
+    /// different field names override.
+    fn transform_image_edit_fields(
+        &self,
+        request: &crate::types::image::ImageEditRequest,
+    ) -> Result<Vec<(String, String)>> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        out.push(("model".into(), request.model.clone()));
+        out.push(("prompt".into(), request.prompt.clone()));
+        if let Some(n) = request.n {
+            out.push(("n".into(), n.to_string()));
+        }
+        if let Some(s) = &request.size {
+            out.push(("size".into(), s.clone()));
+        }
+        if let Some(f) = &request.response_format {
+            out.push(("response_format".into(), f.clone()));
+        }
+        if let Some(u) = &request.user {
+            out.push(("user".into(), u.clone()));
+        }
+        Ok(out)
+    }
+
+    fn transform_image_variation_fields(
+        &self,
+        request: &crate::types::image::ImageVariationRequest,
+    ) -> Result<Vec<(String, String)>> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        out.push(("model".into(), request.model.clone()));
+        if let Some(n) = request.n {
+            out.push(("n".into(), n.to_string()));
+        }
+        if let Some(s) = &request.size {
+            out.push(("size".into(), s.clone()));
+        }
+        if let Some(f) = &request.response_format {
+            out.push(("response_format".into(), f.clone()));
+        }
+        if let Some(u) = &request.user {
+            out.push(("user".into(), u.clone()));
+        }
+        Ok(out)
     }
 }
 

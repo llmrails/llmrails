@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use axum::{
     Json,
-    extract::State,
+    extract::{Multipart, State},
     response::{IntoResponse, Response},
 };
 use fastrace::prelude::*;
@@ -24,7 +24,10 @@ use llmrails_core::{
     error::ProviderErrorClass,
     types::{
         common::Usage,
-        image::{ImageGenerationRequest, ImageGenerationResponse},
+        image::{
+            ImageEditRequest, ImageFileBlob, ImageGenerationRequest, ImageGenerationResponse,
+            ImageVariationRequest,
+        },
     },
 };
 use log::error;
@@ -399,4 +402,333 @@ async fn capture_response_body_if_sampled(
     ctx.extensions_mut()
         .await
         .insert(CapturedResponseBody(capture.truncate_body(body)));
+}
+
+// ─── Edits + variations (multipart in, JSON out) ────────────────────────
+
+#[derive(Default)]
+struct EditMultipart {
+    fields: Vec<(String, String)>,
+    image: Option<ImageFileBlob>,
+    mask: Option<ImageFileBlob>,
+}
+
+async fn parse_edit_multipart(mut multipart: Multipart) -> Result<EditMultipart, ImageError> {
+    let mut out = EditMultipart::default();
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ImageError::MultipartParse(e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "image" | "mask" => {
+                let filename = field.file_name().unwrap_or("image.png").to_string();
+                let content_type = field
+                    .content_type()
+                    .unwrap_or("application/octet-stream")
+                    .to_string();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| ImageError::MultipartParse(e.to_string()))?;
+                let blob = ImageFileBlob {
+                    filename,
+                    content_type,
+                    bytes,
+                };
+                if name == "image" {
+                    out.image = Some(blob);
+                } else {
+                    out.mask = Some(blob);
+                }
+            }
+            _ => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|e| ImageError::MultipartParse(e.to_string()))?;
+                out.fields.push((name, value));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::result_large_err)]
+fn build_edit_request(parsed: &EditMultipart) -> Result<ImageEditRequest, ImageError> {
+    let mut model: Option<String> = None;
+    let mut prompt: Option<String> = None;
+    let mut n: Option<u32> = None;
+    let mut size: Option<String> = None;
+    let mut response_format: Option<String> = None;
+    let mut user: Option<String> = None;
+    for (k, v) in &parsed.fields {
+        match k.as_str() {
+            "model" => model = Some(v.clone()),
+            "prompt" => prompt = Some(v.clone()),
+            "n" => n = v.parse().ok(),
+            "size" => size = Some(v.clone()),
+            "response_format" => response_format = Some(v.clone()),
+            "user" => user = Some(v.clone()),
+            _ => {}
+        }
+    }
+    Ok(ImageEditRequest {
+        // `model` defaults to dall-e-2 on OpenAI; require it
+        // explicitly here so routing always has a model to resolve.
+        model: model.ok_or_else(|| ImageError::MissingField("model".into()))?,
+        prompt: prompt.ok_or_else(|| ImageError::MissingField("prompt".into()))?,
+        n,
+        size,
+        response_format,
+        user,
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn build_variation_request(parsed: &EditMultipart) -> Result<ImageVariationRequest, ImageError> {
+    let mut model: Option<String> = None;
+    let mut n: Option<u32> = None;
+    let mut size: Option<String> = None;
+    let mut response_format: Option<String> = None;
+    let mut user: Option<String> = None;
+    for (k, v) in &parsed.fields {
+        match k.as_str() {
+            "model" => model = Some(v.clone()),
+            "n" => n = v.parse().ok(),
+            "size" => size = Some(v.clone()),
+            "response_format" => response_format = Some(v.clone()),
+            "user" => user = Some(v.clone()),
+            _ => {}
+        }
+    }
+    Ok(ImageVariationRequest {
+        model: model.ok_or_else(|| ImageError::MissingField("model".into()))?,
+        n,
+        size,
+        response_format,
+        user,
+    })
+}
+
+pub async fn image_edits(
+    State(state): State<AppState>,
+    mut request_ctx: RequestContext,
+    multipart: Multipart,
+) -> Result<Response, ImageError> {
+    let plugins = state.plugins().clone();
+    plugins.on_request_received(&mut request_ctx).await?;
+
+    let parsed = parse_edit_multipart(multipart).await?;
+    let image = parsed
+        .image
+        .as_ref()
+        .ok_or_else(|| ImageError::MissingField("image".into()))?;
+    let mask = parsed.mask.as_ref();
+    let mut request_data = build_edit_request(&parsed)?;
+
+    let identifier = request_data.model.clone();
+    plugins.on_authorize(&mut request_ctx, &identifier).await?;
+
+    let resources = state.resources();
+    let resolved = resources
+        .resolve_attempts(&identifier, &Uuid::new_v4().to_string())
+        .ok_or(ImageError::MissingModelInContext)?;
+    let model_entry = resolved
+        .attempts
+        .first()
+        .ok_or(ImageError::MissingModelInContext)?
+        .clone();
+    prepare_attempt_context(&mut request_ctx, &model_entry).await;
+    request_data.model = model_entry.model.clone();
+
+    if let Err(rej) = plugins.pre_upstream(&mut request_ctx).await {
+        return Err(rej.into());
+    }
+
+    let timeout = model_entry.timeout.map(Duration::from_millis);
+    let provider = match model_entry.provider(resources.as_ref()) {
+        Some(p) => p,
+        None => {
+            return Err(ImageError::GatewayError(GatewayError::Internal(format!(
+                "provider {} not found",
+                model_entry.provider_id
+            ))));
+        }
+    };
+    let provider_instance = match create_provider_instance(state.gateway().as_ref(), &provider) {
+        Ok(p) => p,
+        Err(err) => return Err(err.into()),
+    };
+
+    let span = Span::enter_with_local_parent("llmrails.images.edits");
+    span.add_property(|| ("llmrails.model", model_entry.model.clone()));
+
+    let upstream_call_start = std::time::Instant::now();
+    let (response, _span) = (WithSpan {
+        inner: maybe_timeout(
+            timeout,
+            state
+                .gateway()
+                .image_edit(&request_data, image, mask, &provider_instance),
+        ),
+        span: Some(span),
+    })
+    .await;
+    request_ctx
+        .extensions_mut()
+        .await
+        .insert(crate::proxy::UpstreamCallElapsed(
+            upstream_call_start.elapsed(),
+        ));
+
+    crate::utils::metrics::record_upstream_attempt(
+        &model_entry.provider_id,
+        &model_entry.model,
+        match &response {
+            Ok(Ok(_)) => crate::utils::metrics::OUTCOME_SUCCESS,
+            Ok(Err(err)) => err.error_class().as_str(),
+            Err(_) => crate::utils::metrics::OUTCOME_TIMEOUT,
+        },
+        0,
+    );
+
+    match response {
+        Ok(Ok(resp)) => {
+            let usage = Usage::default();
+            let mut http_resp = Json(resp).into_response();
+            plugins.post_upstream(&mut request_ctx, &usage, false).await;
+            plugins
+                .inject_response_headers(&mut request_ctx, http_resp.headers_mut())
+                .await;
+            Ok(http_resp)
+        }
+        Ok(Err(err)) => {
+            let class = err.error_class();
+            let http_status = if let GatewayError::Provider { status, .. } = &err {
+                Some(status.as_u16())
+            } else {
+                None
+            };
+            plugins.on_error(&mut request_ctx, class, http_status).await;
+            Err(ImageError::GatewayError(err))
+        }
+        Err(elapsed) => {
+            plugins
+                .on_error(&mut request_ctx, ProviderErrorClass::Timeout, None)
+                .await;
+            Err(ImageError::Timeout(elapsed))
+        }
+    }
+}
+
+pub async fn image_variations(
+    State(state): State<AppState>,
+    mut request_ctx: RequestContext,
+    multipart: Multipart,
+) -> Result<Response, ImageError> {
+    let plugins = state.plugins().clone();
+    plugins.on_request_received(&mut request_ctx).await?;
+
+    let parsed = parse_edit_multipart(multipart).await?;
+    let image = parsed
+        .image
+        .as_ref()
+        .ok_or_else(|| ImageError::MissingField("image".into()))?;
+    let mut request_data = build_variation_request(&parsed)?;
+
+    let identifier = request_data.model.clone();
+    plugins.on_authorize(&mut request_ctx, &identifier).await?;
+
+    let resources = state.resources();
+    let resolved = resources
+        .resolve_attempts(&identifier, &Uuid::new_v4().to_string())
+        .ok_or(ImageError::MissingModelInContext)?;
+    let model_entry = resolved
+        .attempts
+        .first()
+        .ok_or(ImageError::MissingModelInContext)?
+        .clone();
+    prepare_attempt_context(&mut request_ctx, &model_entry).await;
+    request_data.model = model_entry.model.clone();
+
+    if let Err(rej) = plugins.pre_upstream(&mut request_ctx).await {
+        return Err(rej.into());
+    }
+
+    let timeout = model_entry.timeout.map(Duration::from_millis);
+    let provider = match model_entry.provider(resources.as_ref()) {
+        Some(p) => p,
+        None => {
+            return Err(ImageError::GatewayError(GatewayError::Internal(format!(
+                "provider {} not found",
+                model_entry.provider_id
+            ))));
+        }
+    };
+    let provider_instance = match create_provider_instance(state.gateway().as_ref(), &provider) {
+        Ok(p) => p,
+        Err(err) => return Err(err.into()),
+    };
+
+    let span = Span::enter_with_local_parent("llmrails.images.variations");
+    span.add_property(|| ("llmrails.model", model_entry.model.clone()));
+
+    let upstream_call_start = std::time::Instant::now();
+    let (response, _span) = (WithSpan {
+        inner: maybe_timeout(
+            timeout,
+            state
+                .gateway()
+                .image_variation(&request_data, image, &provider_instance),
+        ),
+        span: Some(span),
+    })
+    .await;
+    request_ctx
+        .extensions_mut()
+        .await
+        .insert(crate::proxy::UpstreamCallElapsed(
+            upstream_call_start.elapsed(),
+        ));
+
+    crate::utils::metrics::record_upstream_attempt(
+        &model_entry.provider_id,
+        &model_entry.model,
+        match &response {
+            Ok(Ok(_)) => crate::utils::metrics::OUTCOME_SUCCESS,
+            Ok(Err(err)) => err.error_class().as_str(),
+            Err(_) => crate::utils::metrics::OUTCOME_TIMEOUT,
+        },
+        0,
+    );
+
+    match response {
+        Ok(Ok(resp)) => {
+            let usage = Usage::default();
+            let mut http_resp = Json(resp).into_response();
+            plugins.post_upstream(&mut request_ctx, &usage, false).await;
+            plugins
+                .inject_response_headers(&mut request_ctx, http_resp.headers_mut())
+                .await;
+            Ok(http_resp)
+        }
+        Ok(Err(err)) => {
+            let class = err.error_class();
+            let http_status = if let GatewayError::Provider { status, .. } = &err {
+                Some(status.as_u16())
+            } else {
+                None
+            };
+            plugins.on_error(&mut request_ctx, class, http_status).await;
+            Err(ImageError::GatewayError(err))
+        }
+        Err(elapsed) => {
+            plugins
+                .on_error(&mut request_ctx, ProviderErrorClass::Timeout, None)
+                .await;
+            Err(ImageError::Timeout(elapsed))
+        }
+    }
 }

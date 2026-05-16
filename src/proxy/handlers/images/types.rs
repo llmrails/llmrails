@@ -20,6 +20,10 @@ pub enum ImageError {
     Timeout(#[from] Elapsed),
     #[error("Model was not inserted into request context after authorization check")]
     MissingModelInContext,
+    #[error("Multipart request missing required field: {0}")]
+    MissingField(String),
+    #[error("Multipart parse error: {0}")]
+    MultipartParse(String),
 }
 
 impl From<PluginRejection> for ImageError {
@@ -108,6 +112,28 @@ impl IntoResponse for ImageError {
                         "message": "model missing in request context",
                         "type": "server_error",
                         "code": "internal_error"
+                    }
+                })),
+            )
+                .into_response(),
+            ImageError::MissingField(name) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": {
+                        "message": format!("missing required field: {name}"),
+                        "type": "invalid_request_error",
+                        "code": "missing_field"
+                    }
+                })),
+            )
+                .into_response(),
+            ImageError::MultipartParse(msg) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": {
+                        "message": format!("multipart parse error: {msg}"),
+                        "type": "invalid_request_error",
+                        "code": "multipart_parse_error"
                     }
                 })),
             )
