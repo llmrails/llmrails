@@ -141,11 +141,10 @@ impl OidcState {
 /// first, then a small list of common defaults (Okta, Cognito,
 /// Azure). Values are lower-cased so policy code can do case-
 /// insensitive matches; non-string members are skipped silently.
-//
-// Wired into the request path by a follow-up that promotes the
-// `Principal::groups` field to a policy input. Allowed dead-code
-// in the meantime so the unit tests keep documenting the contract.
-#[allow(dead_code)]
+///
+/// Called by the OIDC callback handler after id-token verification;
+/// the result is stored on the session cookie and surfaced via
+/// `Principal::groups` for downstream policy.
 pub fn extract_groups(
     claims: &serde_json::Value,
     override_claim: Option<&str>,

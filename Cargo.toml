@@ -46,7 +46,15 @@ thiserror = "2"
 tokio = { version = "1.52.3", features = ["full", "test-util"] }
 utoipa = "5.5.0"
 uuid = { version = "1.22.0", features = ["v4"] }
-sha2 = "0.11"
+# NOTE: sha2 is pinned to 0.10 (not 0.11). Dependabot bumped it to
+# 0.11 in PR #5 and CI passed because the default build doesn't
+# enable `oidc-admin`; the feature build fails because hmac 0.12
+# (transitively required by openidconnect) lives on digest 0.10
+# traits while sha2 0.11 implements digest 0.11 traits, so
+# `Hmac<sha2::Sha256>` can't resolve. Re-bump only after hmac &
+# its transitive consumers (openidconnect etc.) move to digest
+# 0.11, and verify `cargo build --features oidc-admin` works.
+sha2 = "0.10"
 regex = "1"
 arc-swap = "1"
 base64 = "0.22"

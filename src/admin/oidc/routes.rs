@@ -197,10 +197,36 @@ async fn callback(
             .into_response();
     };
 
+    // Pull the IdP-supplied groups claim out of the id-token. The
+    // openidconnect `IdTokenClaims` we have only carries the
+    // OIDC-standard subset; arbitrary claims like `groups`,
+    // `cognito:groups`, `roles` live in the raw JWT payload. We
+    // decode the JWT's middle segment ourselves (already verified
+    // upstream by `claims()`) and hand it to `extract_groups` with
+    // the operator-configured claim-name override.
+    let raw_groups_claims: serde_json::Value = {
+        let jwt = id_token.to_string();
+        match decode_jwt_payload(&jwt) {
+            Some(v) => v,
+            None => {
+                warn!(
+                    "id_token JWT did not have a parseable payload segment; \
+                     proceeding with empty groups"
+                );
+                serde_json::Value::Null
+            }
+        }
+    };
+    let groups = crate::admin::oidc::extract_groups(
+        &raw_groups_claims,
+        oidc.config.groups_claim.as_deref(),
+    );
+
     let session = Session {
         sub: claims.subject().as_str().to_string(),
         user_id: entry.id.clone(),
         exp: now_unix() + DEFAULT_SESSION_TTL_SECS,
+        groups,
     };
     let session_cookie = encode(&session, &oidc.config.session_secret);
 
@@ -285,4 +311,85 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         acc |= x ^ y;
     }
     acc == 0
+}
+
+/// Decode the middle (payload) segment of a JWT into JSON. The
+/// caller has *already* verified the JWT via the openidconnect
+/// `claims()` helper — we're not re-validating signatures here, only
+/// reaching into the payload for arbitrary non-OIDC-standard claims
+/// (groups, roles, cognito:groups) that openidconnect-rs's
+/// `IdTokenClaims` doesn't surface without a custom
+/// `AdditionalClaims` impl.
+fn decode_jwt_payload(jwt: &str) -> Option<serde_json::Value> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let mut parts = jwt.split('.');
+    let _header = parts.next()?;
+    let payload = parts.next()?;
+    // Tolerate either padded or unpadded base64url. openidconnect
+    // strips padding; some IdPs include it.
+    let trimmed = payload.trim_end_matches('=');
+    let bytes = URL_SAFE_NO_PAD.decode(trimmed).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::json;
+
+    use super::*;
+
+    fn build_jwt(payload: &serde_json::Value) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(payload).unwrap());
+        // Signature segment can be anything; `decode_jwt_payload`
+        // does not verify, only parse.
+        format!("{header}.{body}.signature")
+    }
+
+    #[test]
+    fn decode_jwt_payload_extracts_groups_claim() {
+        let jwt = build_jwt(&json!({
+            "sub": "u-1",
+            "email": "alice@example.com",
+            "groups": ["Admin", "Ops"]
+        }));
+        let payload = decode_jwt_payload(&jwt).expect("payload parses");
+        assert_eq!(payload["sub"], "u-1");
+        assert_eq!(payload["groups"][0], "Admin");
+    }
+
+    #[test]
+    fn decode_jwt_payload_handles_padded_base64() {
+        // Build a payload whose encoded length is not a multiple of
+        // 4 so the unpadded form differs from the padded form. Some
+        // IdPs (notably older Azure tenants) emit padded JWTs.
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"u-2"}"#);
+        // Add a stray `=` to simulate an IdP that re-padded the segment.
+        let jwt = format!("{header}.{payload}=.sig");
+        let got = decode_jwt_payload(&jwt).expect("padded payload parses");
+        assert_eq!(got["sub"], "u-2");
+    }
+
+    #[test]
+    fn decode_jwt_payload_returns_none_for_missing_segments() {
+        assert!(decode_jwt_payload("only-one-segment").is_none());
+        // Empty input and a JWT whose payload segment is non-base64
+        // both fail. We don't pin the two-segment shape — only the
+        // unparseable forms — because cargo's iterator split
+        // happens to accept JWTs missing the signature segment and
+        // that's an acceptable parse for *payload extraction*.
+        assert!(decode_jwt_payload("a.b.c").is_none());
+        assert!(decode_jwt_payload("").is_none());
+    }
+
+    #[test]
+    fn decode_jwt_payload_returns_none_for_non_json_payload() {
+        let header = URL_SAFE_NO_PAD.encode(b"{}");
+        let payload = URL_SAFE_NO_PAD.encode(b"not json");
+        let jwt = format!("{header}.{payload}.sig");
+        assert!(decode_jwt_payload(&jwt).is_none());
+    }
 }

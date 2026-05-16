@@ -52,12 +52,11 @@ pub struct OidcConfig {
     /// default falls back to `DEFAULT_EXTRA_SCOPES`.
     pub extra_scopes: Vec<String>,
     /// Override for the claim name that carries group labels. When
-    /// `None` the middleware probes `groups`, `cognito:groups`,
-    /// `roles` in that order. Reserved for the follow-up that lifts
-    /// groups out of the id-token claims into [`Principal::groups`];
-    /// the parser stages it here so operators can configure it ahead
-    /// of that wiring.
-    #[allow(dead_code)]
+    /// `None` the `/callback` handler probes `groups`,
+    /// `cognito:groups`, `roles` in that order via
+    /// `oidc::extract_groups` and stashes the result on the session
+    /// cookie for the middleware to copy onto
+    /// [`Principal::groups`](crate::admin::principal::Principal).
     pub groups_claim: Option<String>,
 }
 

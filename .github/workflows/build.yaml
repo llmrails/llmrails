@@ -75,6 +75,21 @@ jobs:
       - name: Run Test
         run: cargo test --workspace --locked
 
+      # Optional features change the dependency graph; default builds
+      # don't compile them, so a dependabot bump can silently break
+      # them. Exercise the OIDC feature here so sha2 / hmac / digest
+      # incompatibilities (e.g. PR #5+#6 left hmac 0.12 + sha2 0.11 on
+      # incompatible `digest` major versions and CI didn't catch it
+      # until a feature-build was attempted) surface at PR time
+      # instead of after merge. Other optional features
+      # (`persistent-events-postgres`, `distributed-ratelimit-dragonfly`,
+      # `wasm-plugins`) deserve similar canaries once they accumulate
+      # version-skew risk.
+      - name: Lint (oidc-admin feature)
+        run: cargo clippy --features oidc-admin --all-targets --locked -- -D warnings
+      - name: Test (oidc-admin feature)
+        run: cargo test --features oidc-admin --locked
+
       - name: Run E2E Test
         run: |
           pnpm -C tests install --frozen-lockfile

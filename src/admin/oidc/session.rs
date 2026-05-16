@@ -46,11 +46,20 @@ pub const PENDING_COOKIE_TTL_SECS: i64 = 10 * 60;
 
 /// Identity payload installed by `/callback` once the IdP has issued
 /// a verified id-token. `exp` is unix seconds.
+///
+/// `groups` carries the normalized (lower-cased) IdP-supplied group
+/// labels that the `/callback` handler extracted from the id-token
+/// using `OidcConfig.groups_claim` (or the default claim probe).
+/// `#[serde(default)]` keeps old sessions issued before this field
+/// existed valid through their TTL — they simply land with an empty
+/// `groups` vector, matching the legacy behaviour.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub sub: String,
     pub user_id: String,
     pub exp: i64,
+    #[serde(default)]
+    pub groups: Vec<String>,
 }
 
 /// State stash set by `/login` and consumed by `/callback`. The IdP
@@ -196,6 +205,7 @@ mod tests {
             sub: "auth0|abc".into(),
             user_id: "u_42".into(),
             exp: now_unix() + 3600,
+            groups: vec!["admin".into(), "billing-ops".into()],
         };
         let encoded = encode(&session, SECRET);
         let decoded: Session = decode(&encoded, SECRET).unwrap();
@@ -221,6 +231,7 @@ mod tests {
             sub: "s".into(),
             user_id: "u".into(),
             exp: now_unix() + 60,
+            groups: Vec::new(),
         };
         let encoded = encode(&session, SECRET);
         let err = decode::<Session>(&encoded, b"another-32-byte-secret-different").unwrap_err();
@@ -233,6 +244,7 @@ mod tests {
             sub: "s".into(),
             user_id: "u".into(),
             exp: now_unix() + 60,
+            groups: Vec::new(),
         };
         let encoded = encode(&session, SECRET);
         // Swap the payload but keep the original signature. Even
@@ -244,6 +256,7 @@ mod tests {
                 sub: "attacker".into(),
                 user_id: "root".into(),
                 exp: now_unix() + 60,
+                groups: Vec::new(),
             })
             .unwrap(),
         );
@@ -258,6 +271,7 @@ mod tests {
             sub: "s".into(),
             user_id: "u".into(),
             exp: now_unix() + 60,
+            groups: Vec::new(),
         };
         let encoded = encode(&session, SECRET);
         let (payload, sig) = encoded.split_once('.').unwrap();
@@ -284,11 +298,36 @@ mod tests {
     }
 
     #[test]
+    fn session_without_groups_field_deserialises_to_empty_vec() {
+        // Backwards compatibility: a session cookie issued before
+        // the `groups` field existed (e.g. from a long-lived 12h
+        // session in flight at the time of the gateway upgrade) must
+        // still decode cleanly, landing the principal with an empty
+        // group list. `#[serde(default)]` on the field is what
+        // guarantees this; pin it so a future change doesn't quietly
+        // break in-flight sessions.
+        let legacy_json = serde_json::json!({
+            "sub": "old-sub",
+            "user_id": "old-user",
+            "exp": now_unix() + 3600,
+        });
+        let payload = B64.encode(serde_json::to_vec(&legacy_json).unwrap());
+        let sig = sign(payload.as_bytes(), SECRET);
+        let cookie = format!("{payload}.{sig}");
+
+        let decoded: Session = decode(&cookie, SECRET).expect("legacy session decodes");
+        assert_eq!(decoded.sub, "old-sub");
+        assert_eq!(decoded.user_id, "old-user");
+        assert!(decoded.groups.is_empty());
+    }
+
+    #[test]
     fn decode_rejects_expired_session() {
         let session = Session {
             sub: "s".into(),
             user_id: "u".into(),
             exp: now_unix() - 1, // already expired
+            groups: Vec::new(),
         };
         let encoded = encode(&session, SECRET);
         let err = decode::<Session>(&encoded, SECRET).unwrap_err();

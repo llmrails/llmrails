@@ -101,7 +101,7 @@ fn resolve_principal(
     // is reachable from the middleware too. No runtime work.
     let _ = oidc.config.extra_scopes.len();
 
-    build_principal(&session.sub, &entry, |id| {
+    build_principal(&session.sub, &entry, session.groups.clone(), |id| {
         state
             .resources
             .access_profiles
@@ -119,6 +119,7 @@ fn resolve_principal(
 fn build_principal(
     session_sub: &str,
     user: &User,
+    groups: Vec<String>,
     resolve_profile_name: impl FnOnce(&str) -> Option<String>,
 ) -> Result<Principal, AuthFailure> {
     let access_profile_name = match user.access_profile_id.as_deref() {
@@ -135,11 +136,10 @@ fn build_principal(
         subject: session_sub.to_string(),
         email: Some(user.email.clone()),
         display_name: Some(user.name.clone()),
-        // The id-token's `groups` claim is folded into the session
-        // when richer per-request authorisation arrives. For now the
-        // policy layer only consults `access_profile_name`, so we
-        // ship an empty vector to keep the wire shape stable.
-        groups: Vec::new(),
+        // IdP-supplied groups, already normalised to lower-case by
+        // `oidc::extract_groups` at /callback time. Policy code can
+        // do case-insensitive matches without re-normalising.
+        groups,
         access_profile_name,
     })
 }
@@ -259,7 +259,7 @@ mod tests {
         // Principal carries the profile's *name* (admin gate keys
         // policy by name, not id).
         let user = user_fixture(Some("ap-readers"));
-        let principal = build_principal("idp-sub-123", &user, |id| {
+        let principal = build_principal("idp-sub-123", &user, Vec::new(), |id| {
             assert_eq!(id, "ap-readers");
             Some("budget-readers".into())
         })
@@ -277,12 +277,29 @@ mod tests {
     }
 
     #[test]
+    fn build_principal_propagates_groups_from_session() {
+        // /callback extracted groups from the id-token claims and
+        // stashed them on the session cookie. The middleware must
+        // copy them through to Principal.groups so the downstream
+        // policy gate can match on them.
+        let user = user_fixture(None);
+        let principal = build_principal(
+            "idp-sub-groups",
+            &user,
+            vec!["admin".into(), "billing-ops".into()],
+            |_| None,
+        )
+        .expect("no profile id, groups propagation only");
+        assert_eq!(principal.groups, vec!["admin", "billing-ops"]);
+    }
+
+    #[test]
     fn build_principal_without_profile_leaves_none() {
         // User has no access_profile_id → unscoped (admin-style)
         // session. Regression for pre-bridge behaviour; the policy
         // gate treats `None` as full admin.
         let user = user_fixture(None);
-        let principal = build_principal("idp-sub-456", &user, |_| {
+        let principal = build_principal("idp-sub-456", &user, Vec::new(), |_| {
             panic!("no access_profile_id is set, lookup must not run");
         })
         .expect("missing profile id is a valid no-op");
@@ -296,7 +313,7 @@ mod tests {
         // None → must reject rather than silently escalating the
         // user to full admin.
         let user = user_fixture(Some("ghost"));
-        let err = build_principal("idp-sub-789", &user, |_| None)
+        let err = build_principal("idp-sub-789", &user, Vec::new(), |_| None)
             .expect_err("dangling profile id must fail closed");
 
         match err {
