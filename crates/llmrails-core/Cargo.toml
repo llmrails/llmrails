@@ -18,6 +18,7 @@ aws-smithy-runtime-api.workspace = true
 aws-smithy-types.workspace = true
 futures.workspace = true
 fastrace.workspace = true
+fastrace-reqwest = "0.3"
 pin-project.workspace = true
 thiserror.workspace = true
 percent-encoding.workspace = true

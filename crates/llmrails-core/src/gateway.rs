@@ -430,7 +430,20 @@ impl Gateway {
         fastrace::prelude::LocalSpan::add_property(|| ("server.address", host.clone()));
 
         let client = self.client_for(instance);
-        let request = client.request(method, url).headers(headers).body(body);
+        let request = client
+            .request(method, url)
+            .headers(headers)
+            // Forward W3C trace context to the upstream. With
+            // `#[fastrace::trace]` on this function, `traceparent_headers`
+            // emits a `traceparent` whose span-id is *this* span — so
+            // downstream services (self-hosted backends, APM sidecars,
+            // any provider that bridges OTel) see the upstream HTTP
+            // call as a child of `gateway.send_request`. No-op for
+            // SaaS providers that don't propagate the header, but
+            // costless. Override allowed by passing the header on the
+            // provider's `custom_headers`.
+            .headers(fastrace_reqwest::traceparent_headers())
+            .body(body);
         let request = if stream {
             request
         } else {
@@ -2626,5 +2639,78 @@ mod tests {
         let _ = gateway.client_for(&hub_a);
         let _ = gateway.client_for(&native);
         assert_eq!(gateway.cached_client_count(), 2);
+    }
+
+    /// With an active fastrace root span, outbound upstream requests
+    /// carry a W3C `traceparent` header whose trace-id matches the
+    /// root's. Without a root span (default `#[tokio::test]`), no
+    /// header is emitted — the safer default.
+    #[tokio::test]
+    async fn send_request_forwards_w3c_traceparent_when_span_active() {
+        use fastrace::prelude::*;
+
+        let observed_traceparent: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let observed = observed_traceparent.clone();
+        let router = Router::new().route(
+            "/v1/chat/completions",
+            post(
+                move |headers: http::HeaderMap, Json(_): Json<Value>| {
+                    let observed = observed.clone();
+                    async move {
+                        *observed.lock().await = headers
+                            .get("traceparent")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        Json(json!({
+                            "id": "chatcmpl-1",
+                            "object": "chat.completion",
+                            "created": 0,
+                            "model": "gpt-test",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "ok"},
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                    }
+                },
+            ),
+        );
+        let (base_url, server) = spawn_server(router).await;
+
+        let gateway = Gateway::new(ProviderRegistry::builder().build());
+        let instance = ProviderInstance {
+            def: Arc::new(HubTestProvider),
+            auth: ProviderAuth::ApiKey("s".into()),
+            base_url_override: Some(base_url),
+            custom_headers: HeaderMap::new(),
+        };
+        let request: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "gpt-test",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+
+        let root_ctx = SpanContext::random();
+        let expected_trace_id = format!("{:032x}", root_ctx.trace_id.0);
+        let root = Span::root("test_root", root_ctx);
+        let _g = root.set_local_parent();
+        let _ = gateway.chat_completion(&request, &instance).await.unwrap();
+        drop(_g);
+
+        let got = observed_traceparent
+            .lock()
+            .await
+            .clone()
+            .expect("upstream should have seen a traceparent header");
+        // Format: 00-<32-hex trace-id>-<16-hex span-id>-<2-hex flags>
+        let parts: Vec<&str> = got.split('-').collect();
+        assert_eq!(parts.len(), 4, "malformed traceparent: {got}");
+        assert_eq!(parts[0], "00");
+        assert_eq!(parts[1], expected_trace_id, "trace-id mismatch");
+        assert_eq!(parts[2].len(), 16);
+        assert_eq!(parts[3].len(), 2);
+
+        server.abort();
     }
 }

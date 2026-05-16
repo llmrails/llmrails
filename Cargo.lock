@@ -2812,6 +2812,7 @@ dependencies = [
  "axum",
  "bytes",
  "fastrace",
+ "fastrace-reqwest",
  "futures",
  "http 1.4.0",
  "metrics",
