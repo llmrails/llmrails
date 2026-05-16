@@ -1,0 +1,128 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "llmrails.fullname" . }}
+  labels:
+    {{- include "llmrails.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "llmrails.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "llmrails.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # Roll the pods whenever the rendered config changes so
+        # operators don't need to remember to bounce after a chart
+        # values edit.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "llmrails.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: llmrails
+          image: {{ include "llmrails.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          args: ["--config", "/etc/llmrails/config.yaml"]
+          ports:
+            - name: proxy
+              containerPort: {{ .Values.service.proxyPort }}
+              protocol: TCP
+            - name: admin
+              containerPort: {{ .Values.service.adminPort }}
+              protocol: TCP
+          env:
+            # Admin key comes from a Secret so it stays out of the
+            # ConfigMap (which is world-readable inside the cluster
+            # by anyone with `kubectl get cm`).
+            - name: LLMRAILS_ADMIN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "llmrails.adminKeySecretName" . }}
+                  key: LLMRAILS_ADMIN_KEY
+            {{- if .Values.oidc.enabled }}
+            - name: LLMRAILS_OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: LLMRAILS_OIDC_REDIRECT_URL
+              value: {{ .Values.oidc.redirectUrl | quote }}
+            {{- if .Values.oidc.groupsClaim }}
+            - name: LLMRAILS_OIDC_GROUPS_CLAIM
+              value: {{ .Values.oidc.groupsClaim | quote }}
+            {{- end }}
+            - name: LLMRAILS_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ if .Values.secrets.existingOidcSecret }}{{ .Values.secrets.existingOidcSecret }}{{ else }}{{ include "llmrails.fullname" . }}-oidc{{ end }}
+                  key: LLMRAILS_OIDC_CLIENT_ID
+            - name: LLMRAILS_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ if .Values.secrets.existingOidcSecret }}{{ .Values.secrets.existingOidcSecret }}{{ else }}{{ include "llmrails.fullname" . }}-oidc{{ end }}
+                  key: LLMRAILS_OIDC_CLIENT_SECRET
+            - name: LLMRAILS_SESSION_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ if .Values.secrets.existingSessionHmacSecret }}{{ .Values.secrets.existingSessionHmacSecret }}{{ else }}{{ include "llmrails.fullname" . }}-session{{ end }}
+                  key: LLMRAILS_SESSION_HMAC_KEY
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/llmrails
+              readOnly: true
+            # Writable tmp for any transient files; required because
+            # `readOnlyRootFilesystem: true` is set.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "llmrails.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

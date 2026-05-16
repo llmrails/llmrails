@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Helm chart** (`charts/llmrails/`). Standard chart with values for
+  image, replicas / autoscaling (HPA), ingress, NetworkPolicy, PDB,
+  pod / container securityContext (non-root, read-only FS, drop ALL
+  caps), probes wired to `/healthz` and `/readyz`, OIDC admin auth,
+  and chart-managed-or-externally-managed Secret strategies. CI runs
+  `helm lint` plus `helm template` against both default values and
+  the `ci/test-values.yaml` "every gated path on" file. README walks
+  through quickstart with Bitnami etcd, secret rotation, OTel
+  exporter wiring, and prometheus-adapter-backed custom-metric
+  autoscaling. `appVersion` is kept in sync with the cargo version.
+- **Kubernetes probe endpoints** `GET /healthz` (liveness) and
+  `GET /readyz` (readiness). `/readyz` reports 503 with body
+  `{"status":"degraded","control_plane_degraded":true,
+  "snapshot_age_secs":<n>}` when the etcd config provider is in
+  degraded mode, so the kube-Service load balancer routes traffic to
+  peers with a live control plane. Both routes bypass the auth and
+  trace middleware layers — no credentials required, no span noise at
+  kubelet probe cadence.
 - **Configurable HTTP client tuning** via the new
   `llmrails_core::gateway::HttpClientConfig` struct. Exposes
   `connect_timeout`, `complete_request_timeout`, `stream_idle_timeout`,

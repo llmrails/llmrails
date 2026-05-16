@@ -95,6 +95,26 @@ jobs:
           pnpm -C tests install --frozen-lockfile
           pnpm -C tests test
 
+      # Helm chart sanity. Renders both the default-values output
+      # and the ci/test-values.yaml branch (which exercises every
+      # gated template path). Catches typos and bad sprig templating
+      # at PR time, not on a customer's `helm install`.
+      # TODO: pin azure/setup-helm to a commit SHA when adding a
+      # renovate rule; the rest of the workflow uses SHA pins. For now
+      # we trust the version tag since the action is well-maintained.
+      - name: Setup Helm
+        uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.16.4
+      - name: Helm lint + template
+        run: |
+          helm lint charts/llmrails
+          helm lint charts/llmrails -f charts/llmrails/ci/test-values.yaml
+          helm template chart-default charts/llmrails \
+            --set secrets.adminKey=ci-default-key > /dev/null
+          helm template chart-full charts/llmrails \
+            -f charts/llmrails/ci/test-values.yaml > /dev/null
+
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # 7.0.1
         with:

@@ -1,0 +1,252 @@
+# Default values for llmrails. Every key is documented inline; the
+# JSON schema in values.schema.json (when present) is the source of
+# truth for required vs. optional and accepted types.
+
+# -----------------------------------------------------------------------------
+# Image
+# -----------------------------------------------------------------------------
+image:
+  repository: ghcr.io/llmrails/llmrails
+  # Uses .Chart.AppVersion when empty, so the chart always points at
+  # the matching upstream binary unless an operator pins explicitly.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Override the chart name / fullname used in resource names.
+nameOverride: ""
+fullnameOverride: ""
+
+# -----------------------------------------------------------------------------
+# Replicas + scheduling
+# -----------------------------------------------------------------------------
+replicaCount: 2
+
+# Hard pin a specific node selector / tolerations / affinity when the
+# operator runs llmrails on a dedicated node pool.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Extra labels and annotations applied to *every* generated resource.
+commonLabels: {}
+commonAnnotations: {}
+# Pod-level labels / annotations layered onto the Deployment template.
+podLabels: {}
+podAnnotations: {}
+
+# -----------------------------------------------------------------------------
+# Container resources
+# -----------------------------------------------------------------------------
+# Defaults sized for a typical 2-pod baseline running ~500 RPS of
+# chat traffic. Tune for your workload — the hot path is dominated by
+# tokenization + JSON serialisation, both CPU-bound.
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 1Gi
+
+# -----------------------------------------------------------------------------
+# Probes
+# -----------------------------------------------------------------------------
+# /healthz and /readyz are introduced by the v0.1.0 binary. /readyz
+# returns 503 when the etcd config provider is in degraded mode so
+# the Service load balancer routes traffic to peers with a live
+# control plane instead.
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: proxy
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: proxy
+  initialDelaySeconds: 2
+  periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 3
+
+# -----------------------------------------------------------------------------
+# Pod / container security context
+# -----------------------------------------------------------------------------
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# -----------------------------------------------------------------------------
+# Service
+# -----------------------------------------------------------------------------
+service:
+  type: ClusterIP
+  proxyPort: 3000
+  adminPort: 3001
+  # Extra annotations on the Service object. Common use: cloud
+  # load-balancer hints (e.g. AWS NLB internal scheme).
+  annotations: {}
+
+# -----------------------------------------------------------------------------
+# Ingress (gated)
+# -----------------------------------------------------------------------------
+ingress:
+  enabled: false
+  className: ""
+  annotations:
+    # cert-manager.io/cluster-issuer: letsencrypt-prod
+    # nginx.ingress.kubernetes.io/proxy-body-size: "32m"
+  hosts:
+    - host: llmrails.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+    # - secretName: llmrails-tls
+    #   hosts:
+    #     - llmrails.example.com
+
+# -----------------------------------------------------------------------------
+# Autoscaling (gated)
+# -----------------------------------------------------------------------------
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  # targetMemoryUtilizationPercentage: 80
+  # Custom-metric scaling on llmrails_request_latency p99 is the most
+  # operationally useful signal but requires prometheus-adapter to be
+  # installed in the cluster. Uncomment when ready.
+  # customMetrics: []
+
+# -----------------------------------------------------------------------------
+# PodDisruptionBudget (gated)
+# -----------------------------------------------------------------------------
+podDisruptionBudget:
+  enabled: false
+  # minAvailable: 1
+  maxUnavailable: 1
+
+# -----------------------------------------------------------------------------
+# NetworkPolicy (gated)
+# -----------------------------------------------------------------------------
+networkPolicy:
+  enabled: false
+  # `ingress` lists pod-selectors that may call llmrails. Egress is
+  # left wide-open by default since llmrails must reach arbitrary
+  # provider endpoints on the public internet.
+  ingress: []
+  # - from:
+  #     - podSelector:
+  #         matchLabels:
+  #           app.kubernetes.io/name: my-app
+
+# -----------------------------------------------------------------------------
+# Service account
+# -----------------------------------------------------------------------------
+serviceAccount:
+  create: true
+  automount: true
+  annotations: {}
+  name: ""
+
+# -----------------------------------------------------------------------------
+# Gateway configuration
+# -----------------------------------------------------------------------------
+# Rendered into a ConfigMap and mounted at /etc/llmrails/config.yaml.
+# Operators put the static parts of config here; dynamic resources
+# (providers, models, routes, api keys, …) live in etcd.
+gateway:
+  config:
+    deployment:
+      etcd:
+        host:
+          - "http://etcd:2379"
+        prefix: /llmrails
+        timeout: 30
+      admin:
+        # Static admin key is referenced from a Secret — see
+        # `existingAdminKeySecret` below. Leaving `admin_key` empty
+        # here lets the env var override take precedence at runtime.
+        admin_key: []
+    server:
+      proxy:
+        listen: 0.0.0.0:3000
+        tls:
+          enabled: false
+        cors:
+          enabled: false
+      admin:
+        listen: 0.0.0.0:3001
+        tls:
+          enabled: false
+        cors:
+          enabled: false
+
+# -----------------------------------------------------------------------------
+# Secrets
+# -----------------------------------------------------------------------------
+# Wire pre-existing Secrets here rather than letting the chart create
+# new ones — keeps the secret-rotation surface owned by the cluster
+# operator's existing tooling (sealed-secrets, external-secrets-operator,
+# vault-csi-driver). When set, the chart will NOT create its own Secret;
+# the named ones must already exist with the expected keys.
+secrets:
+  # Existing Secret with key `LLMRAILS_ADMIN_KEY` carrying the static
+  # admin token. When empty, the chart creates `<release>-admin` from
+  # `adminKey` below.
+  existingAdminKeySecret: ""
+  # Plaintext admin key. Used only when `existingAdminKeySecret` is
+  # empty. NEVER commit a real value; pass via `--set` or wire from
+  # a SealedSecret.
+  adminKey: ""
+
+  # Optional: HMAC session secret for OIDC admin sessions. Required
+  # when oidc.enabled is true.
+  existingSessionHmacSecret: ""
+  sessionHmacKey: ""
+
+  # Optional: OIDC client credentials.
+  existingOidcSecret: ""
+  oidcClientId: ""
+  oidcClientSecret: ""
+
+# -----------------------------------------------------------------------------
+# OIDC admin auth (gated)
+# -----------------------------------------------------------------------------
+oidc:
+  enabled: false
+  # Issuer URL of the IdP (Okta / Auth0 / Keycloak / Google).
+  issuer: ""
+  # Redirect URL the IdP will send the user back to.
+  redirectUrl: ""
+  # Optional groups claim name (defaults to the IdP's convention).
+  groupsClaim: ""
+
+# -----------------------------------------------------------------------------
+# Extra env vars
+# -----------------------------------------------------------------------------
+# Free-form env passthrough. Use for OTEL_EXPORTER_OTLP_ENDPOINT and
+# friends, or any binary-recognized LLMRAILS_* flag.
+extraEnv: []
+  # - name: OTEL_EXPORTER_OTLP_ENDPOINT
+  #   value: http://otel-collector.observability:4317
+  # - name: OTEL_EXPORTER_OTLP_PROTOCOL
+  #   value: grpc
+extraEnvFrom: []
+  # - secretRef:
+  #     name: provider-api-keys

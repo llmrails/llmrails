@@ -43,3 +43,6 @@ pnpm-debug.log*
 # Database files
 *.sqlite
 *.db
+
+# Local planning scratchpad — kept on disk, never committed.
+/todo.md

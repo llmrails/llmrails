@@ -1,0 +1,30 @@
+apiVersion: v2
+name: llmrails
+description: |
+  Rust AI gateway — OpenAI-compatible router across LLM providers
+  (OpenAI, Anthropic, Bedrock, Google, Azure OpenAI, …) with
+  per-route rate limits, budgets, observability, and pluggable
+  policy.
+type: application
+# Chart version follows semver of the chart itself. Operators upgrade
+# the chart independently of the gateway binary; bump on every
+# template change.
+version: 0.1.0
+# appVersion is the upstream llmrails binary version — kept in sync
+# with `version` in /Cargo.toml so `helm install --version` aligns
+# with `docker pull ghcr.io/llmrails/llmrails:<tag>`.
+appVersion: "0.1.0"
+kubeVersion: ">=1.24.0-0"
+home: https://github.com/llmrails/llmrails
+sources:
+  - https://github.com/llmrails/llmrails
+keywords:
+  - llm
+  - openai
+  - anthropic
+  - gateway
+  - proxy
+  - rust
+maintainers:
+  - name: llmrails maintainers
+    url: https://github.com/llmrails/llmrails

@@ -1,0 +1,38 @@
+# Values used by `helm lint` / `helm template` in CI. Exercises every
+# gated template path so a syntax error in any branch breaks the
+# build, not just on a customer's `helm install`.
+replicaCount: 3
+secrets:
+  adminKey: "test-admin-key-do-not-use-in-prod"
+  sessionHmacKey: "0000000000000000000000000000000000000000000000000000000000000000"
+  oidcClientId: "test-client-id"
+  oidcClientSecret: "test-client-secret"
+oidc:
+  enabled: true
+  issuer: "https://idp.test"
+  redirectUrl: "https://llmrails.test/admin/oidc/callback"
+  groupsClaim: "groups"
+ingress:
+  enabled: true
+  className: "nginx"
+  hosts:
+    - host: llmrails.test
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: llmrails-tls
+      hosts:
+        - llmrails.test
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+networkPolicy:
+  enabled: true
+extraEnv:
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://otel-collector.observability:4317

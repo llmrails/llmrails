@@ -1,0 +1,30 @@
+llmrails has been installed.
+
+Service endpoints (in-cluster):
+  Proxy:  http://{{ include "llmrails.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.proxyPort }}
+  Admin:  http://{{ include "llmrails.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.adminPort }}
+
+Probe targets (Service-local):
+  Liveness:  /healthz   (always 200 when the process is alive)
+  Readiness: /readyz    (503 when config provider is in degraded mode)
+
+Next steps:
+{{- if not .Values.ingress.enabled }}
+  • Expose the proxy externally — set `ingress.enabled=true` and
+    populate `ingress.hosts[].host` + `ingress.tls`.
+{{- end }}
+{{- if not .Values.autoscaling.enabled }}
+  • Enable autoscaling — set `autoscaling.enabled=true` once you've
+    validated your steady-state CPU usage.
+{{- end }}
+{{- if not .Values.oidc.enabled }}
+  • For OIDC admin auth — set `oidc.enabled=true` and provide an
+    IdP issuer URL + client credentials (see chart README).
+{{- end }}
+  • Wire OTel exporter — add the OTEL_EXPORTER_OTLP_* env vars via
+    `extraEnv` to forward traces and metrics to your collector.
+
+Verify with:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "llmrails.fullname" . }} {{ .Values.service.proxyPort }}:{{ .Values.service.proxyPort }}
+  curl -s http://localhost:{{ .Values.service.proxyPort }}/healthz
