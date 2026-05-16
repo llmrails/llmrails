@@ -24,6 +24,8 @@ use std::{
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
+pub mod singleflight;
+
 /// Record a cache lookup outcome on the central counter. `result` is
 /// a stable `&'static str` so cardinality is bounded to the set of
 /// constants defined here:

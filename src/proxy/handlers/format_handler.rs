@@ -22,7 +22,10 @@ use uuid::Uuid;
 use llmrails_core::provider_instance::ProviderInstance;
 
 use crate::{
-    cache::{CacheKeyConfig, CachedResponse, build_cache_key},
+    cache::{
+        CacheKeyConfig, CachedResponse, ResponseCache, build_cache_key,
+        singleflight::{Acquired, LeaderGuard},
+    },
     config::entities::{Model, ResourceEntry, Route, RouteRetryPolicy},
     events::{
         CapturedRequestBody, CapturedResponseBody, IdempotencyKey, LogCaptureConfig,
@@ -350,75 +353,60 @@ where
     } else {
         None
     };
-    if let Some(key) = cache_key.as_deref() {
-        match state.cache().lookup(key).await {
-            Some(hit) => match resolved.attempts.first() {
-                Some(primary) => {
-                    if streaming {
-                        // Stream-captured hit (B1): replay the exact
-                        // frames the original upstream emitted, no
-                        // adapter reconstruction needed.
-                        if let Some(frames) = hit.stream_frames.as_ref() {
-                            crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
-                            let events: Vec<SseEvent> = frames
-                                .iter()
-                                .map(|f| {
-                                    let mut ev = SseEvent::default().data(f.data.clone());
-                                    if let Some(name) = &f.event {
-                                        ev = ev.event(name.clone());
-                                    }
-                                    ev
-                                })
-                                .collect();
-                            return cache_hit_stream_response::<A>(
-                                events,
-                                hit.usage.clone(),
-                                &mut request_ctx,
-                                &plugins,
-                                primary,
-                            )
-                            .await;
-                        }
-                        // Legacy path: non-stream-captured entry that
-                        // the adapter knows how to expand into chunks
-                        // (chat_completions, messages, responses do).
-                        if let Some(events) = A::replay_cached_chunks(&hit.body) {
-                            crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
-                            return cache_hit_stream_response::<A>(
-                                events,
-                                hit.usage.clone(),
-                                &mut request_ctx,
-                                &plugins,
-                                primary,
-                            )
-                            .await;
-                        }
-                        // Adapter can't replay either: count as a miss
-                        // since we fall through to a real upstream call.
-                        crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
-                    } else {
-                        crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
-                        return cache_hit_response::<A>(
-                            hit,
-                            &mut request_ctx,
-                            &plugins,
-                            primary,
-                            &output_rules,
-                        )
-                        .await;
-                    }
-                }
-                None => {
-                    // No attempt resolved — count as a miss (we won't
-                    // serve from cache).
+    // Cache lookup, with singleflight de-duplication of concurrent
+    // first-fires on the same key. On a miss the caller either becomes
+    // the leader (and proceeds to fetch upstream) or a follower (and
+    // waits until the leader either populates the cache or fails).
+    // The returned guard lives for the rest of the handler scope so
+    // that a successful store *or* a panic-on-the-way path both
+    // release waiters correctly.
+    let _sf_leader_guard: Option<LeaderGuard> = if let Some(key) = cache_key.as_deref() {
+        loop {
+            if let Some(response) = serve_cache_hit_if_present::<A>(
+                state.cache(),
+                key,
+                streaming,
+                resolved.attempts.first(),
+                &mut request_ctx,
+                &plugins,
+                &output_rules,
+            )
+            .await?
+            {
+                crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
+                metrics::counter!(
+                    "llmrails_cache_singleflight_total",
+                    "role" => "follower_hit"
+                )
+                .increment(1);
+                return Ok(response);
+            }
+            match state.singleflight().acquire(key) {
+                Acquired::Leader(guard) => {
                     crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
+                    metrics::counter!(
+                        "llmrails_cache_singleflight_total",
+                        "role" => "leader"
+                    )
+                    .increment(1);
+                    break Some(guard);
                 }
-            },
-            None => crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS),
+                Acquired::Follower(follower) => {
+                    metrics::counter!(
+                        "llmrails_cache_singleflight_total",
+                        "role" => "follower_wait"
+                    )
+                    .increment(1);
+                    follower.wait().await;
+                    // Loop: re-check cache; on hit serve, on miss
+                    // contend for leadership ourselves.
+                }
+            }
         }
     } else {
         crate::cache::record_lookup(crate::cache::CACHE_RESULT_SKIP);
-    }
+        None
+    };
 
     // Resolve route-attached MCP tool groups to a concrete tool list
     // and inject into the request. This sits OUTSIDE the attempt loop
@@ -941,6 +929,81 @@ async fn handle_downgraded_stream_response<A: FormatHandlerAdapter>(
         .inject_response_headers(request_ctx, response.headers_mut())
         .await;
     Ok(response)
+}
+
+/// Look up `key` in the response cache and, on a usable hit, serve
+/// the cached response through the appropriate per-shape helper
+/// (`cache_hit_stream_response` for streaming requests with replayable
+/// content, `cache_hit_response` for non-streaming requests). Returns
+/// `Ok(None)` on cache miss *or* on a hit the current request shape
+/// can't replay (e.g. streaming request but the entry has no captured
+/// frames and the adapter can't reconstruct them). Callers proceed to
+/// the upstream-fetch path in those cases.
+///
+/// Shared between the initial lookup and the singleflight follower
+/// re-lookup so both paths emit byte-identical responses for the same
+/// cached entry.
+async fn serve_cache_hit_if_present<A: FormatHandlerAdapter>(
+    cache: &std::sync::Arc<dyn ResponseCache>,
+    key: &str,
+    streaming: bool,
+    primary: Option<&ResourceEntry<Model>>,
+    request_ctx: &mut RequestContext,
+    plugins: &crate::proxy::PluginRegistry,
+    output_rules: &[Box<dyn guardrails::Guardrail>],
+) -> Result<Option<Response>, A::Error> {
+    let Some(hit) = cache.lookup(key).await else {
+        return Ok(None);
+    };
+    let Some(primary) = primary else {
+        // No resolved attempts to anchor `prepare_attempt_context`
+        // against; treat as miss and let the upstream loop bubble up
+        // its own "no attempts" error.
+        return Ok(None);
+    };
+    if streaming {
+        if let Some(frames) = hit.stream_frames.as_ref() {
+            let events: Vec<SseEvent> = frames
+                .iter()
+                .map(|f| {
+                    let mut ev = SseEvent::default().data(f.data.clone());
+                    if let Some(name) = &f.event {
+                        ev = ev.event(name.clone());
+                    }
+                    ev
+                })
+                .collect();
+            return Ok(Some(
+                cache_hit_stream_response::<A>(
+                    events,
+                    hit.usage.clone(),
+                    request_ctx,
+                    plugins,
+                    primary,
+                )
+                .await?,
+            ));
+        }
+        if let Some(events) = A::replay_cached_chunks(&hit.body) {
+            return Ok(Some(
+                cache_hit_stream_response::<A>(
+                    events,
+                    hit.usage.clone(),
+                    request_ctx,
+                    plugins,
+                    primary,
+                )
+                .await?,
+            ));
+        }
+        // Entry exists but the streaming request can't replay it
+        // (non-stream-captured + adapter has no replay hook). Caller
+        // falls through to a real upstream call.
+        return Ok(None);
+    }
+    Ok(Some(
+        cache_hit_response::<A>(hit, request_ctx, plugins, primary, output_rules).await?,
+    ))
 }
 
 async fn cache_hit_stream_response<A: FormatHandlerAdapter>(

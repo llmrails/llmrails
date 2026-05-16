@@ -196,7 +196,47 @@ pub async fn run_with_provider(
         None
     };
 
-    let event_bus = events::EventBus::new(Arc::new(events::TeeSink::new(sinks)));
+    let composite_sink: Arc<dyn events::EventSink> =
+        Arc::new(events::TeeSink::new(sinks));
+
+    // Local crash-durable outbox in front of the sink fan-out. The
+    // operator opts in by setting LLMRAILS_OUTBOX_PATH to a writable
+    // file location (a PVC mount in k8s). When unset the bus falls
+    // back to the original non-durable path — behaviour identical to
+    // pre-0.2.2 releases.
+    let event_bus = match std::env::var("LLMRAILS_OUTBOX_PATH") {
+        Ok(path) if !path.is_empty() => match events::outbox::Outbox::open(&path) {
+            Ok(outbox) => {
+                match events::EventBus::replay_pending(&outbox, &*composite_sink).await {
+                    Ok(0) => log::info!("event outbox online at {path}; no pending rows"),
+                    Ok(n) => log::info!(
+                        "event outbox online at {path}; replayed {n} events from prior run"
+                    ),
+                    Err(err) => log::warn!(
+                        "event outbox replay at {path} failed: {err:#}; continuing — pending rows will retry next boot"
+                    ),
+                }
+                events::EventBus::with_outbox(
+                    composite_sink,
+                    16_384,
+                    outbox,
+                )
+                .0
+            }
+            Err(err) => {
+                log::error!(
+                    "failed to open event outbox at {path}: {err:#}; falling back to non-durable bus"
+                );
+                events::EventBus::new(composite_sink)
+            }
+        },
+        _ => {
+            log::info!(
+                "event outbox disabled (set LLMRAILS_OUTBOX_PATH=/var/lib/llmrails/outbox.sqlite to enable crash-durable event delivery)"
+            );
+            events::EventBus::new(composite_sink)
+        }
+    };
     let spend = Arc::new(spend::SpendAggregator::new());
 
     // Cluster spend sync — only starts in cluster mode when the pod
@@ -207,6 +247,7 @@ pub async fn run_with_provider(
         log::info!("llmrails cluster spend sync online; pod_id={pid}");
     }
     let response_cache: Arc<dyn cache::ResponseCache> = Arc::new(cache::InMemoryCache::new());
+    let cache_singleflight = Arc::new(cache::singleflight::Singleflight::new());
     let audit_sink: Arc<dyn audit::AuditSink> =
         Arc::new(audit::AuditRing::with_runtime(runtime_store.clone()));
 
@@ -287,6 +328,7 @@ pub async fn run_with_provider(
         event_bus,
         plugins,
         response_cache.clone(),
+        cache_singleflight,
         mcp_manager.clone(),
         runtime_store.clone(),
         files_store,

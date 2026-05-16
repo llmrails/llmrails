@@ -36,7 +36,7 @@ use axum::{
 };
 
 use crate::{
-    cache::ResponseCache,
+    cache::{ResponseCache, singleflight::Singleflight},
     config::{
         Config, ConfigProvider,
         entities::{ResourceRegistry, RuntimeStore},
@@ -57,6 +57,7 @@ pub struct AppState {
     events: EventBus,
     plugins: PluginRegistry,
     cache: Arc<dyn ResponseCache>,
+    singleflight: Arc<Singleflight>,
     mcp: Arc<McpManager>,
     runtime: Arc<RuntimeStore>,
     files: Arc<dyn FileStore>,
@@ -72,6 +73,7 @@ impl AppState {
         events: EventBus,
         plugins: PluginRegistry,
         cache: Arc<dyn ResponseCache>,
+        singleflight: Arc<Singleflight>,
         mcp: Arc<McpManager>,
         runtime: Arc<RuntimeStore>,
         files: Arc<dyn FileStore>,
@@ -84,6 +86,7 @@ impl AppState {
             events,
             plugins,
             cache,
+            singleflight,
             mcp,
             runtime,
             files,
@@ -116,6 +119,10 @@ impl AppState {
 
     pub fn cache(&self) -> &Arc<dyn ResponseCache> {
         &self.cache
+    }
+
+    pub fn singleflight(&self) -> &Arc<Singleflight> {
+        &self.singleflight
     }
 
     pub fn mcp(&self) -> &Arc<McpManager> {
