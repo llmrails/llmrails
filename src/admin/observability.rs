@@ -18,6 +18,21 @@ pub const OPENAPI_TAG: &str = "Observability";
 #[derive(Debug, serde::Serialize, ToSchema)]
 pub struct SummaryResponse {
     pub lifetime: LifetimeSnapshot,
+    /// Control-plane (config-source) health snapshot. When
+    /// `degraded` is true, the gateway is serving config from a
+    /// disk-backed snapshot because etcd was unreachable at boot;
+    /// admin writes return 503 in that state. `snapshot_age_secs`
+    /// is how old that snapshot is, so the UI can show a "data is
+    /// X minutes stale" banner. Both fields default to live-mode
+    /// values when no disk cache is configured.
+    pub control_plane: ControlPlaneStatus,
+}
+
+#[derive(Debug, serde::Serialize, ToSchema)]
+pub struct ControlPlaneStatus {
+    pub degraded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_age_secs: Option<u64>,
 }
 
 #[derive(Debug, serde::Serialize, ToSchema)]
@@ -53,8 +68,14 @@ pub struct ProvidersResponse {
     )
 )]
 pub async fn summary(State(state): State<AppState>) -> axum::response::Response {
+    let provider = state.config_provider();
+    let control_plane = ControlPlaneStatus {
+        degraded: provider.is_degraded(),
+        snapshot_age_secs: provider.snapshot_age_secs(),
+    };
     Json(SummaryResponse {
         lifetime: state.ring_sink().lifetime(),
+        control_plane,
     })
     .into_response()
 }

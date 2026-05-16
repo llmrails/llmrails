@@ -230,6 +230,24 @@ pub trait ConfigProvider: Send + Sync {
     /// - close connections
     /// - etc.
     async fn shutdown(&self) -> anyhow::Result<()>;
+
+    /// `true` when the provider is serving from a fallback cache
+    /// because the source of truth (etcd) was unreachable at boot.
+    /// Admin write attempts in degraded mode return a stable error
+    /// the admin layer maps to 503. Default `false` for any provider
+    /// that doesn't model a degraded mode.
+    fn is_degraded(&self) -> bool {
+        false
+    }
+
+    /// Wall-clock age of the snapshot the provider is serving from,
+    /// in seconds. `None` when no snapshot exists, when the provider
+    /// doesn't have a disk cache, or when the provider is serving
+    /// live data. Surfaced via the admin observability summary so
+    /// operators can tell how stale degraded-mode data is.
+    fn snapshot_age_secs(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl dyn ConfigProvider {

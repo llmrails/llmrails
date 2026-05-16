@@ -38,7 +38,7 @@ pub async fn list(State(state): State<AppState>) -> Response {
     {
         Ok(data) => data,
         Err(err) => {
-            return APIError::InternalError(err).into_response();
+            return APIError::from_config_error(err).into_response();
         }
     };
 
@@ -82,7 +82,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
             }
         },
         Err(err) => {
-            return APIError::InternalError(err).into_response();
+            return APIError::from_config_error(err).into_response();
         }
     };
 
@@ -156,7 +156,7 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<String>) -> Re
                 .into_response();
         }
         Err(err) => {
-            return APIError::InternalError(err).into_response();
+            return APIError::from_config_error(err).into_response();
         }
     }
 
@@ -168,14 +168,14 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<String>) -> Re
             }
         }
         Err(err) => {
-            return APIError::InternalError(err).into_response();
+            return APIError::from_config_error(err).into_response();
         }
     }
 
     match state.config_provider.delete(&key).await {
         Ok(deleted) if deleted > 0 => DeleteResponse { deleted, key }.into_response(),
         Ok(_) => APIError::NotFound(format!("Provider with ID {} not found", id)).into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -228,6 +228,6 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
             )
                 .into_response(),
         },
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }

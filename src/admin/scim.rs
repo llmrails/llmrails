@@ -195,7 +195,7 @@ pub async fn create_user(State(state): State<AppState>, body: Bytes) -> Response
     let key = format!("/users/{id}");
     match state.config_provider.put(&key, &user).await {
         Ok(_) => (StatusCode::CREATED, Json(user_to_scim(&id, &user))).into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -204,7 +204,7 @@ pub async fn delete_user(State(state): State<AppState>, Path(id): Path<String>) 
     match state.config_provider.delete(&key).await {
         Ok(deleted) if deleted > 0 => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => APIError::NotFound(format!("user {id}")).into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -247,7 +247,7 @@ pub async fn create_group(State(state): State<AppState>, body: Bytes) -> Respons
         Ok(PutEntry::Created) | Ok(PutEntry::Updated(_)) => {
             (StatusCode::CREATED, Json(team_to_scim(&id, &team))).into_response()
         }
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -256,6 +256,6 @@ pub async fn delete_group(State(state): State<AppState>, Path(id): Path<String>)
     match state.config_provider.delete(&key).await {
         Ok(deleted) if deleted > 0 => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => APIError::NotFound(format!("group {id}")).into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }

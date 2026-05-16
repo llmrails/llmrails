@@ -34,7 +34,7 @@ async fn list_impl(state: AppState, prefix: &str) -> Response {
         .await
     {
         Ok(d) => d,
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     ListResponse {
         total: data.len(),
@@ -58,7 +58,7 @@ async fn get_impl(state: AppState, prefix: &str, id: &str) -> Response {
         Ok(None) => {
             return APIError::NotFound(format!("Entity {id} not found")).into_response();
         }
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     ItemResponse {
         key,
@@ -74,7 +74,7 @@ async fn delete_impl(state: AppState, prefix: &str, id: &str) -> Response {
     match state.config_provider.delete(&key).await {
         Ok(deleted) if deleted > 0 => DeleteResponse { deleted, key }.into_response(),
         Ok(_) => APIError::NotFound(format!("Entity {id} not found")).into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -128,7 +128,7 @@ where
             },
         )
             .into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 

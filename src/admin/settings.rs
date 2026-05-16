@@ -61,6 +61,6 @@ pub async fn put_runtime(State(state): State<AppState>, body: Bytes) -> Response
             state.runtime().replace(next.clone());
             Json(next).into_response()
         }
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }

@@ -39,7 +39,7 @@ pub const OPENAPI_TAG: &str = "Plugins";
 pub async fn list(State(state): State<AppState>) -> Response {
     let data = match state.config_provider.get_all::<serde_json::Value>("/plugins").await {
         Ok(d) => d,
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     ListResponse {
         total: data.len(),
@@ -71,7 +71,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
         Ok(None) => {
             return APIError::NotFound(format!("Plugin {id} not found")).into_response();
         }
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     ItemResponse {
         key,
@@ -118,7 +118,7 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<String>) -> Re
     match state.config_provider.delete(&key).await {
         Ok(deleted) if deleted > 0 => DeleteResponse { deleted, key }.into_response(),
         Ok(_) => APIError::NotFound(format!("Plugin {id} not found")).into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -151,7 +151,7 @@ pub async fn upload(
         Ok(None) => {
             return APIError::NotFound(format!("Plugin {id} not found")).into_response();
         }
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     let bytes = match read_first_file(&mut form).await {
         Ok(b) => b,
@@ -181,7 +181,7 @@ pub async fn upload(
             }),
         )
             .into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -247,7 +247,7 @@ pub async fn events(State(state): State<AppState>, Path(id): Path<String>) -> Re
         Ok(None) => {
             return APIError::NotFound(format!("Plugin {id} not found")).into_response();
         }
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     let plugin: Plugin = match serde_json::from_value(existing.value) {
         Ok(p) => p,
@@ -307,7 +307,7 @@ pub async fn test(
         Ok(None) => {
             return APIError::NotFound(format!("Plugin {id} not found")).into_response();
         }
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     let plugin: Plugin = match serde_json::from_value(existing.value) {
         Ok(p) => p,
@@ -415,6 +415,6 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
             },
         )
             .into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }

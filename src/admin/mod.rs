@@ -317,6 +317,10 @@ impl AppState {
         &self.ring_sink
     }
 
+    pub fn config_provider(&self) -> &Arc<dyn ConfigProvider> {
+        &self.config_provider
+    }
+
     pub fn cache(&self) -> &Arc<dyn ResponseCache> {
         &self.cache
     }

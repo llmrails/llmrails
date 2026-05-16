@@ -373,14 +373,6 @@ impl EtcdConfigProvider {
         }
     }
 
-    /// `true` when the provider is serving from the on-disk
-    /// snapshot because etcd was unreachable at boot. Admin
-    /// endpoints check this to surface the read-only banner.
-    #[allow(dead_code)]
-    pub fn is_degraded(&self) -> bool {
-        self.client.is_none()
-    }
-
     async fn connect_client(config: &Config) -> Result<etcd_client::Client> {
         let mut opts = etcd_client::ConnectOptions::default()
             .with_connect_timeout(Duration::from_secs(config.timeout as u64));
@@ -838,6 +830,17 @@ impl ConfigProvider for EtcdConfigProvider {
             }
         }
         Ok(())
+    }
+
+    fn is_degraded(&self) -> bool {
+        self.client.is_none()
+    }
+
+    fn snapshot_age_secs(&self) -> Option<u64> {
+        let dir = self.disk_cache_dir.as_ref()?;
+        crate::config::disk_cache::snapshot_age_secs(dir)
+            .ok()
+            .flatten()
     }
 }
 

@@ -33,7 +33,7 @@ pub const OPENAPI_TAG: &str = "Webhooks";
 pub async fn list(State(state): State<AppState>) -> Response {
     let data = match state.config_provider.get_all::<serde_json::Value>("/webhooks").await {
         Ok(d) => d,
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     ListResponse {
         total: data.len(),
@@ -65,7 +65,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
         Ok(None) => {
             return APIError::NotFound(format!("Webhook {id} not found")).into_response();
         }
-        Err(err) => return APIError::InternalError(err).into_response(),
+        Err(err) => return APIError::from_config_error(err).into_response(),
     };
     ItemResponse {
         key,
@@ -112,7 +112,7 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<String>) -> Re
     match state.config_provider.delete(&key).await {
         Ok(deleted) if deleted > 0 => DeleteResponse { deleted, key }.into_response(),
         Ok(_) => APIError::NotFound(format!("Webhook {id} not found")).into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
 
@@ -157,6 +157,6 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
             },
         )
             .into_response(),
-        Err(err) => APIError::InternalError(err).into_response(),
+        Err(err) => APIError::from_config_error(err).into_response(),
     }
 }
