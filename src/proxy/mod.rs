@@ -140,6 +140,10 @@ pub fn create_router(state: AppState) -> Result<Router> {
             post(handlers::format_handler::format_handler::<handlers::responses::ResponsesAdapter>),
         )
         .route("/v1/embeddings", post(handlers::embeddings::embeddings))
+        .route(
+            "/v1/images/generations",
+            post(handlers::images::image_generations),
+        )
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(from_fn_with_state(state.clone(), middlewares::auth))
         .layer(from_fn(middlewares::trace));

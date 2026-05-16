@@ -34,6 +34,10 @@ pub enum GatewayError {
     #[error("embeddings not supported by provider {provider}")]
     EmbeddingsNotSupported { provider: String },
 
+    /// The provider does not implement image generation.
+    #[error("image generation not supported by provider {provider}")]
+    ImageGenerationNotSupported { provider: String },
+
     /// Internal gateway or server-side configuration error.
     #[error("internal: {0}")]
     Internal(String),
@@ -84,7 +88,9 @@ impl GatewayError {
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Provider { status, .. } => *status,
             Self::Http(_) | Self::Stream(_) => StatusCode::BAD_GATEWAY,
-            Self::NativeNotSupported { .. } | Self::EmbeddingsNotSupported { .. } => {
+            Self::NativeNotSupported { .. }
+            | Self::EmbeddingsNotSupported { .. }
+            | Self::ImageGenerationNotSupported { .. } => {
                 StatusCode::NOT_IMPLEMENTED
             }
         }
@@ -158,7 +164,9 @@ impl GatewayError {
         match self {
             Self::Validation(_) | Self::Bridge(_) => ProviderErrorClass::Validation,
             Self::Transform(_) => ProviderErrorClass::Serialization,
-            Self::NativeNotSupported { .. } | Self::EmbeddingsNotSupported { .. } => {
+            Self::NativeNotSupported { .. }
+            | Self::EmbeddingsNotSupported { .. }
+            | Self::ImageGenerationNotSupported { .. } => {
                 ProviderErrorClass::NotImplemented
             }
             Self::Internal(_) => ProviderErrorClass::Internal,

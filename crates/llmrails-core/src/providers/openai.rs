@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{GatewayError, Result},
     provider_instance::ProviderAuth,
-    traits::{ChatTransform, CompatQuirks, EmbedTransform, ProviderCapabilities, ProviderMeta},
+    traits::{
+        ChatTransform, CompatQuirks, EmbedTransform, ImageGenTransform, ProviderCapabilities,
+        ProviderMeta,
+    },
 };
 
 pub const IDENTIFIER: &str = "openai";
@@ -48,8 +51,13 @@ impl ChatTransform for OpenAIDef {
 
 impl EmbedTransform for OpenAIDef {}
 
+impl ImageGenTransform for OpenAIDef {}
+
 impl ProviderCapabilities for OpenAIDef {
     fn as_embed_transform(&self) -> Option<&dyn EmbedTransform> {
+        Some(self)
+    }
+    fn as_image_gen_transform(&self) -> Option<&dyn ImageGenTransform> {
         Some(self)
     }
 }

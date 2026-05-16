@@ -318,6 +318,57 @@ impl Gateway {
         transform.transform_embeddings_response(response_body)
     }
 
+    /// Typed image-generation entry point. Same plumbing as
+    /// [`Self::embed`] — provider transform → prepare → send → parse.
+    #[fastrace::trace]
+    pub async fn image_generation(
+        &self,
+        request: &crate::types::image::ImageGenerationRequest,
+        instance: &ProviderInstance,
+    ) -> Result<crate::types::image::ImageGenerationResponse> {
+        let transform = instance.def.as_image_gen_transform().ok_or_else(|| {
+            GatewayError::ImageGenerationNotSupported {
+                provider: instance.def.name().to_string(),
+            }
+        })?;
+
+        let endpoint_path = transform.image_generations_endpoint_path(&request.model);
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path.as_ref());
+        let headers = instance.build_headers()?;
+        let crate::types::image::ImageRequestBody::Json(body) =
+            transform.transform_image_generation_request(request)?;
+        let prepared =
+            self.prepare_json_request(instance, Method::POST, url, headers, &body, false)?;
+
+        let response = self.send_request(instance, prepared).await?;
+
+        if !response.status().is_success() {
+            return Err(provider_error(response, instance.def.name()).await);
+        }
+
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        let body = parse_http_response_body(content_type.as_deref(), bytes)?;
+
+        let response_body = match body {
+            HttpResponseBody::Json(value) => crate::types::image::ImageResponseBody::Json(value),
+            HttpResponseBody::Binary => {
+                return Err(GatewayError::Transform(
+                    "image generation response must be JSON".into(),
+                ));
+            }
+        };
+
+        transform.transform_image_generation_response(response_body)
+    }
+
     async fn resolve_session(
         &self,
         hub_request: &mut ChatCompletionRequest,

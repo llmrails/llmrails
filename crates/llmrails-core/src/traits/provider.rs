@@ -14,6 +14,9 @@ use crate::{
     },
     types::{
         embed::{EmbedRequestBody, EmbedResponseBody, EmbeddingRequest, EmbeddingResponse},
+        image::{
+            ImageGenerationRequest, ImageGenerationResponse, ImageRequestBody, ImageResponseBody,
+        },
         openai::{ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse},
     },
 };
@@ -218,7 +221,6 @@ pub trait ProviderCapabilities: ChatTransform {
         None
     }
 
-    #[allow(dead_code)]
     fn as_image_gen_transform(&self) -> Option<&dyn ImageGenTransform> {
         None
     }
@@ -313,9 +315,34 @@ pub trait TtsTransform: Send + Sync + 'static {}
 #[allow(dead_code)]
 pub trait SttTransform: Send + Sync + 'static {}
 
-/// Placeholder trait for image generation until multimodal traits arrive.
-#[allow(dead_code)]
-pub trait ImageGenTransform: Send + Sync + 'static {}
+/// Provider-specific image-generation request and response conversion.
+///
+/// Same shape as [`EmbedTransform`] — most OpenAI-compatible providers
+/// pass the request through unchanged, but the trait gives bespoke
+/// backends (Stability AI, Bedrock SDXL, Vertex Imagen) a hook to map
+/// onto their native wire format without changes to the handler.
+pub trait ImageGenTransform: Send + Sync + 'static {
+    fn image_generations_endpoint_path(&self, _model: &str) -> Cow<'static, str> {
+        Cow::Borrowed("/v1/images/generations")
+    }
+
+    fn transform_image_generation_request(
+        &self,
+        request: &ImageGenerationRequest,
+    ) -> Result<ImageRequestBody> {
+        let body = serde_json::to_value(request)
+            .map_err(|error| GatewayError::Transform(error.to_string()))?;
+        Ok(ImageRequestBody::Json(body))
+    }
+
+    fn transform_image_generation_response(
+        &self,
+        body: ImageResponseBody,
+    ) -> Result<ImageGenerationResponse> {
+        let ImageResponseBody::Json(body) = body;
+        serde_json::from_value(body).map_err(|error| GatewayError::Transform(error.to_string()))
+    }
+}
 
 #[cfg(test)]
 mod tests {

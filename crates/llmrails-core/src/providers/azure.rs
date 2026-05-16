@@ -8,11 +8,12 @@ use crate::{
     error::{GatewayError, Result},
     provider_instance::ProviderAuth,
     traits::{
-        ChatTransform, CompatQuirks, EmbedTransform, ProviderCapabilities, ProviderMeta,
-        ProviderSemanticConventions, provider::encode_path_segment,
+        ChatTransform, CompatQuirks, EmbedTransform, ImageGenTransform, ProviderCapabilities,
+        ProviderMeta, ProviderSemanticConventions, provider::encode_path_segment,
     },
     types::{
         embed::{EmbedRequestBody, EmbeddingRequest},
+        image::{ImageGenerationRequest, ImageRequestBody},
         openai::ChatCompletionRequest,
     },
 };
@@ -111,8 +112,35 @@ impl EmbedTransform for AzureDef {
     }
 }
 
+impl ImageGenTransform for AzureDef {
+    fn image_generations_endpoint_path(&self, model: &str) -> Cow<'static, str> {
+        // Azure's image API also lives under the per-deployment
+        // path. Operators set Model.model to the deployment name.
+        Cow::Owned(format!(
+            "/openai/deployments/{}/images/generations",
+            encode_path_segment(model)
+        ))
+    }
+
+    fn transform_image_generation_request(
+        &self,
+        request: &ImageGenerationRequest,
+    ) -> Result<ImageRequestBody> {
+        let mut body = serde_json::to_value(request)
+            .map_err(|error| GatewayError::Transform(error.to_string()))?;
+        // Azure infers the model from the URL — sending a `model`
+        // field too produces "model not found" errors on some
+        // deployments.
+        remove_model_field(&mut body);
+        Ok(ImageRequestBody::Json(body))
+    }
+}
+
 impl ProviderCapabilities for AzureDef {
     fn as_embed_transform(&self) -> Option<&dyn EmbedTransform> {
+        Some(self)
+    }
+    fn as_image_gen_transform(&self) -> Option<&dyn ImageGenTransform> {
         Some(self)
     }
 }
