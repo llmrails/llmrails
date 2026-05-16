@@ -20,8 +20,10 @@
 
 pub mod config;
 pub mod middleware;
+pub mod refresh;
 pub mod routes;
 pub mod session;
+pub mod session_store;
 
 use std::sync::Arc;
 
@@ -73,6 +75,10 @@ pub struct OidcState {
     /// briefly unreachable; the first request that needs it pays the
     /// discovery cost and any subsequent failures bubble up as 503.
     client: Arc<OnceCell<DiscoveredClient>>,
+    /// Server-side state backing silent renewal. Maps a cookie
+    /// `session_id` to the refresh-token bookkeeping needed to mint
+    /// a fresh access token before the current one expires.
+    pub session_store: session_store::OidcSessionStore,
 }
 
 impl OidcState {
@@ -110,6 +116,7 @@ impl OidcState {
             config: Arc::new(cfg),
             http,
             client: Arc::new(OnceCell::new()),
+            session_store: session_store::OidcSessionStore::new(),
         })
     }
 

@@ -12,8 +12,10 @@ use axum::{
 use log::{error, warn};
 use openidconnect::core::CoreAuthenticationFlow;
 use openidconnect::{
-    AuthorizationCode, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, Scope, TokenResponse,
+    AuthorizationCode, CsrfToken, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
+    PkceCodeVerifier, Scope, TokenResponse,
 };
+use uuid::Uuid;
 use serde::Deserialize;
 
 use crate::admin::{
@@ -66,7 +68,12 @@ async fn login(State(state): State<AppState>) -> Response {
         CsrfToken::new_random,
         Nonce::new_random,
     );
-    // `openid` is implicit; add operator-configured extras.
+    // `openid` is implicit. `offline_access` is what tells the IdP
+    // to mint a refresh token alongside the access token — that's
+    // the bearer the middleware will trade for a renewed access
+    // token before the session hard-expires. Operators can still
+    // append more scopes via `extra_scopes`.
+    auth = auth.add_scope(Scope::new("offline_access".into()));
     for scope in &oidc.config.extra_scopes {
         auth = auth.add_scope(Scope::new(scope.clone()));
     }
@@ -221,11 +228,44 @@ async fn callback(
     let groups =
         crate::admin::oidc::extract_groups(&raw_groups_claims, oidc.config.groups_claim.as_deref());
 
+    // Stash the refresh state server-side so the middleware can
+    // renew this session without forcing the user back through the
+    // IdP. When the IdP didn't issue a refresh_token (operator
+    // didn't enable offline_access on the client, or the IdP just
+    // skipped it), we still issue a session — it just won't
+    // auto-renew, and the user re-logs in at the 12h mark.
+    let session_id_value = Uuid::new_v4().to_string();
+    let session_id_for_cookie = match token_response.refresh_token() {
+        Some(rt) => {
+            let server = crate::admin::oidc::session_store::OidcServerSession {
+                sub: claims.subject().as_str().to_string(),
+                user_id: entry.id.clone(),
+                refresh_token: rt.secret().clone(),
+                access_token_exp_unix: now_unix()
+                    + token_response
+                        .expires_in()
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(DEFAULT_SESSION_TTL_SECS),
+                last_refresh_unix: now_unix(),
+            };
+            oidc.session_store
+                .insert(session_id_value.clone(), server);
+            Some(session_id_value)
+        }
+        None => {
+            warn!(
+                "IdP did not return a refresh_token despite offline_access scope; silent renewal disabled for this session"
+            );
+            None
+        }
+    };
+
     let session = Session {
         sub: claims.subject().as_str().to_string(),
         user_id: entry.id.clone(),
         exp: now_unix() + DEFAULT_SESSION_TTL_SECS,
         groups,
+        session_id: session_id_for_cookie,
     };
     let session_cookie = encode(&session, &oidc.config.session_secret);
 
@@ -250,10 +290,21 @@ async fn callback(
     response
 }
 
-/// GET `/logout` — clear the session cookie and redirect to `/`. We
-/// don't hit the IdP's RP-initiated-logout endpoint because not
-/// every IdP supports it and we'd rather have a deterministic flow.
-async fn logout() -> Response {
+/// GET `/logout` — clear the session cookie, drop the server-side
+/// refresh state, and redirect to `/`. We don't hit the IdP's
+/// RP-initiated-logout endpoint because not every IdP supports it
+/// and we'd rather have a deterministic flow; dropping the local
+/// refresh-token state is enough to prevent further silent renewals
+/// from this gateway, and the IdP session expires on its own.
+async fn logout(State(state): State<AppState>, headers: http::HeaderMap) -> Response {
+    if let Some(oidc) = state.oidc.as_ref()
+        && let Some(cookie_value) = read_cookie(&headers, SESSION_COOKIE_NAME)
+        && let Ok(session) =
+            decode::<Session>(&cookie_value, &oidc.config.session_secret)
+        && let Some(sid) = session.session_id.as_deref()
+    {
+        oidc.session_store.remove(sid);
+    }
     let clear = build_clear_cookie(SESSION_COOKIE_NAME);
     let mut response = Redirect::to("/").into_response();
     if let Ok(v) = clear.parse() {

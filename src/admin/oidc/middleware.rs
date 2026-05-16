@@ -28,7 +28,11 @@ use crate::{
         AppState,
         oidc::{
             OidcState,
-            session::{SESSION_COOKIE_NAME, Session, decode},
+            refresh::{RefreshOutcome, maybe_renew},
+            session::{
+                DEFAULT_SESSION_TTL_SECS, SESSION_COOKIE_NAME, Session, encode, now_unix,
+            },
+            session::decode,
         },
         principal::{Principal, PrincipalKind},
     },
@@ -61,13 +65,70 @@ pub async fn oidc_middleware(
         }
     };
 
+    // Silent renewal: if the session carries a server-side handle
+    // and the access token is near expiry, trade the refresh
+    // token for a fresh one before we serve the request. On hard
+    // failure (refresh rejected) we clear the session immediately —
+    // continuing on a dead refresh chain just delays the inevitable
+    // 401. On soft failure (IdP transiently unreachable) we keep
+    // serving from the existing session; the next request in the
+    // renewal window will try again.
+    let renewed_cookie = if let Some(sid) = session.session_id.as_deref() {
+        match maybe_renew(&oidc, sid).await {
+            RefreshOutcome::Renewed => {
+                // Sliding session: bump the cookie's hard expiry by
+                // a full TTL on every renewal so an active admin
+                // never gets logged out mid-shift.
+                let mut renewed = session.clone();
+                renewed.exp = now_unix() + DEFAULT_SESSION_TTL_SECS;
+                Some(encode(&renewed, &oidc.config.session_secret))
+            }
+            RefreshOutcome::HardFail => {
+                oidc.session_store.remove(sid);
+                return clear_session_and_unauthorize();
+            }
+            RefreshOutcome::SoftFail | RefreshOutcome::Skipped => None,
+        }
+    } else {
+        None
+    };
+
     match resolve_principal(&state, &oidc, &session) {
         Ok(principal) => {
             req.extensions_mut().insert(principal);
-            next.run(req).await
+            let mut response = next.run(req).await;
+            if let Some(cookie_value) = renewed_cookie
+                && let Ok(header) = format!(
+                    "{SESSION_COOKIE_NAME}={cookie_value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={DEFAULT_SESSION_TTL_SECS}"
+                )
+                .parse()
+            {
+                response.headers_mut().append(http::header::SET_COOKIE, header);
+            }
+            response
         }
         Err(err) => err.into_response(),
     }
+}
+
+/// Drop a stale session cookie + return 401. The middleware reaches
+/// this only after the IdP has explicitly rejected our refresh
+/// token (`invalid_grant`/`expired`) — keeping the cookie on the
+/// browser would just produce confusingly mixed signals on the next
+/// request.
+fn clear_session_and_unauthorize() -> Response {
+    let clear = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+    let mut response = (
+        http::StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({
+            "error_msg": "session expired; please re-authenticate",
+        })),
+    )
+        .into_response();
+    if let Ok(v) = clear.parse() {
+        response.headers_mut().append(http::header::SET_COOKIE, v);
+    }
+    response
 }
 
 /// Look the session sub up in the local `User` store. Today the

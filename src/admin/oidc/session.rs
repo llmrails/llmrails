@@ -60,6 +60,16 @@ pub struct Session {
     pub exp: i64,
     #[serde(default)]
     pub groups: Vec<String>,
+    /// Server-side handle for the silent-renewal path. When `Some`,
+    /// the middleware looks up the refresh token in
+    /// [`crate::admin::oidc::session_store::OidcSessionStore`] and
+    /// trades it for a fresh access token before the request runs.
+    /// When `None` (legacy sessions issued before this field
+    /// existed), the cookie still functions exactly as it did
+    /// pre-renewal — there's just no auto-renewal, and the session
+    /// hard-expires at `exp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// State stash set by `/login` and consumed by `/callback`. The IdP
@@ -206,6 +216,7 @@ mod tests {
             user_id: "u_42".into(),
             exp: now_unix() + 3600,
             groups: vec!["admin".into(), "billing-ops".into()],
+            session_id: None,
         };
         let encoded = encode(&session, SECRET);
         let decoded: Session = decode(&encoded, SECRET).unwrap();
@@ -232,6 +243,7 @@ mod tests {
             user_id: "u".into(),
             exp: now_unix() + 60,
             groups: Vec::new(),
+            session_id: None,
         };
         let encoded = encode(&session, SECRET);
         let err = decode::<Session>(&encoded, b"another-32-byte-secret-different").unwrap_err();
@@ -245,6 +257,7 @@ mod tests {
             user_id: "u".into(),
             exp: now_unix() + 60,
             groups: Vec::new(),
+            session_id: None,
         };
         let encoded = encode(&session, SECRET);
         // Swap the payload but keep the original signature. Even
@@ -257,6 +270,7 @@ mod tests {
                 user_id: "root".into(),
                 exp: now_unix() + 60,
                 groups: Vec::new(),
+            session_id: None,
             })
             .unwrap(),
         );
@@ -272,6 +286,7 @@ mod tests {
             user_id: "u".into(),
             exp: now_unix() + 60,
             groups: Vec::new(),
+            session_id: None,
         };
         let encoded = encode(&session, SECRET);
         let (payload, sig) = encoded.split_once('.').unwrap();
@@ -328,6 +343,7 @@ mod tests {
             user_id: "u".into(),
             exp: now_unix() - 1, // already expired
             groups: Vec::new(),
+            session_id: None,
         };
         let encoded = encode(&session, SECRET);
         let err = decode::<Session>(&encoded, SECRET).unwrap_err();
