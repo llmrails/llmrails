@@ -602,6 +602,9 @@ fn extract_chat_usage_from_response(response: &ChatCompletionResponse) -> Option
 
 async fn provider_error(response: reqwest::Response, provider: &str) -> GatewayError {
     let status = response.status();
+    // Capture Retry-After before consuming the body — `bytes()` moves
+    // the response and drops the headers.
+    let retry_after = crate::error::parse_retry_after(response.headers());
     let body = response
         .bytes()
         .await
@@ -616,6 +619,7 @@ async fn provider_error(response: reqwest::Response, provider: &str) -> GatewayE
         body,
         provider: provider.to_string(),
         retryable: status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error(),
+        retry_after,
     }
 }
 
@@ -2413,6 +2417,7 @@ mod tests {
                 body,
                 provider,
                 retryable,
+                retry_after: _,
             }) => {
                 assert_eq!(status, StatusCode::BAD_GATEWAY);
                 assert_eq!(body, Value::String("upstream exploded".into()));

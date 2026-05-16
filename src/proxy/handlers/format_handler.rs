@@ -55,6 +55,14 @@ type AdapterRequest<A> = <A as FormatHandlerAdapter>::Request;
 type AdapterResponse<A> = <A as FormatHandlerAdapter>::Response;
 type AdapterCollector<A> = <A as FormatHandlerAdapter>::Collector;
 
+/// Upper bound for honoring an upstream `Retry-After` hint between
+/// same-provider retry attempts. Providers can return values in the
+/// tens of seconds; sleeping that long inside a client request would
+/// hold a connection open well past most client-side timeouts. 5s is
+/// long enough to clear short burst rate-limits without becoming a
+/// liveness hazard.
+const RETRY_AFTER_CAP: Duration = Duration::from_secs(5);
+
 /// One tool call extracted from a model response, ready for dispatch.
 #[derive(Debug, Clone)]
 pub struct PendingToolCall {
@@ -577,6 +585,27 @@ where
                 };
                 plugins.on_error(&mut request_ctx, class, http_status).await;
                 if has_next_attempt && retry_on.iter().any(|s| s == class.as_str()) {
+                    // Honor `Retry-After` from the upstream — but only
+                    // when the next attempt targets the same provider,
+                    // since the hint is provider-scoped. Capped at
+                    // RETRY_AFTER_CAP to keep the client's wait
+                    // bounded; providers occasionally return values in
+                    // the tens of seconds that would otherwise pin a
+                    // request open.
+                    if let GatewayError::Provider {
+                        retry_after: Some(hint),
+                        provider: ref errp,
+                        ..
+                    } = err
+                    {
+                        let next = &resolved.attempts[idx + 1];
+                        if next.provider_id.as_str() == errp.as_str() {
+                            let sleep = hint.min(RETRY_AFTER_CAP);
+                            if !sleep.is_zero() {
+                                tokio::time::sleep(sleep).await;
+                            }
+                        }
+                    }
                     last_error = Some(err.into());
                     continue;
                 }

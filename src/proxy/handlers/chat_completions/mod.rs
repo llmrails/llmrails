@@ -298,6 +298,7 @@ mod error_event_tests {
             body: serde_json::json!({"detail": "upstream went away"}),
             provider: "openai".into(),
             retryable: true,
+            retry_after: None,
         };
         let v = parse(&err);
         let envelope = &v["error"];
@@ -321,6 +322,7 @@ mod error_event_tests {
             body: serde_json::json!({"detail": "quota exhausted"}),
             provider: "openai".into(),
             retryable: true,
+            retry_after: None,
         };
         let v = parse(&err);
         assert_eq!(v["error"]["type"], "rate_limited");

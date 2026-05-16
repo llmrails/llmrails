@@ -5,6 +5,8 @@
 //! provider HTTP errors, and stream errors. Each variant carries enough
 //! context for the proxy layer to produce an appropriate HTTP response.
 
+use std::time::Duration;
+
 use http::StatusCode;
 use serde_json::Value;
 
@@ -44,6 +46,12 @@ pub enum GatewayError {
         body: Value,
         provider: String,
         retryable: bool,
+        /// `Retry-After` hint parsed from the upstream response, when
+        /// present. Only the RFC 9110 *delta-seconds* form is parsed;
+        /// HTTP-date form is ignored (returns `None`). Callers should
+        /// clamp this to a sane upper bound — providers occasionally
+        /// emit minute-scale values that would block a client request.
+        retry_after: Option<Duration>,
     },
 
     // ── Infrastructure errors (usually retryable) ──
@@ -179,6 +187,20 @@ impl GatewayError {
     }
 }
 
+/// Parse the upstream `Retry-After` header into a `Duration`. Only
+/// the RFC 9110 *delta-seconds* form (e.g. `Retry-After: 30`) is
+/// recognized; HTTP-date form is intentionally not supported — the
+/// extra dep cost isn't worth it because every LLM provider we proxy
+/// emits delta-seconds today. A value of `0` returns `Some(0s)` so
+/// callers can distinguish "told to retry immediately" from "no hint
+/// at all" (`None`). Capped at `u32::MAX` seconds.
+pub fn parse_retry_after(headers: &http::HeaderMap) -> Option<Duration> {
+    let raw = headers.get(http::header::RETRY_AFTER)?;
+    let s = raw.to_str().ok()?.trim();
+    let secs: u32 = s.parse().ok()?;
+    Some(Duration::from_secs(u64::from(secs)))
+}
+
 /// Convenience alias for gateway results.
 pub type Result<T> = std::result::Result<T, GatewayError>;
 
@@ -237,6 +259,7 @@ mod tests {
             body: json!({"error": "rate limited"}),
             provider: "openai".into(),
             retryable: true,
+            retry_after: None,
         };
         assert!(e.is_retryable());
         assert_eq!(e.status_code(), StatusCode::TOO_MANY_REQUESTS);
@@ -249,6 +272,7 @@ mod tests {
             body: json!({"error": "bad request"}),
             provider: "anthropic".into(),
             retryable: false,
+            retry_after: None,
         };
         assert!(!e.is_retryable());
         assert_eq!(e.status_code(), StatusCode::BAD_REQUEST);
@@ -276,6 +300,7 @@ mod tests {
             body: json!("err"),
             provider: "openai".into(),
             retryable: false,
+            retry_after: None,
         };
         assert!(provider_err.to_string().contains("openai"));
         assert!(provider_err.to_string().contains("500"));
@@ -290,5 +315,44 @@ mod tests {
         let e = GatewayError::Internal("misconfigured provider registry".into());
         assert!(!e.is_retryable());
         assert_eq!(e.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn parse_retry_after_delta_seconds() {
+        let mut h = http::HeaderMap::new();
+        h.insert(http::header::RETRY_AFTER, "30".parse().unwrap());
+        assert_eq!(parse_retry_after(&h), Some(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn parse_retry_after_zero_means_immediate_retry() {
+        let mut h = http::HeaderMap::new();
+        h.insert(http::header::RETRY_AFTER, "0".parse().unwrap());
+        assert_eq!(parse_retry_after(&h), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn parse_retry_after_missing_returns_none() {
+        let h = http::HeaderMap::new();
+        assert_eq!(parse_retry_after(&h), None);
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_form_returns_none() {
+        // HTTP-date form is intentionally unsupported; should fall
+        // back to None rather than panic.
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after(&h), None);
+    }
+
+    #[test]
+    fn parse_retry_after_negative_returns_none() {
+        let mut h = http::HeaderMap::new();
+        h.insert(http::header::RETRY_AFTER, "-5".parse().unwrap());
+        assert_eq!(parse_retry_after(&h), None);
     }
 }

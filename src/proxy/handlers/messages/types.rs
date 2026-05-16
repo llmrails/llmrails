@@ -236,6 +236,7 @@ mod tests {
             body: json!({"error": "payment required"}),
             provider: "anthropic".into(),
             retryable: false,
+            retry_after: None,
         };
 
         let error_type = gateway_error_type(&error);
@@ -253,6 +254,7 @@ mod tests {
             body: json!({"error": "payload too large"}),
             provider: "anthropic".into(),
             retryable: false,
+            retry_after: None,
         };
 
         let error_type = gateway_error_type(&error);
