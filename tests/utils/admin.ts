@@ -46,6 +46,8 @@ export const extractIdFromStorageKey = (storageKey: string) => {
 interface IsolatedAppOptions {
   adminKeys?: Array<{ key: string; access_profile?: string }>;
   clusterEnabled?: boolean;
+  /** Extra environment variables passed to the gateway process. */
+  env?: Record<string, string>;
 }
 
 export const startIsolatedAdminApp = async (
@@ -70,6 +72,8 @@ export const startIsolatedAdminApp = async (
           admin: { listen: '127.0.0.1:3001' },
         },
       }),
+      0,
+      opts.env,
     )
   )
     .waitForReady(3000)

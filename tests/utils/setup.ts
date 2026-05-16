@@ -89,12 +89,18 @@ export class App {
     });
   }
 
-  static async spawn(config?: AppConfig, stableMs = 0): Promise<App> {
+  static async spawn(
+    config?: AppConfig,
+    stableMs = 0,
+    env?: Record<string, string>,
+  ): Promise<App> {
     const { path, cleanup } = await file({ postfix: '.json' });
 
     await writeFile(path, JSON.stringify(config ?? defaultConfig()));
 
-    const appProcess = spawn(APP_BINARY, ['--config', path]);
+    const appProcess = spawn(APP_BINARY, ['--config', path], {
+      env: { ...process.env, ...(env ?? {}) },
+    });
 
     return new Promise<App>((resolve, reject) => {
       let exited = false;

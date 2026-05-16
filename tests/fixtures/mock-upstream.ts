@@ -28,6 +28,31 @@ export interface OpenAiMockUpstreamOptions {
     errorBody?: Record<string, unknown>;
     body?: Record<string, unknown>;
   };
+  /** Image generation/edits/variations response config. */
+  images?: {
+    status?: number;
+    errorBody?: Record<string, unknown>;
+    body?: Record<string, unknown>;
+  };
+  /** Audio transcription/translation response config. */
+  audioTranscription?: {
+    status?: number;
+    errorBody?: Record<string, unknown>;
+    body?: Record<string, unknown>;
+  };
+  /** Audio speech (binary out) response config. */
+  audioSpeech?: {
+    status?: number;
+    errorBody?: Record<string, unknown>;
+    contentType?: string;
+    bytes?: Buffer;
+  };
+  /** /v1/batches passthrough response config. */
+  batches?: {
+    status?: number;
+    errorBody?: Record<string, unknown>;
+    body?: Record<string, unknown>;
+  };
 }
 
 const sleep = async (ms: number) =>
@@ -39,6 +64,47 @@ const OPENAI_CHAT_COMPLETION_PATHS = new Set([
 ]);
 
 const OPENAI_EMBEDDINGS_PATHS = new Set(['/v1/embeddings', '/embeddings']);
+
+const OPENAI_IMAGES_GENERATIONS_PATHS = new Set([
+  '/v1/images/generations',
+  '/images/generations',
+]);
+
+const OPENAI_IMAGES_EDITS_PATHS = new Set([
+  '/v1/images/edits',
+  '/images/edits',
+]);
+
+const OPENAI_IMAGES_VARIATIONS_PATHS = new Set([
+  '/v1/images/variations',
+  '/images/variations',
+]);
+
+const OPENAI_AUDIO_TRANSCRIPTIONS_PATHS = new Set([
+  '/v1/audio/transcriptions',
+  '/audio/transcriptions',
+]);
+
+const OPENAI_AUDIO_TRANSLATIONS_PATHS = new Set([
+  '/v1/audio/translations',
+  '/audio/translations',
+]);
+
+const OPENAI_AUDIO_SPEECH_PATHS = new Set([
+  '/v1/audio/speech',
+  '/audio/speech',
+]);
+
+const isBatchesPath = (url: string): boolean => {
+  // /v1/batches, /v1/batches/<id>, /v1/batches/<id>/cancel — plus
+  // each without the /v1 prefix.
+  const stripped = url.replace(/^\/v1/, '');
+  return (
+    stripped === '/batches' ||
+    /^\/batches\/[^/]+$/.test(stripped) ||
+    /^\/batches\/[^/]+\/cancel$/.test(stripped)
+  );
+};
 
 const readBody = async (req: NodeJS.ReadableStream) => {
   const chunks: Buffer[] = [];
@@ -319,10 +385,48 @@ const mergeOptions = (
   embeddings:
     next.embeddings === undefined
       ? current.embeddings
-      : {
-          ...(current.embeddings ?? {}),
-          ...next.embeddings,
-        },
+      : { ...(current.embeddings ?? {}), ...next.embeddings },
+  images:
+    next.images === undefined
+      ? current.images
+      : { ...(current.images ?? {}), ...next.images },
+  audioTranscription:
+    next.audioTranscription === undefined
+      ? current.audioTranscription
+      : { ...(current.audioTranscription ?? {}), ...next.audioTranscription },
+  audioSpeech:
+    next.audioSpeech === undefined
+      ? current.audioSpeech
+      : { ...(current.audioSpeech ?? {}), ...next.audioSpeech },
+  batches:
+    next.batches === undefined
+      ? current.batches
+      : { ...(current.batches ?? {}), ...next.batches },
+});
+
+const defaultImageGenerationBody = () => ({
+  created: 1,
+  data: [{ url: 'https://cdn.example.invalid/mock.png' }],
+});
+
+const defaultAudioTranscriptionBody = () => ({
+  text: 'mock transcription text',
+});
+
+const defaultBatchBody = (
+  id = 'batch_mock',
+  status = 'validating',
+): Record<string, unknown> => ({
+  id,
+  object: 'batch',
+  endpoint: '/v1/chat/completions',
+  errors: null,
+  input_file_id: 'file-mock-input',
+  completion_window: '24h',
+  status,
+  output_file_id: null,
+  error_file_id: null,
+  created_at: 1,
 });
 
 export class OpenAiMockUpstream {
@@ -371,6 +475,47 @@ export const startOpenAiMockUpstream = async (
   const state = { options };
 
   const server = createServer(async (req, res) => {
+    const url = req.url ?? '/';
+    // Batches passthrough is multi-method (POST create + cancel,
+    // GET list + retrieve). Handle it before the POST-only guard.
+    if (isBatchesPath(url)) {
+      const batchBodyText = await readBody(req);
+      requests.push({
+        method: req.method ?? 'GET',
+        url,
+        headers: req.headers,
+        bodyText: batchBodyText,
+        bodyJson: parseJsonBody(batchBodyText),
+      });
+      const cfg = state.options.batches ?? {};
+      const status = cfg.status ?? 200;
+      if (status >= 400) {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            cfg.errorBody ?? {
+              error: {
+                message: 'mock batches upstream error',
+                type: 'mock_batches_upstream_error',
+              },
+            },
+          ),
+        );
+        return;
+      }
+      // For GET /v1/batches → list envelope; everything else → single
+      // batch envelope. Operators override `batches.body` for exact
+      // assertions.
+      const body =
+        cfg.body ??
+        (req.method === 'GET' && url.replace(/^\/v1/, '') === '/batches'
+          ? { object: 'list', data: [defaultBatchBody()], has_more: false }
+          : defaultBatchBody());
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+      return;
+    }
+
     if (req.method !== 'POST') {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(
@@ -379,10 +524,15 @@ export const startOpenAiMockUpstream = async (
       return;
     }
 
-    const url = req.url ?? '/';
     if (
       !OPENAI_CHAT_COMPLETION_PATHS.has(url) &&
-      !OPENAI_EMBEDDINGS_PATHS.has(url)
+      !OPENAI_EMBEDDINGS_PATHS.has(url) &&
+      !OPENAI_IMAGES_GENERATIONS_PATHS.has(url) &&
+      !OPENAI_IMAGES_EDITS_PATHS.has(url) &&
+      !OPENAI_IMAGES_VARIATIONS_PATHS.has(url) &&
+      !OPENAI_AUDIO_TRANSCRIPTIONS_PATHS.has(url) &&
+      !OPENAI_AUDIO_TRANSLATIONS_PATHS.has(url) &&
+      !OPENAI_AUDIO_SPEECH_PATHS.has(url)
     ) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(
@@ -435,6 +585,87 @@ export const startOpenAiMockUpstream = async (
             defaultEmbeddingsBody(model, embeddingInputCount(bodyJson)),
         ),
       );
+      return;
+    }
+
+    // Image endpoints — JSON for generations, multipart for edits/
+    // variations. All return the same response envelope shape so a
+    // single config block suffices.
+    if (
+      OPENAI_IMAGES_GENERATIONS_PATHS.has(url) ||
+      OPENAI_IMAGES_EDITS_PATHS.has(url) ||
+      OPENAI_IMAGES_VARIATIONS_PATHS.has(url)
+    ) {
+      const cfg = current.images ?? {};
+      const status = cfg.status ?? 200;
+      if (status >= 400) {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            cfg.errorBody ?? {
+              error: {
+                message: 'mock images upstream error',
+                type: 'mock_images_upstream_error',
+              },
+            },
+          ),
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(cfg.body ?? defaultImageGenerationBody()));
+      return;
+    }
+
+    // Audio transcription / translation — multipart in, JSON out.
+    if (
+      OPENAI_AUDIO_TRANSCRIPTIONS_PATHS.has(url) ||
+      OPENAI_AUDIO_TRANSLATIONS_PATHS.has(url)
+    ) {
+      const cfg = current.audioTranscription ?? {};
+      const status = cfg.status ?? 200;
+      if (status >= 400) {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            cfg.errorBody ?? {
+              error: {
+                message: 'mock audio upstream error',
+                type: 'mock_audio_upstream_error',
+              },
+            },
+          ),
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(cfg.body ?? defaultAudioTranscriptionBody()));
+      return;
+    }
+
+    // Audio speech — JSON in, binary audio out.
+    if (OPENAI_AUDIO_SPEECH_PATHS.has(url)) {
+      const cfg = current.audioSpeech ?? {};
+      const status = cfg.status ?? 200;
+      if (status >= 400) {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            cfg.errorBody ?? {
+              error: {
+                message: 'mock speech upstream error',
+                type: 'mock_speech_upstream_error',
+              },
+            },
+          ),
+        );
+        return;
+      }
+      const bytes = cfg.bytes ?? Buffer.from('mock-mp3-bytes');
+      res.writeHead(200, {
+        'Content-Type': cfg.contentType ?? 'audio/mpeg',
+      });
+      res.end(bytes);
       return;
     }
 
