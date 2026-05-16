@@ -37,15 +37,29 @@ pub struct Prompt {
     /// Stable, human-readable identifier. Doubles as the lookup key
     /// for "use prompt X in the playground"-style references.
     pub name: String,
-    /// Mustache-style `{{variable}}` placeholders are supported but
-    /// not validated here — substitution lives in the consumer.
+    /// Mustache-style `{{variable}}` placeholders are supported and
+    /// substituted by the proxy when a request references this
+    /// prompt via `PromptRef`.
     pub body: String,
+    /// Monotonically-increasing version stamp. Operators bump this
+    /// on each meaningful content change so request-side pinning
+    /// (`{"prompt": {"id": "...", "version": N}}`) can target a
+    /// specific revision later. Today the proxy stores only the
+    /// current version; immutable past-version retention is a
+    /// follow-up. Defaults to 1 for backwards compatibility with
+    /// prompts written before this field existed.
+    #[serde(default = "default_version")]
+    pub version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<PromptVariable>,
+}
+
+fn default_version() -> u64 {
+    1
 }
 
 fn validate(key: &str, value: &Prompt) -> Result<(), String> {
@@ -130,6 +144,40 @@ mod tests {
         let e = SCHEMA_VALIDATOR.evaluate(&serde_json::json!({
             "name": "x",
             "body": body
+        }));
+        assert!(!e.flag().valid);
+    }
+
+    #[test]
+    fn version_defaults_to_one_when_absent() {
+        let v: Prompt = serde_json::from_value(serde_json::json!({
+            "name": "hello",
+            "body": "hi"
+        }))
+        .unwrap();
+        assert_eq!(v.version, 1);
+    }
+
+    #[test]
+    fn version_round_trips_explicit_value() {
+        let v: Prompt = serde_json::from_value(serde_json::json!({
+            "name": "hello",
+            "body": "hi",
+            "version": 7
+        }))
+        .unwrap();
+        assert_eq!(v.version, 7);
+        // Round-trip back to JSON keeps the version visible.
+        let back = serde_json::to_value(&v).unwrap();
+        assert_eq!(back["version"], 7);
+    }
+
+    #[test]
+    fn rejects_version_zero() {
+        let e = SCHEMA_VALIDATOR.evaluate(&serde_json::json!({
+            "name": "x",
+            "body": "hi",
+            "version": 0
         }));
         assert!(!e.flag().valid);
     }

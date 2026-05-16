@@ -26,6 +26,10 @@
       },
       "maxItems": 32
     },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
     "variables": {
       "type": "array",
       "maxItems": 64,

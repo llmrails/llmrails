@@ -127,6 +127,33 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
 
     fn set_model(request: &mut Self::Request, model: String);
 
+    /// Pre-dispatch hook: if the inbound request carries a `prompt`
+    /// reference, look it up in `prompts`, render the template with
+    /// the supplied variables, and splice the result into the
+    /// adapter's native request shape — typically by prepending a
+    /// `system` message and removing the now-consumed `prompt`
+    /// field so it doesn't leak upstream.
+    ///
+    /// Default: no-op. Adapters that don't yet honour the prompt
+    /// repository (messages / responses today) just pass through —
+    /// callers can still send their own pre-rendered prompt inline.
+    /// Returns the resolved metadata for logging on the happy path;
+    /// `None` when no prompt was referenced. Errors land as a
+    /// 400-shaped [`PluginRejection::BadRequest`] so the handler
+    /// converts to a clean envelope.
+    // PluginRejection is intentionally chunky (it wraps the
+    // upstream-friendly error variants). The size cost is already
+    // paid throughout the plugin pipeline; suppressing the lint here
+    // keeps the adapter trait flat instead of forcing a
+    // `Box<PluginRejection>` on every override.
+    #[allow(clippy::result_large_err)]
+    fn resolve_prompt_ref(
+        _request: &mut Self::Request,
+        _prompts: &crate::config::entities::prompts::PromptsStore,
+    ) -> Result<Option<crate::prompts::ResolvedPrompt>, PluginRejection> {
+        Ok(None)
+    }
+
     /// Merge a list of MCP-resolved tools into the request, in the
     /// format-native shape. Implementations should be additive — if
     /// the caller has already specified tools, the MCP tools are
@@ -313,6 +340,19 @@ where
         .unwrap_or(resolved.attempts.len())
         .min(resolved.attempts.len())
         .max(1);
+
+    // Prompt-repository resolution: if the request body carried a
+    // `prompt` reference, replace it with the rendered template
+    // before input guardrails / cache key / upstream see the request.
+    // Guardrails then evaluate the resolved content (not the raw
+    // variables) and the cache key hashes the final messages, so a
+    // re-issue of the same `prompt + variables` is a cache hit.
+    if let Some(resolved_prompt) = A::resolve_prompt_ref(&mut request_data, &resources.prompts)? {
+        log::debug!(
+            "resolved prompt '{}' v{} for request",
+            resolved_prompt.prompt_name, resolved_prompt.prompt_version
+        );
+    }
 
     // Build the route-scoped guardrail rule set up front. Compiling
     // regexes on every request is fine for v1; if the cost shows up

@@ -77,6 +77,46 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         request.model = model;
     }
 
+    fn resolve_prompt_ref(
+        request: &mut Self::Request,
+        prompts: &crate::config::entities::prompts::PromptsStore,
+    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection> {
+        // The `prompt` field isn't part of the OpenAI ChatCompletion
+        // schema, so it lands in the `extra` flatten map. Take it
+        // out so it never leaks to the upstream provider — they
+        // would reject the unknown field on strict-schema endpoints.
+        let Some(raw) = request.extra.remove("prompt") else {
+            return Ok(None);
+        };
+        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw)
+            .map_err(|err| {
+                crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                    "invalid `prompt` field: {err}"
+                ))
+            })?;
+        let resolved = crate::prompts::resolve(prompts, &prompt_ref).map_err(|err| {
+            crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+        })?;
+        // Prepend the rendered template as a `system` message. Doing
+        // it at index 0 (rather than appending) matches the
+        // conventional "system prompt first" shape that most models
+        // pay closer attention to and avoids fighting an
+        // already-present caller-supplied system message — the model
+        // sees both, with the stored prompt taking precedence by
+        // position.
+        request.messages.insert(
+            0,
+            ChatMessage {
+                role: "system".into(),
+                content: Some(MessageContent::Text(resolved.rendered.clone())),
+                name: None,
+                tool_calls: None,
+                tool_call_id: None,
+            },
+        );
+        Ok(Some(resolved))
+    }
+
     fn extract_and_record_tool_calls(
         request: &mut Self::Request,
         response: &Self::Response,
@@ -344,5 +384,247 @@ mod error_event_tests {
                 .unwrap()
                 .contains("disconnected mid-frame")
         );
+    }
+}
+
+#[cfg(test)]
+mod prompt_resolution_tests {
+    //! Integration coverage for the adapter's `resolve_prompt_ref`
+    //! override. Exercises the full path: parse `extra["prompt"]`
+    //! → resolve from a real `PromptsStore` → splice the rendered
+    //! string into the request as a leading system message → strip
+    //! the consumed field so it doesn't reach upstream.
+
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::config::entities::prompts::PromptsStore;
+    use crate::config::{
+        ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry,
+    };
+    use crate::proxy::plugin::PluginRejection;
+
+    /// Minimal in-memory ConfigProvider for tests in this module.
+    /// Mirrors the one in `config::entities::tests` but lives here so
+    /// the chat-completions adapter test can stay self-contained.
+    struct InMemoryProvider {
+        data: Vec<(String, Vec<u8>)>,
+        watch_rx: Mutex<Option<ConfigEventReceiver>>,
+    }
+
+    impl InMemoryProvider {
+        fn with_prompts(prompts: &[serde_json::Value]) -> Arc<Self> {
+            let (_tx, rx) = mpsc::channel::<ConfigEvent>(8);
+            let data = prompts
+                .iter()
+                .map(|p| {
+                    let key = format!(
+                        "/prompts/{}",
+                        p["name"].as_str().expect("prompt fixture has name")
+                    );
+                    (key, serde_json::to_vec(p).expect("fixture serialises"))
+                })
+                .collect::<Vec<_>>();
+            Arc::new(Self {
+                data,
+                watch_rx: Mutex::new(Some(rx)),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl ConfigProvider for InMemoryProvider {
+        async fn get_all_raw(
+            &self,
+            _prefix: Option<&str>,
+        ) -> Result<Vec<GetEntry<Vec<u8>>>, String> {
+            Ok(self
+                .data
+                .iter()
+                .enumerate()
+                .map(|(i, (k, v))| GetEntry {
+                    key: k.clone(),
+                    value: v.clone(),
+                    create_revision: i as i64 + 1,
+                    mod_revision: i as i64 + 1,
+                })
+                .collect())
+        }
+        async fn get_raw(&self, _key: &str) -> Result<Option<GetEntry<Vec<u8>>>, String> {
+            Ok(None)
+        }
+        async fn put_raw(&self, _: &str, _: Vec<u8>) -> Result<PutEntry<Vec<u8>>, String> {
+            Ok(PutEntry::Created)
+        }
+        async fn delete(&self, _: &str) -> Result<i64, String> {
+            Ok(0)
+        }
+        async fn watch(&self, _: Option<&str>) -> anyhow::Result<ConfigEventReceiver> {
+            Ok(self.watch_rx.lock().unwrap().take().expect("watch once"))
+        }
+        async fn shutdown(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn store_with(prompt: serde_json::Value) -> PromptsStore {
+        let provider = InMemoryProvider::with_prompts(&[prompt]);
+        PromptsStore::new(provider).await
+    }
+
+    fn user_msg(text: &str) -> ChatMessage {
+        ChatMessage {
+            role: "user".into(),
+            content: Some(MessageContent::Text(text.into())),
+            name: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn resolves_shorthand_string_prompt_and_prepends_system_message() {
+        let store = store_with(json!({
+            "name": "be-concise",
+            "body": "Answer in fewer than 20 words.",
+            "version": 1
+        }))
+        .await;
+        let mut request = ChatCompletionRequest::default();
+        request.messages.push(user_msg("hi"));
+        request
+            .extra
+            .insert("prompt".into(), json!("be-concise"));
+
+        let resolved =
+            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        let resolved = resolved.expect("prompt should resolve");
+        assert_eq!(resolved.prompt_name, "be-concise");
+        assert_eq!(resolved.prompt_version, 1);
+
+        // System message prepended at index 0; the original user
+        // message is preserved at index 1.
+        assert_eq!(request.messages.len(), 2);
+        assert_eq!(request.messages[0].role, "system");
+        match request.messages[0].content.as_ref().unwrap() {
+            MessageContent::Text(s) => assert_eq!(s, "Answer in fewer than 20 words."),
+            other => panic!("expected text content, got {other:?}"),
+        }
+        assert_eq!(request.messages[1].role, "user");
+
+        // The consumed `prompt` field must NOT leak to upstream.
+        assert!(!request.extra.contains_key("prompt"));
+    }
+
+    #[tokio::test]
+    async fn resolves_full_form_with_variables() {
+        let store = store_with(json!({
+            "name": "translate",
+            "body": "Translate {{text}} to {{lang}}",
+            "version": 1,
+            "variables": [
+                { "name": "text", "required": true },
+                { "name": "lang", "required": true }
+            ]
+        }))
+        .await;
+        let mut request = ChatCompletionRequest::default();
+        request.extra.insert(
+            "prompt".into(),
+            json!({
+                "id": "translate",
+                "variables": { "text": "hello", "lang": "fr" }
+            }),
+        );
+
+        let _ = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        match request.messages[0].content.as_ref().unwrap() {
+            MessageContent::Text(s) => assert_eq!(s, "Translate hello to fr"),
+            other => panic!("unexpected content: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_required_variable_returns_bad_request() {
+        let store = store_with(json!({
+            "name": "translate",
+            "body": "Translate {{text}}",
+            "variables": [{ "name": "text", "required": true }]
+        }))
+        .await;
+        let mut request = ChatCompletionRequest::default();
+        request.extra.insert("prompt".into(), json!("translate"));
+
+        let err =
+            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let PluginRejection::BadRequest(msg) = err else {
+            panic!("expected BadRequest, got {err:?}");
+        };
+        assert!(msg.contains("text"), "error must name the missing variable: {msg}");
+        // On failure, leave messages untouched — the caller's view
+        // is unchanged so they can correct and retry. (The `extra`
+        // field has already been consumed; that's fine since the
+        // caller is sending a new request anyway.)
+        assert!(request.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_prompt_returns_bad_request() {
+        let store = store_with(json!({
+            "name": "exists",
+            "body": "hi"
+        }))
+        .await;
+        let mut request = ChatCompletionRequest::default();
+        request.extra.insert("prompt".into(), json!("does-not-exist"));
+
+        let err =
+            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let PluginRejection::BadRequest(msg) = err else {
+            panic!("expected BadRequest, got {err:?}");
+        };
+        assert!(msg.contains("does-not-exist"));
+    }
+
+    #[tokio::test]
+    async fn no_prompt_field_is_a_noop() {
+        let store = store_with(json!({"name": "x", "body": "hi"})).await;
+        let mut request = ChatCompletionRequest::default();
+        request.messages.push(user_msg("hello"));
+
+        let resolved =
+            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        assert!(resolved.is_none(), "absent prompt field returns None");
+        // Messages untouched.
+        assert_eq!(request.messages.len(), 1);
+        assert_eq!(request.messages[0].role, "user");
+    }
+
+    #[tokio::test]
+    async fn version_mismatch_returns_bad_request() {
+        let store = store_with(json!({
+            "name": "p",
+            "body": "hi",
+            "version": 2
+        }))
+        .await;
+        let mut request = ChatCompletionRequest::default();
+        request.extra.insert(
+            "prompt".into(),
+            json!({ "id": "p", "version": 5 }),
+        );
+
+        let err =
+            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let PluginRejection::BadRequest(msg) = err else {
+            panic!("expected BadRequest, got {err:?}");
+        };
+        assert!(msg.contains("5"), "error must name the requested version: {msg}");
+        assert!(msg.contains("2"), "error must name the actual version: {msg}");
     }
 }

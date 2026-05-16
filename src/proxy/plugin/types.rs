@@ -37,6 +37,12 @@ pub enum PluginRejection {
     /// Carries the human-readable reason for the rejection.
     #[error("guardrail blocked request: {0}")]
     Guardrail(String),
+    /// Generic request-payload validation failure surfaced from a
+    /// pre-dispatch step (today: prompt-ref resolution). Maps to 400
+    /// with `type: invalid_request_error` so callers can distinguish
+    /// it from auth / rate-limit / circuit-open failures.
+    #[error("invalid request: {0}")]
+    BadRequest(String),
 }
 
 impl PluginRejection {
@@ -64,6 +70,17 @@ impl IntoResponse for PluginRejection {
                         "message": format!("Guardrail blocked: {reason}"),
                         "type": "invalid_request_error",
                         "code": "guardrail_violation"
+                    }
+                })),
+            )
+                .into_response(),
+            Self::BadRequest(reason) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": {
+                        "message": reason,
+                        "type": "invalid_request_error",
+                        "code": "invalid_request"
                     }
                 })),
             )

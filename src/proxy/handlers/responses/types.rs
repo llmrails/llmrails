@@ -33,7 +33,7 @@ impl From<PluginRejection> for ResponsesError {
             PluginRejection::CircuitOpen(e) => {
                 Self::RateLimitError(RateLimitError::Raw(e.into_response()))
             }
-            other @ PluginRejection::Guardrail(_) => {
+            other @ (PluginRejection::Guardrail(_) | PluginRejection::BadRequest(_)) => {
                 Self::RateLimitError(RateLimitError::Raw(other.into_response()))
             }
         }
