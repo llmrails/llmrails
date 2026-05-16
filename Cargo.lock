@@ -2814,6 +2814,7 @@ dependencies = [
  "fastrace",
  "futures",
  "http 1.4.0",
+ "metrics",
  "percent-encoding",
  "pin-project",
  "pretty_assertions",

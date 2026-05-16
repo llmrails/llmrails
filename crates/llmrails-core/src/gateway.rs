@@ -108,7 +108,19 @@ impl HttpClientConfig {
 /// Typed Layer-3 gateway entry point.
 pub struct Gateway {
     registry: ProviderRegistry,
-    http_client: reqwest::Client,
+    /// One `reqwest::Client` per provider definition name. Each client
+    /// owns an independent connection pool so a slow upstream (e.g.
+    /// Bedrock holding idle slots) cannot starve a fast one (e.g.
+    /// OpenAI). Built lazily on first request to each provider and
+    /// reused for the gateway lifetime.
+    ///
+    /// Keyed by `ProviderCapabilities::name()` — instances of the same
+    /// provider (different api keys, different base_url overrides)
+    /// share the client. reqwest pools connections internally by
+    /// (scheme, host, port) so per-host isolation still applies within
+    /// a shared client; the bulkhead boundary we care about is between
+    /// providers.
+    http_clients: std::sync::RwLock<std::collections::HashMap<String, reqwest::Client>>,
     session_store: Option<Arc<dyn SessionStore>>,
     config: HttpClientConfig,
 }
@@ -123,13 +135,63 @@ impl Gateway {
 
     /// Creates a new gateway with the provided HTTP client tuning.
     pub fn with_http_config(registry: ProviderRegistry, config: HttpClientConfig) -> Self {
-        let http_client = config.build_client();
         Self {
             registry,
-            http_client,
+            http_clients: std::sync::RwLock::new(std::collections::HashMap::new()),
             session_store: None,
             config,
         }
+    }
+
+    /// Number of distinct per-provider `reqwest::Client`s currently
+    /// cached. Test-only: lets the unit tests verify that the lazy
+    /// map grows by exactly one per *unique* provider name, not per
+    /// instance.
+    #[cfg(test)]
+    pub(crate) fn cached_client_count(&self) -> usize {
+        self.http_clients
+            .read()
+            .expect("gateway http_clients RwLock poisoned")
+            .len()
+    }
+
+    /// Return the dedicated `reqwest::Client` for this provider,
+    /// building it on first use. See the `http_clients` field comment
+    /// for the bulkhead rationale.
+    fn client_for(&self, instance: &ProviderInstance) -> reqwest::Client {
+        let name = instance.def.name();
+        if let Some(c) = self
+            .http_clients
+            .read()
+            .expect("gateway http_clients RwLock poisoned")
+            .get(name)
+        {
+            return c.clone();
+        }
+        let mut write = self
+            .http_clients
+            .write()
+            .expect("gateway http_clients RwLock poisoned");
+        // Race-tolerant: a concurrent writer may have inserted while
+        // we waited for the lock. `entry().or_insert_with` is a no-op
+        // in that case; the closure (which builds a fresh client) only
+        // fires on a true first-write.
+        let mut created = false;
+        let client = write
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                created = true;
+                self.config.build_client()
+            })
+            .clone();
+        if created {
+            // Cardinality is bounded to the set of registered provider
+            // definitions, currently <20. `provider` is `&'static str`
+            // from ProviderCapabilities so allocation-free.
+            metrics::counter!("llmrails_gateway_provider_clients_total", "provider" => name)
+                .increment(1);
+        }
+        client
     }
 
     /// Enables server-side session state for formats that need it.
@@ -229,7 +291,7 @@ impl Gateway {
         let request =
             self.prepare_json_request(instance, Method::POST, url, headers, &body, false)?;
 
-        let response = self.send_request(request).await?;
+        let response = self.send_request(instance, request).await?;
 
         if !response.status().is_success() {
             return Err(provider_error(response, instance.def.name()).await);
@@ -345,7 +407,11 @@ impl Gateway {
         })
     }
 
-    async fn send_request(&self, request: PreparedRequest) -> Result<reqwest::Response> {
+    async fn send_request(
+        &self,
+        instance: &ProviderInstance,
+        request: PreparedRequest,
+    ) -> Result<reqwest::Response> {
         let PreparedRequest {
             method,
             url,
@@ -354,11 +420,8 @@ impl Gateway {
             stream,
         } = request;
 
-        let request = self
-            .http_client
-            .request(method, url)
-            .headers(headers)
-            .body(body);
+        let client = self.client_for(instance);
+        let request = client.request(method, url).headers(headers).body(body);
         let request = if stream {
             request
         } else {
@@ -386,7 +449,7 @@ impl Gateway {
 
         let request =
             self.prepare_json_request(instance, Method::POST, url, headers, &body, stream)?;
-        let response = self.send_request(request).await?;
+        let response = self.send_request(instance, request).await?;
 
         if !response.status().is_success() {
             return Err(provider_error(response, instance.def.name()).await);
@@ -425,7 +488,7 @@ impl Gateway {
 
         let prepared_request =
             self.prepare_json_request(instance, Method::POST, url, headers, &provider_body, false)?;
-        let response = self.send_request(prepared_request).await?;
+        let response = self.send_request(instance, prepared_request).await?;
 
         if !response.status().is_success() {
             return Err(provider_error(response, instance.def.name()).await);
@@ -448,7 +511,7 @@ impl Gateway {
 
         let prepared_request =
             self.prepare_json_request(instance, Method::POST, url, headers, &provider_body, true)?;
-        let response = self.send_request(prepared_request).await?;
+        let response = self.send_request(instance, prepared_request).await?;
 
         if !response.status().is_success() {
             return Err(provider_error(response, instance.def.name()).await);
@@ -2473,5 +2536,52 @@ mod tests {
         });
         let base_url = Url::parse(&format!("http://{addr}")).unwrap();
         (base_url, server)
+    }
+
+    /// Two ProviderInstances of the *same* provider name share one
+    /// `reqwest::Client` — instance-level differences (auth, base_url
+    /// override) don't multiply the connection pools. A request to a
+    /// *different* provider name allocates a second client.
+    #[tokio::test]
+    async fn per_provider_clients_bulkhead_by_provider_name() {
+        let gateway = Gateway::new(ProviderRegistry::builder().build());
+        assert_eq!(gateway.cached_client_count(), 0);
+
+        let hub_a = ProviderInstance {
+            def: Arc::new(HubTestProvider),
+            auth: ProviderAuth::ApiKey("key-a".into()),
+            base_url_override: None,
+            custom_headers: HeaderMap::new(),
+        };
+        let hub_b = ProviderInstance {
+            def: Arc::new(HubTestProvider),
+            auth: ProviderAuth::ApiKey("key-b".into()),
+            base_url_override: Url::parse("http://example.invalid").ok(),
+            custom_headers: HeaderMap::new(),
+        };
+        let native = ProviderInstance {
+            def: Arc::new(NativeTestProvider),
+            auth: ProviderAuth::ApiKey("nk".into()),
+            base_url_override: None,
+            custom_headers: HeaderMap::new(),
+        };
+
+        let _ = gateway.client_for(&hub_a);
+        assert_eq!(gateway.cached_client_count(), 1);
+
+        // Same provider, different instance: must reuse the cached
+        // client (no new pool).
+        let _ = gateway.client_for(&hub_b);
+        assert_eq!(gateway.cached_client_count(), 1);
+
+        // Different provider: gets its own client → separate pool →
+        // bulkhead boundary.
+        let _ = gateway.client_for(&native);
+        assert_eq!(gateway.cached_client_count(), 2);
+
+        // Re-querying either is idempotent.
+        let _ = gateway.client_for(&hub_a);
+        let _ = gateway.client_for(&native);
+        assert_eq!(gateway.cached_client_count(), 2);
     }
 }

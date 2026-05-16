@@ -18,6 +18,7 @@ pub const RATELIMIT_THROTTLED_KEY: &str = "llmrails_ratelimit_throttled_total";
 pub const RATELIMIT_CONSUMPTION_PCT_KEY: &str = "llmrails_ratelimit_consumption_pct";
 
 pub const BACKGROUND_TASK_PANICS_KEY: &str = "llmrails_background_task_panics_total";
+pub const GATEWAY_PROVIDER_CLIENTS_KEY: &str = "llmrails_gateway_provider_clients_total";
 
 /// Counter incremented every time a supervised background task panics.
 /// Label `task` carries the supervisor-assigned name so dashboards can
@@ -33,10 +34,15 @@ pub const GAUGE_METRICS: [MetricDef; 1] = [MetricDef {
     unit: Unit::Percent,
 }];
 
-pub const COUNTER_METRICS: [MetricDef; 4] = [
+pub const COUNTER_METRICS: [MetricDef; 5] = [
     MetricDef {
         key: BACKGROUND_TASK_PANICS_KEY,
         description: "Total panics in supervised long-running background tasks, by `task` label. Should normally be 0 — any increase points to a bug worth investigating.",
+        unit: Unit::Count,
+    },
+    MetricDef {
+        key: GATEWAY_PROVIDER_CLIENTS_KEY,
+        description: "Number of distinct upstream reqwest::Clients the gateway has lazily built, by `provider` label. Each client owns its own connection pool — separate counts means bulkheaded providers.",
         unit: Unit::Count,
     },
     MetricDef {
