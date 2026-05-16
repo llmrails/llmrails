@@ -85,6 +85,18 @@ pub struct ToolCallOutcome {
 /// the model spinning past this — most agentic flows converge in 1–4.
 pub(crate) const MAX_TOOL_ITERATIONS: usize = 8;
 
+/// Caller-supplied parameters telling [`handle_stream_response`] to
+/// capture the streamed chunks and write them to the response cache
+/// when the stream completes cleanly. `None` disables stream caching
+/// for the request (cache disabled on the route, or this is a hit
+/// replay path).
+#[derive(Clone)]
+struct StreamCacheSpec {
+    key: String,
+    ttl: Duration,
+    source_id: Option<String>,
+}
+
 pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
     type Format: ChatFormat<
             Request = Self::Request,
@@ -343,6 +355,33 @@ where
             Some(hit) => match resolved.attempts.first() {
                 Some(primary) => {
                     if streaming {
+                        // Stream-captured hit (B1): replay the exact
+                        // frames the original upstream emitted, no
+                        // adapter reconstruction needed.
+                        if let Some(frames) = hit.stream_frames.as_ref() {
+                            crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
+                            let events: Vec<SseEvent> = frames
+                                .iter()
+                                .map(|f| {
+                                    let mut ev = SseEvent::default().data(f.data.clone());
+                                    if let Some(name) = &f.event {
+                                        ev = ev.event(name.clone());
+                                    }
+                                    ev
+                                })
+                                .collect();
+                            return cache_hit_stream_response::<A>(
+                                events,
+                                hit.usage.clone(),
+                                &mut request_ctx,
+                                &plugins,
+                                primary,
+                            )
+                            .await;
+                        }
+                        // Legacy path: non-stream-captured entry that
+                        // the adapter knows how to expand into chunks
+                        // (chat_completions, messages, responses do).
                         if let Some(events) = A::replay_cached_chunks(&hit.body) {
                             crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
                             return cache_hit_stream_response::<A>(
@@ -354,8 +393,8 @@ where
                             )
                             .await;
                         }
-                        // Adapter can't replay: count as a miss since
-                        // we fall through to a real upstream call.
+                        // Adapter can't replay either: count as a miss
+                        // since we fall through to a real upstream call.
                         crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
                     } else {
                         crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
@@ -561,6 +600,7 @@ where
                                     stored_at: std::time::Instant::now(),
                                     ttl: Duration::from_secs(ttl_secs),
                                     source_id: resolved.route.as_ref().map(|r| r.name.clone()),
+                                    stream_frames: None,
                                 },
                             )
                             .await;
@@ -602,6 +642,19 @@ where
                     )
                     .await;
                 }
+                let cache_spec = cache_key.clone().map(|k| {
+                    let ttl_secs = resolved
+                        .route
+                        .as_ref()
+                        .and_then(|r| r.cache.as_ref())
+                        .map(|c| c.ttl_seconds)
+                        .unwrap_or(300);
+                    StreamCacheSpec {
+                        key: k,
+                        ttl: Duration::from_secs(ttl_secs),
+                        source_id: resolved.route.as_ref().map(|r| r.name.clone()),
+                    }
+                });
                 return handle_stream_response::<A>(
                     stream,
                     usage_rx,
@@ -609,6 +662,7 @@ where
                     span,
                     &plugins,
                     telemetry_policy,
+                    cache_spec,
                 )
                 .await;
             }
@@ -1064,6 +1118,7 @@ async fn handle_stream_response<A>(
     span: Span,
     plugins: &crate::proxy::PluginRegistry,
     telemetry_policy: TelemetryPolicy,
+    cache_spec: Option<StreamCacheSpec>,
 ) -> Result<Response, A::Error>
 where
     A: FormatHandlerAdapter,
@@ -1091,6 +1146,8 @@ where
             false,
             None::<std::time::Instant>,
             model_name_for_ttbt,
+            cache_spec,
+            Vec::<crate::cache::CachedSseFrame>::new(),
         ),
         move |(
             mut stream,
@@ -1104,6 +1161,8 @@ where
             mut first_output_arrived,
             mut last_chunk_at,
             model_name,
+            cache_spec,
+            mut captured_frames,
         )| async move {
             if should_terminate {
                 drop(span);
@@ -1145,6 +1204,19 @@ where
 
                     A::apply_chunk_span_properties(&span, &chunk, !saw_item);
 
+                    // Capture the frame for cache write at EOS. Only
+                    // bother when a cache spec is active — saves the
+                    // allocation on uncached routes (the common case
+                    // today).
+                    if cache_spec.is_some() {
+                        let data = <AdapterFormat<A> as ChatFormat>::serialize_chunk_payload(
+                            &chunk,
+                        );
+                        let event = <AdapterFormat<A> as ChatFormat>::sse_event_type(&chunk)
+                            .map(|e| e.to_string());
+                        captured_frames.push(crate::cache::CachedSseFrame { data, event });
+                    }
+
                     Some((
                         Ok::<SseEvent, Infallible>(A::serialize_stream_item(&chunk)),
                         (
@@ -1159,6 +1231,8 @@ where
                             first_output_arrived,
                             last_chunk_at,
                             model_name,
+                            cache_spec,
+                            captured_frames,
                         ),
                     ))
                 }
@@ -1199,6 +1273,8 @@ where
                                 first_output_arrived,
                                 last_chunk_at,
                                 model_name,
+                                cache_spec,
+                                captured_frames,
                             ),
                         ))
                     } else {
@@ -1217,6 +1293,39 @@ where
                     )
                     .await;
 
+                    // Clean stream EOS — write the captured frames to
+                    // cache so subsequent identical streaming requests
+                    // can be served as cached replay. Mid-stream errors
+                    // hit `Some(Err(...))` instead, so we never cache a
+                    // partial stream.
+                    //
+                    // Usage on the cache entry is `default()`: the
+                    // captured chunks themselves carry usage values
+                    // (Anthropic in `message_delta`, OpenAI in the
+                    // final chunk's `usage` field). Replayed clients
+                    // see the wire-level usage; the cache-entry field
+                    // is reserved for non-stream entries where there's
+                    // no in-band carrier.
+                    if let Some(spec) = cache_spec.as_ref()
+                        && !captured_frames.is_empty()
+                    {
+                        let state = request_ctx.app_state();
+                        state
+                            .cache()
+                            .store(
+                                spec.key.clone(),
+                                crate::cache::CachedResponse {
+                                    body: serde_json::Value::Null,
+                                    usage: Usage::default(),
+                                    stored_at: std::time::Instant::now(),
+                                    ttl: spec.ttl,
+                                    source_id: spec.source_id.clone(),
+                                    stream_frames: Some(std::mem::take(&mut captured_frames)),
+                                },
+                            )
+                            .await;
+                    }
+
                     if let Some(event) = A::end_of_stream_event(saw_item) {
                         Some((
                             Ok(event),
@@ -1232,6 +1341,8 @@ where
                                 first_output_arrived,
                                 last_chunk_at,
                                 model_name,
+                                cache_spec,
+                                captured_frames,
                             ),
                         ))
                     } else {

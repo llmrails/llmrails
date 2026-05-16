@@ -239,6 +239,7 @@ pub async fn embeddings(
                                     stored_at: std::time::Instant::now(),
                                     ttl: Duration::from_secs(ttl_secs),
                                     source_id: resolved.route.as_ref().map(|r| r.name.clone()),
+                                    stream_frames: None,
                                 },
                             )
                             .await;

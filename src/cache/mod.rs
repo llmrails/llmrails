@@ -42,6 +42,19 @@ pub const CACHE_RESULT_SKIP: &str = "skip";
 
 use crate::gateway::types::common::Usage;
 
+/// One SSE frame captured from a successful streamed upstream
+/// response, preserved verbatim so a future streaming cache hit can
+/// be replayed byte-for-byte without per-adapter reconstruction.
+#[derive(Debug, Clone)]
+pub struct CachedSseFrame {
+    /// SSE `data:` payload as emitted by the original stream — already
+    /// the adapter's serialised chunk JSON.
+    pub data: String,
+    /// SSE `event:` type, if the adapter assigned one (Anthropic /
+    /// Responses do; chat completions don't).
+    pub event: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct CachedResponse {
     pub body: serde_json::Value,
@@ -51,6 +64,15 @@ pub struct CachedResponse {
     /// Resource id of the route or model that produced this response.
     /// Used for purge-by-route.
     pub source_id: Option<String>,
+    /// Pre-encoded SSE frames captured from a streaming upstream, in
+    /// original order. When `Some`, a streaming cache hit replays
+    /// these directly instead of asking the adapter to reconstruct a
+    /// chunk sequence from `body`. `None` for entries captured from a
+    /// non-streamed upstream — the read path then either serves
+    /// `body` directly (non-streaming request) or asks the adapter to
+    /// derive chunks via `FormatHandlerAdapter::replay_cached_chunks`
+    /// (streaming request, legacy path).
+    pub stream_frames: Option<Vec<CachedSseFrame>>,
 }
 
 impl CachedResponse {
@@ -191,6 +213,7 @@ mod tests {
             stored_at: Instant::now(),
             ttl: Duration::from_secs(60),
             source_id: source.map(|s| s.to_string()),
+            stream_frames: None,
         }
     }
 
@@ -211,6 +234,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stream_frames_round_trip_through_cache() {
+        let cache = InMemoryCache::new();
+        let key = "k-stream".to_string();
+        let frames = vec![
+            CachedSseFrame {
+                data: r#"{"choices":[{"delta":{"content":"hi"}}]}"#.into(),
+                event: None,
+            },
+            CachedSseFrame {
+                data: r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#.into(),
+                event: Some("message_delta".into()),
+            },
+        ];
+        cache
+            .store(
+                key.clone(),
+                CachedResponse {
+                    body: serde_json::Value::Null,
+                    usage: Usage::default(),
+                    stored_at: Instant::now(),
+                    ttl: Duration::from_secs(60),
+                    source_id: Some("route-stream".into()),
+                    stream_frames: Some(frames.clone()),
+                },
+            )
+            .await;
+
+        let got = cache.lookup(&key).await.expect("stream entry should hit");
+        let got_frames = got
+            .stream_frames
+            .as_ref()
+            .expect("entry was stored with stream_frames");
+        assert_eq!(got_frames.len(), 2);
+        assert_eq!(got_frames[0].data, frames[0].data);
+        assert_eq!(got_frames[0].event, None);
+        assert_eq!(got_frames[1].event.as_deref(), Some("message_delta"));
+        // Non-stream-captured entries keep `stream_frames = None` so
+        // the read path can distinguish them.
+        assert!(got.body.is_null());
+    }
+
+    #[tokio::test]
     async fn expired_entries_return_none() {
         let cache = InMemoryCache::new();
         let key = "expired".to_string();
@@ -225,6 +290,7 @@ mod tests {
                         .expect("epoch arithmetic"),
                     ttl: Duration::from_secs(60),
                     source_id: None,
+                    stream_frames: None,
                 },
             )
             .await;
