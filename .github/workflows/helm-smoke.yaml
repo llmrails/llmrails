@@ -1,0 +1,151 @@
+name: Helm Smoke
+
+# End-to-end chart sanity: build the gateway image, spin up a kind
+# cluster, load the image, deploy etcd + the llmrails chart, then
+# hit /healthz, /readyz, and an authenticated admin endpoint to
+# confirm the pod becomes Ready and serves real traffic. Catches
+# regressions that `helm lint` + `helm template` (already in
+# build.yaml) can't — bad probes, wrong labels, env vars the
+# binary rejects, manifest combinations that schedule but never
+# come up.
+#
+# Gated on chart + Dockerfile changes via `paths:` so a one-line
+# Rust edit doesn't spin up a 10-min kind run. Always runs on
+# workflow_dispatch for manual verification.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "charts/llmrails/**"
+      - "Dockerfile"
+      - ".github/workflows/helm-smoke.yaml"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "charts/llmrails/**"
+      - "Dockerfile"
+      - ".github/workflows/helm-smoke.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # 4.0.0
+
+      - name: Build gateway image
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # 7.0.0
+        with:
+          context: .
+          load: true
+          tags: llmrails:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Setup Helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v3.16.4
+
+      - name: Create kind cluster
+        uses: helm/kind-action@99576bfa6ddf9a8e612d83b513da5a75875caced # v1.9.0
+        with:
+          cluster_name: llmrails-smoke
+          # Bundled with kind v0.25.0 on the action's v1.9.0 release.
+          # Pinning the node image keeps the kube version stable
+          # across runs and matches the chart's `kubeVersion: >=1.24`
+          # constraint comfortably.
+          node_image: kindest/node:v1.31.0
+
+      - name: Load gateway image into kind
+        run: kind load docker-image llmrails:smoke --name llmrails-smoke
+
+      - name: Install etcd (bitnami chart)
+        # Single replica, no persistence — the chart only needs an
+        # etcd endpoint for control-plane reads/writes during the
+        # smoke run; nothing persists past teardown.
+        run: |
+          kubectl create namespace llmrails || true
+          helm install etcd oci://registry-1.docker.io/bitnamicharts/etcd \
+            --namespace llmrails \
+            --set auth.rbac.create=false \
+            --set replicaCount=1 \
+            --set persistence.enabled=false \
+            --wait --timeout 5m
+
+      - name: Install llmrails chart
+        run: |
+          # Generate a real admin key — masked from job logs.
+          ADMIN_KEY=$(openssl rand -hex 32)
+          echo "::add-mask::$ADMIN_KEY"
+          echo "ADMIN_KEY=$ADMIN_KEY" >> "$GITHUB_ENV"
+
+          helm install llmrails ./charts/llmrails \
+            --namespace llmrails \
+            --set "image.repository=llmrails" \
+            --set "image.tag=smoke" \
+            --set "image.pullPolicy=IfNotPresent" \
+            --set "secrets.adminKey=$ADMIN_KEY" \
+            --set "gateway.config.deployment.etcd.host[0]=http://etcd.llmrails:2379" \
+            --wait --timeout 5m
+
+      - name: Smoke probes
+        run: |
+          set -euo pipefail
+          kubectl -n llmrails rollout status deployment/llmrails --timeout 2m
+
+          # Port-forward both the proxy and admin ports. Use
+          # different host ports to avoid collisions with anything
+          # else the runner spawned.
+          kubectl -n llmrails port-forward svc/llmrails 13000:3000 13001:3001 \
+            > /tmp/pf.log 2>&1 &
+          PF_PID=$!
+          # Give port-forward time to establish.
+          for _ in $(seq 1 10); do
+            sleep 1
+            curl -sf http://127.0.0.1:13000/healthz > /dev/null && break
+          done
+
+          echo "=== /healthz (proxy) ==="
+          curl -sf http://127.0.0.1:13000/healthz
+
+          echo "=== /readyz (proxy) ==="
+          curl -sf http://127.0.0.1:13000/readyz
+
+          echo "=== unauthenticated /v1/models → expect 401 ==="
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' \
+            http://127.0.0.1:13000/v1/models)
+          test "$STATUS" = "401" || {
+            echo "expected 401, got $STATUS"
+            exit 1
+          }
+
+          echo "=== admin GET /llmrails/admin/models with admin key → expect 200 ==="
+          curl -sf -H "Authorization: Bearer $ADMIN_KEY" \
+            http://127.0.0.1:13001/llmrails/admin/models > /dev/null
+
+          kill "$PF_PID" || true
+
+      - name: Pod diagnostics on failure
+        if: failure()
+        run: |
+          set +e
+          echo "=== pods ==="
+          kubectl -n llmrails get pods -o wide
+          echo "=== llmrails describe ==="
+          kubectl -n llmrails describe pod -l app.kubernetes.io/instance=llmrails
+          echo "=== llmrails logs ==="
+          kubectl -n llmrails logs -l app.kubernetes.io/instance=llmrails --tail 300
+          echo "=== events ==="
+          kubectl -n llmrails get events --sort-by=.lastTimestamp | tail -50
+          echo "=== port-forward log ==="
+          cat /tmp/pf.log 2>/dev/null || true
