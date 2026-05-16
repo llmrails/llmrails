@@ -27,6 +27,15 @@ pub struct ApiKey {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimit>,
 
+    /// Per-key storage cap on `/v1/files`. `None` means unlimited
+    /// (the v0.2.x default). Pre-upload check sums the bytes of
+    /// every file already stored under this key and rejects with
+    /// HTTP 413 if the new upload would push over the limit. Stored
+    /// as `u64` so operators can express limits up to ~18 EB; the
+    /// admin schema allows arbitrarily large positive integers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_quota_bytes: Option<u64>,
+
     /// Optional governance links. None of these gate the request
     /// path today — they're metadata for spend reports, audit logs,
     /// and admin UI grouping. Promoting any of these to enforcement

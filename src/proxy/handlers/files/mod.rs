@@ -3,7 +3,7 @@
 //! cleanly.
 
 use axum::{
-    Json,
+    Extension, Json,
     body::Body,
     extract::{Multipart, Path, Query, State},
     http::{HeaderMap, header::CONTENT_TYPE},
@@ -13,7 +13,11 @@ use http::StatusCode;
 use llmrails_core::types::files::{FileDeleteResponse, FileListResponse, FileObject};
 use serde::Deserialize;
 
-use crate::{files::FileStoreError, proxy::AppState};
+use crate::{
+    config::entities::{ApiKey, ResourceEntry},
+    files::FileStoreError,
+    proxy::AppState,
+};
 
 #[derive(Deserialize, Default)]
 pub struct ListQuery {
@@ -22,6 +26,11 @@ pub struct ListQuery {
 
 pub async fn upload(
     State(state): State<AppState>,
+    // The auth middleware inserts the resolved ApiKey into request
+    // extensions for every authenticated request, so `Extension`
+    // succeeds in all reachable paths. If it's missing the auth
+    // middleware would already have 401'd before this handler ran.
+    Extension(api_key): Extension<ResourceEntry<ApiKey>>,
     mut multipart: Multipart,
 ) -> Result<Response, FilesError> {
     let mut filename: Option<String> = None;
@@ -61,7 +70,27 @@ pub async fn upload(
     let filename = filename.ok_or(FilesError::MissingField("file"))?;
     let purpose = purpose.ok_or(FilesError::MissingField("purpose"))?;
     let bytes = bytes.ok_or(FilesError::MissingField("file"))?;
-    let obj = state.files().put(filename, purpose, bytes).await?;
+
+    // Pre-upload quota check. `files_quota_bytes = None` means
+    // unlimited (legacy v0.2.x default). Sum is computed lazily by
+    // the FileStore — O(N) scan today; backends with bookkeeping
+    // override `usage_for_api_key` for O(1).
+    if let Some(limit) = api_key.files_quota_bytes {
+        let used = state.files().usage_for_api_key(&api_key.id).await?;
+        let attempted = used.saturating_add(bytes.len() as u64);
+        if attempted > limit {
+            return Err(FilesError::QuotaExceeded {
+                used,
+                attempted,
+                limit,
+            });
+        }
+    }
+
+    let obj = state
+        .files()
+        .put(filename, purpose, bytes, Some(api_key.id.clone()))
+        .await?;
     Ok(Json(obj).into_response())
 }
 
@@ -120,6 +149,8 @@ pub enum FilesError {
     Multipart(String),
     #[error("store error: {0}")]
     Store(#[from] FileStoreError),
+    #[error("files quota exceeded: used {used}/{limit} bytes, request would push to {attempted}")]
+    QuotaExceeded { used: u64, attempted: u64, limit: u64 },
 }
 
 impl IntoResponse for FilesError {
@@ -143,6 +174,23 @@ impl IntoResponse for FilesError {
                         "message": format!("multipart parse error: {msg}"),
                         "type": "invalid_request_error",
                         "code": "multipart_parse_error"
+                    }
+                })),
+            )
+                .into_response(),
+            FilesError::QuotaExceeded { used, attempted, limit } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(serde_json::json!({
+                    "error": {
+                        "message": format!(
+                            "files quota exceeded: used {used} bytes of {limit}; \
+                             this upload would push to {attempted}"
+                        ),
+                        "type": "invalid_request_error",
+                        "code": "files_quota_exceeded",
+                        "used": used,
+                        "attempted": attempted,
+                        "limit": limit
                     }
                 })),
             )

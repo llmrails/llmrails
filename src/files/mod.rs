@@ -49,12 +49,15 @@ pub enum FileStoreError {
 #[async_trait]
 pub trait FileStore: Send + Sync {
     /// Store a new blob and return the issued [`FileObject`] with a
-    /// freshly generated id.
+    /// freshly generated id. `api_key_id` is recorded on the sidecar
+    /// for per-key quota accounting; pass `None` for uploads not
+    /// authenticated by an ApiKey (legacy admin path).
     async fn put(
         &self,
         filename: String,
         purpose: String,
         bytes: Bytes,
+        api_key_id: Option<String>,
     ) -> Result<FileObject, FileStoreError>;
 
     /// Return the metadata for `id`.
@@ -69,6 +72,19 @@ pub trait FileStore: Send + Sync {
     /// Delete the blob + metadata for `id`. Returns `true` if it
     /// existed before this call.
     async fn delete(&self, id: &str) -> Result<bool, FileStoreError>;
+
+    /// Total bytes currently stored under `api_key_id`. Used by the
+    /// per-key quota check on `POST /v1/files`. Default impl scans
+    /// every entry; backends with their own bookkeeping can override
+    /// for O(1) lookup. Returns 0 when no entries match.
+    async fn usage_for_api_key(&self, api_key_id: &str) -> Result<u64, FileStoreError> {
+        let all = self.list(None).await?;
+        Ok(all
+            .into_iter()
+            .filter(|f| f.created_by_api_key_id.as_deref() == Some(api_key_id))
+            .map(|f| f.bytes)
+            .sum())
+    }
 }
 
 /// Filesystem-backed [`FileStore`]. `root` must be an absolute path
@@ -141,6 +157,7 @@ impl FileStore for LocalFileStore {
         filename: String,
         purpose: String,
         bytes: Bytes,
+        api_key_id: Option<String>,
     ) -> Result<FileObject, FileStoreError> {
         let id = format!("file-{}", Uuid::new_v4().simple());
         let bytes_len = bytes.len() as u64;
@@ -161,6 +178,7 @@ impl FileStore for LocalFileStore {
             purpose,
             status: "processed".into(),
             status_details: None,
+            created_by_api_key_id: api_key_id,
         };
         let meta = serde_json::to_vec(&object).map_err(|e| FileStoreError::MetadataCorrupt {
             id: id.clone(),
@@ -244,6 +262,7 @@ impl FileStore for DisabledFileStore {
         _filename: String,
         _purpose: String,
         _bytes: Bytes,
+        _api_key_id: Option<String>,
     ) -> Result<FileObject, FileStoreError> {
         Err(FileStoreError::Io(std::io::Error::other(
             "files API disabled — set `files_store.root` in config",
@@ -277,12 +296,18 @@ mod tests {
         let store = LocalFileStore::new(&tmp).unwrap();
 
         let obj = store
-            .put("hello.txt".into(), "user_data".into(), Bytes::from_static(b"hi"))
+            .put(
+                "hello.txt".into(),
+                "user_data".into(),
+                Bytes::from_static(b"hi"),
+                None,
+            )
             .await
             .unwrap();
         assert!(obj.id.starts_with("file-"));
         assert_eq!(obj.bytes, 2);
         assert_eq!(obj.purpose, "user_data");
+        assert_eq!(obj.created_by_api_key_id, None);
 
         let fetched = store.get(&obj.id).await.unwrap();
         assert_eq!(fetched, obj);
@@ -301,6 +326,38 @@ mod tests {
         assert!(deleted);
         let after = store.get(&obj.id).await;
         assert!(matches!(after, Err(FileStoreError::NotFound(_))));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn usage_for_api_key_sums_only_matching_entries() {
+        let tmp = tempfile_dir();
+        let store = LocalFileStore::new(&tmp).unwrap();
+
+        for (n, key) in [("k-A", "akA"), ("k-A", "akA"), ("k-B", "akB"), (
+            "anon",
+            "akX",
+        )]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, k))| (format!("{label}-{i}"), k))
+        {
+            let owner = if key == "akX" { None } else { Some(key.to_string()) };
+            store
+                .put(
+                    format!("{n}.bin"),
+                    "user_data".into(),
+                    Bytes::from(vec![0u8; 100]),
+                    owner,
+                )
+                .await
+                .unwrap();
+        }
+        // Two entries for akA → 200 bytes
+        assert_eq!(store.usage_for_api_key("akA").await.unwrap(), 200);
+        // One entry for akB → 100 bytes
+        assert_eq!(store.usage_for_api_key("akB").await.unwrap(), 100);
+        // No entries for an unknown key → 0
+        assert_eq!(store.usage_for_api_key("unknown").await.unwrap(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

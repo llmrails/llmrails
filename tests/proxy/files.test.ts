@@ -210,4 +210,79 @@ describe('proxy /v1/files', () => {
     });
     expect(resp.status).toBe(401);
   });
+
+  test('files_quota_bytes on the api key gates uploads at 413', async () => {
+    // Provision a second key with a 50-byte quota. The unrestricted
+    // key from beforeEach stays available alongside it so we can
+    // confirm the gate is per-key, not global.
+    const QUOTA_KEY = 'sk-proxy-files-quota';
+    const auth = bearerAuthHeader(ADMIN_KEY);
+    const keyResp = await adminPost(
+      '/apikeys',
+      { key: QUOTA_KEY, allowed_models: [], files_quota_bytes: 50 },
+      auth,
+    );
+    expect(keyResp.status).toBe(201);
+    await waitConfigPropagation();
+
+    // 30 bytes — fits.
+    const a = await postMultipart(
+      filesUrl(),
+      {
+        file: new Blob(['a'.repeat(30)], { type: 'text/plain' }),
+        purpose: 'user_data',
+      },
+      QUOTA_KEY,
+    );
+    expect(a.status).toBe(200);
+    const aBody = (await a.json()) as { id: string };
+
+    // Another 30 bytes — would push to 60 > 50, rejected.
+    const b = await postMultipart(
+      filesUrl(),
+      {
+        file: new Blob(['b'.repeat(30)], { type: 'text/plain' }),
+        purpose: 'user_data',
+      },
+      QUOTA_KEY,
+    );
+    expect(b.status).toBe(413);
+    const bBody = (await b.json()) as {
+      error: { code: string; used: number; attempted: number; limit: number };
+    };
+    expect(bBody.error.code).toBe('files_quota_exceeded');
+    expect(bBody.error.used).toBe(30);
+    expect(bBody.error.limit).toBe(50);
+    expect(bBody.error.attempted).toBe(60);
+
+    // The unrestricted PROXY_KEY can still upload — gate is
+    // per-key, not global.
+    const c = await postMultipart(
+      filesUrl(),
+      {
+        file: new Blob(['c'.repeat(1000)], { type: 'text/plain' }),
+        purpose: 'user_data',
+      },
+      PROXY_KEY,
+    );
+    expect(c.status).toBe(200);
+
+    // After deleting the quota-key's existing file, the same 30B
+    // upload that just got 413 should now succeed.
+    const del = await fetch(filesUrl(`/${aBody.id}`), {
+      method: 'DELETE',
+      headers: proxyAuthHeader(QUOTA_KEY),
+    });
+    expect(del.status).toBe(200);
+
+    const retry = await postMultipart(
+      filesUrl(),
+      {
+        file: new Blob(['d'.repeat(30)], { type: 'text/plain' }),
+        purpose: 'user_data',
+      },
+      QUOTA_KEY,
+    );
+    expect(retry.status).toBe(200);
+  });
 });

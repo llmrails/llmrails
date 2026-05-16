@@ -33,6 +33,17 @@ pub struct FileObject {
     /// Optional status detail (legacy field; usually null).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_details: Option<String>,
+    /// llmrails ApiKey resource id of whoever uploaded the file. Not
+    /// part of the OpenAI envelope — serialised under the
+    /// `llmrails.*` namespace so SDK consumers can ignore it. Used
+    /// for per-key quota accounting; legacy entries from pre-quota
+    /// uploads round-trip with `None`.
+    #[serde(
+        rename = "llmrails.created_by_api_key_id",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub created_by_api_key_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -312,6 +312,7 @@ mod tests {
             team_id: None,
             customer_id: None,
             access_profile_id: None,
+            files_quota_bytes: None,
         };
         assert!(api_key.access_profile_id.is_none());
     }
