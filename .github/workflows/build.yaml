@@ -6,12 +6,70 @@ on:
   pull_request:
     branches: [ "main" ]
 
+# Cancel superseded runs on the same PR/branch so a quick force-push
+# doesn't queue 3 redundant CI runs behind each other.
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  # ---------------------------------------------------------------
+  # Fast lane (~2 min, fails fast): fmt + clippy + unit tests.
+  # No docker, no pnpm, no UI build — just what tells a dev
+  # "your patch is broken" in the time it takes to make coffee.
+  # The slow lane gates on this passing.
+  # ---------------------------------------------------------------
+  fast:
+    name: Fast (fmt + clippy + unit)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
+
+      # protobuf is required by transitive deps (etcd-client → prost
+      # build); clippy fails to compile without it.
+      - name: Setup dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y protobuf-compiler
+
+      - name: Setup Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+
+      # Share cache key with the slow lane so the heavy `cargo build`
+      # step downstream restores from this job's target/ contents.
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 #2.9.1
+        with:
+          shared-key: stable-debug
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Unit + doc tests only — the workspace has no Rust integration
+      # tests under `tests/` (that directory is the pnpm E2E suite,
+      # which runs in the slow lane).
+      - name: Run unit tests
+        run: cargo test --workspace --lib --bins --locked
+
+  # ---------------------------------------------------------------
+  # Slow lane: everything that needs docker, pnpm, the UI build,
+  # the dep-graph canaries, helm, and the audit step. Only kicks
+  # off when fast is green so a clippy fail doesn't burn 15 min
+  # of runner time.
+  # ---------------------------------------------------------------
+  slow:
+    name: Slow (integration + audit + artifact)
+    needs: fast
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
@@ -46,8 +104,12 @@ jobs:
       - name: Setup environment
         run: sudo docker compose -f ci/docker-compose.yaml up -d
 
+      # Same `shared-key` as the fast lane — restores its target/
+      # directory so the build/test steps below are mostly cache hits.
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 #2.9.1
+        with:
+          shared-key: stable-debug
 
       - name: Cache UI build
         id: ui-cache
@@ -66,12 +128,13 @@ jobs:
         if: steps.ui-cache.outputs.cache-hit != 'true'
         run: cargo build -p llmrails-admin-ui --features build-ui -vv
 
-      - name: Run Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
       - name: Build
         run: cargo build --locked
 
+      # Full test run (re-executes unit tests on a warm cache so we
+      # don't lose coverage of any test that depends on the docker
+      # services from the env step above). Cheap because the
+      # incremental cache from `fast` is already populated.
       - name: Run Test
         run: cargo test --workspace --locked
 
