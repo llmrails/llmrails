@@ -36,8 +36,8 @@ pub use runtime::{
     RuntimeStore,
 };
 pub use routes::{
-    GuardrailRule, Route, RouteAttempt, RouteCacheConfig, RouteGuardrails, RouteRetryPolicy,
-    RouteStrategy,
+    CacheScope, GuardrailRule, Route, RouteAttempt, RouteCacheConfig, RouteGuardrails,
+    RouteRetryPolicy, RouteStrategy,
 };
 pub use webhooks::Webhook;
 use serde::de::DeserializeOwned;

@@ -315,11 +315,20 @@ impl ResponseCache for InMemoryCache {
 /// before hashing: ignored fields (per [`CacheKeyConfig::ignore_fields`])
 /// are removed and the remaining JSON is hashed via SHA-256.
 ///
+/// When `config.scope` is [`CacheKeyScope::PerApiKey`] and
+/// `principal_key_id` is `Some`, the principal's api-key resource id
+/// is folded into the hash so two callers asking the same question on
+/// the same route never share a cache entry. When the scope is
+/// [`CacheKeyScope::Global`], the principal is ignored — useful for
+/// single-tenant deployments where the api key is a deployment
+/// credential, not a tenant identity.
+///
 /// Stable across process restarts — useful for a future Redis backend.
 pub fn build_cache_key(
     identifier: &str,
     body: &serde_json::Value,
     config: &CacheKeyConfig,
+    principal_key_id: Option<&str>,
 ) -> String {
     let mut canon = body.clone();
     for path in &config.ignore_fields {
@@ -327,6 +336,16 @@ pub fn build_cache_key(
     }
     let serialized = serde_json::to_string(&canon).unwrap_or_default();
     let mut hasher = Sha256::new();
+    // Domain-separate the principal section from the identifier
+    // section so a maliciously-chosen identifier can't collide with a
+    // principal id.
+    if matches!(config.scope, CacheKeyScope::PerApiKey)
+        && let Some(key_id) = principal_key_id
+    {
+        hasher.update(b"k:");
+        hasher.update(key_id.as_bytes());
+        hasher.update([0xff]);
+    }
     hasher.update(identifier.as_bytes());
     hasher.update([0xff]);
     hasher.update(serialized.as_bytes());
@@ -339,12 +358,26 @@ pub fn build_cache_key(
     hex
 }
 
-/// Knobs that shape the cache key. Today we only support dropping
-/// top-level fields (e.g. `"user"`, `"metadata"`). Deep JSON-path
-/// support lands later as needed.
+/// Scope of the cache key namespace. Mirrors
+/// [`crate::config::entities::routes::CacheScope`] but lives here so
+/// the cache layer doesn't depend on the config-entity crate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CacheKeyScope {
+    /// Per-api-key isolation. Each principal gets its own namespace.
+    #[default]
+    PerApiKey,
+    /// Shared namespace across all principals.
+    Global,
+}
+
+/// Knobs that shape the cache key. Today we support dropping
+/// top-level fields (e.g. `"user"`, `"metadata"`) and switching the
+/// namespace [`CacheKeyScope`]. Deep JSON-path support lands later as
+/// needed.
 #[derive(Debug, Clone, Default)]
 pub struct CacheKeyConfig {
     pub ignore_fields: Vec<String>,
+    pub scope: CacheKeyScope,
 }
 
 fn strip_field(value: &mut serde_json::Value, field: &str) {
@@ -542,16 +575,16 @@ mod tests {
     #[test]
     fn keys_are_stable_for_equivalent_bodies() {
         let cfg = CacheKeyConfig::default();
-        let a = build_cache_key("smart-chat", &body("user", "hello"), &cfg);
-        let b = build_cache_key("smart-chat", &body("user", "hello"), &cfg);
+        let a = build_cache_key("smart-chat", &body("user", "hello"), &cfg, Some("k1"));
+        let b = build_cache_key("smart-chat", &body("user", "hello"), &cfg, Some("k1"));
         assert_eq!(a, b);
     }
 
     #[test]
     fn keys_differ_on_message_content() {
         let cfg = CacheKeyConfig::default();
-        let a = build_cache_key("smart-chat", &body("user", "hello"), &cfg);
-        let b = build_cache_key("smart-chat", &body("user", "world"), &cfg);
+        let a = build_cache_key("smart-chat", &body("user", "hello"), &cfg, Some("k1"));
+        let b = build_cache_key("smart-chat", &body("user", "world"), &cfg, Some("k1"));
         assert_ne!(a, b);
     }
 
@@ -559,21 +592,81 @@ mod tests {
     fn ignore_fields_strips_user_so_keys_match() {
         let cfg = CacheKeyConfig {
             ignore_fields: vec!["user".to_string()],
+            scope: CacheKeyScope::Global,
         };
         let alice = serde_json::json!({"messages":[], "user":"alice"});
         let bob = serde_json::json!({"messages":[], "user":"bob"});
+        // Scope=Global plus ignore_fields stripping the body-level
+        // `user` field — both should collide cleanly.
         assert_eq!(
-            build_cache_key("smart-chat", &alice, &cfg),
-            build_cache_key("smart-chat", &bob, &cfg),
+            build_cache_key("smart-chat", &alice, &cfg, None),
+            build_cache_key("smart-chat", &bob, &cfg, None),
         );
     }
 
     #[test]
     fn keys_differ_per_identifier() {
         let cfg = CacheKeyConfig::default();
-        let a = build_cache_key("route-a", &body("user", "x"), &cfg);
-        let b = build_cache_key("route-b", &body("user", "x"), &cfg);
+        let a = build_cache_key("route-a", &body("user", "x"), &cfg, Some("k1"));
+        let b = build_cache_key("route-b", &body("user", "x"), &cfg, Some("k1"));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn per_api_key_scope_isolates_tenants() {
+        // Two different principals sending byte-identical requests
+        // against the same route must observe independent cache
+        // entries — this is the headline security guarantee.
+        let cfg = CacheKeyConfig::default(); // default scope = PerApiKey
+        let body = body("user", "summarise my private doc");
+        let alice = build_cache_key("smart-chat", &body, &cfg, Some("apikey-alice"));
+        let bob = build_cache_key("smart-chat", &body, &cfg, Some("apikey-bob"));
+        assert_ne!(
+            alice, bob,
+            "per-api-key scope must produce distinct keys for different principals"
+        );
+    }
+
+    #[test]
+    fn per_api_key_scope_stable_within_principal() {
+        let cfg = CacheKeyConfig::default();
+        let body = body("user", "hi");
+        let first = build_cache_key("smart-chat", &body, &cfg, Some("apikey-alice"));
+        let second = build_cache_key("smart-chat", &body, &cfg, Some("apikey-alice"));
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn global_scope_ignores_principal() {
+        // Single-tenant operators opt into Global to recover
+        // cross-key hits.
+        let cfg = CacheKeyConfig {
+            ignore_fields: Vec::new(),
+            scope: CacheKeyScope::Global,
+        };
+        let body = body("user", "hi");
+        let alice = build_cache_key("smart-chat", &body, &cfg, Some("apikey-alice"));
+        let bob = build_cache_key("smart-chat", &body, &cfg, Some("apikey-bob"));
+        let nobody = build_cache_key("smart-chat", &body, &cfg, None);
+        assert_eq!(alice, bob, "global scope must collide across principals");
+        assert_eq!(alice, nobody, "global scope must ignore principal=None too");
+    }
+
+    #[test]
+    fn per_api_key_scope_with_none_principal_falls_through_to_no_key_namespace() {
+        // If the caller couldn't extract a principal id (defence-in-
+        // depth: should never happen on authenticated paths), the
+        // cache key shouldn't crash. It just builds a global-shaped
+        // key. Documented behavior so callers can rely on it.
+        let cfg = CacheKeyConfig::default();
+        let body = body("user", "hi");
+        let with_none = build_cache_key("smart-chat", &body, &cfg, None);
+        let global_cfg = CacheKeyConfig {
+            ignore_fields: Vec::new(),
+            scope: CacheKeyScope::Global,
+        };
+        let global = build_cache_key("smart-chat", &body, &global_cfg, None);
+        assert_eq!(with_none, global);
     }
 
     #[tokio::test]

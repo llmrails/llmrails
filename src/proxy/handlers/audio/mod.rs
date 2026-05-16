@@ -41,8 +41,8 @@ pub use types::AudioError;
 use uuid::Uuid;
 
 use crate::{
-    cache::{CacheKeyConfig, CachedBinaryBody, CachedResponse, build_cache_key},
-    config::entities::{Model, ResourceEntry, RouteRetryPolicy},
+    cache::{CacheKeyConfig, CacheKeyScope, CachedBinaryBody, CachedResponse, build_cache_key},
+    config::entities::{ApiKey, CacheScope, Model, ResourceEntry, RouteRetryPolicy},
     gateway::error::GatewayError,
     proxy::{AppState, RequestContext, provider::create_provider_instance},
     utils::future::{WithSpan, maybe_timeout},
@@ -363,16 +363,32 @@ pub async fn speech(
         .as_ref()
         .and_then(|r| r.cache.as_ref())
         .is_some_and(|c| c.enabled);
+    let principal_key_id: Option<String> = {
+        let ext = request_ctx.extensions().await;
+        ext.get::<ResourceEntry<ApiKey>>().map(|k| k.id.clone())
+    };
     let cache_key = if cache_active {
         let body = serde_json::to_value(&request_data).unwrap_or(serde_json::Value::Null);
-        let ignore = resolved
-            .route
-            .as_ref()
-            .and_then(|r| r.cache.as_ref())
+        let cache_cfg = resolved.route.as_ref().and_then(|r| r.cache.as_ref());
+        let ignore = cache_cfg
             .map(|c| c.ignore_fields.clone())
             .unwrap_or_default();
-        let cfg = CacheKeyConfig { ignore_fields: ignore };
-        Some(build_cache_key(&identifier, &body, &cfg))
+        let scope = cache_cfg
+            .map(|c| match c.scope {
+                CacheScope::PerApiKey => CacheKeyScope::PerApiKey,
+                CacheScope::Global => CacheKeyScope::Global,
+            })
+            .unwrap_or_default();
+        let cfg = CacheKeyConfig {
+            ignore_fields: ignore,
+            scope,
+        };
+        Some(build_cache_key(
+            &identifier,
+            &body,
+            &cfg,
+            principal_key_id.as_deref(),
+        ))
     } else {
         None
     };

@@ -23,10 +23,12 @@ use llmrails_core::provider_instance::ProviderInstance;
 
 use crate::{
     cache::{
-        CacheKeyConfig, CachedResponse, ResponseCache, build_cache_key,
+        CacheKeyConfig, CacheKeyScope, CachedResponse, ResponseCache, build_cache_key,
         singleflight::{Acquired, LeaderGuard},
     },
-    config::entities::{Model, ResourceEntry, Route, RouteRetryPolicy},
+    config::entities::{
+        ApiKey, CacheScope, Model, ResourceEntry, Route, RouteRetryPolicy,
+    },
     events::{
         CapturedRequestBody, CapturedResponseBody, IdempotencyKey, LogCaptureConfig,
         LogSampleFlag,
@@ -348,8 +350,21 @@ where
         .as_ref()
         .and_then(|r| r.cache.as_ref())
         .is_some_and(|c| c.enabled);
+    // Resolve the calling principal's api-key resource id so per-key
+    // scoping can isolate cache namespaces. Falls back to None when
+    // the auth middleware didn't seed an ApiKey extension (shouldn't
+    // happen on authenticated paths, but build_cache_key tolerates it).
+    let principal_key_id: Option<String> = {
+        let ext = request_ctx.extensions().await;
+        ext.get::<ResourceEntry<ApiKey>>().map(|k| k.id.clone())
+    };
     let cache_key = if cache_active {
-        Some(compute_cache_key::<A>(&identifier, &request_data, &resolved.route))
+        Some(compute_cache_key::<A>(
+            &identifier,
+            &request_data,
+            &resolved.route,
+            principal_key_id.as_deref(),
+        ))
     } else {
         None
     };
@@ -794,23 +809,34 @@ async fn capture_request_body_if_sampled<T: Serialize>(
 }
 
 /// Build a cache key for the request using the route's
-/// `ignore_fields` config (if any). Returns a fingerprint string
-/// (SHA-256 hex). Stable across process restarts.
+/// `ignore_fields` + `scope` config (if any). When the route's scope
+/// is per-api-key (the default), `principal_key_id` is folded into
+/// the hash so cache hits never cross tenant boundaries. Returns a
+/// fingerprint string (SHA-256 hex). Stable across process restarts.
 fn compute_cache_key<A: FormatHandlerAdapter>(
     identifier: &str,
     request: &A::Request,
     route: &Option<Route>,
+    principal_key_id: Option<&str>,
 ) -> String {
     let body = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
-    let ignore = route
-        .as_ref()
-        .and_then(|r| r.cache.as_ref())
-        .map(|c| c.ignore_fields.clone())
+    let cache_cfg = route.as_ref().and_then(|r| r.cache.as_ref());
+    let ignore = cache_cfg.map(|c| c.ignore_fields.clone()).unwrap_or_default();
+    let scope = cache_cfg
+        .map(|c| route_scope_to_cache_scope(c.scope))
         .unwrap_or_default();
     let cfg = CacheKeyConfig {
         ignore_fields: ignore,
+        scope,
     };
-    build_cache_key(identifier, &body, &cfg)
+    build_cache_key(identifier, &body, &cfg, principal_key_id)
+}
+
+fn route_scope_to_cache_scope(scope: CacheScope) -> CacheKeyScope {
+    match scope {
+        CacheScope::PerApiKey => CacheKeyScope::PerApiKey,
+        CacheScope::Global => CacheKeyScope::Global,
+    }
 }
 
 /// Walk a serialized request and produce a single concatenated text

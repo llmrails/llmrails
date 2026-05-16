@@ -164,6 +164,37 @@ pub struct RouteCacheConfig {
     /// caller-bookkeeping fields share a cache entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore_fields: Vec<String>,
+
+    /// Scope of the cache namespace. Default [`CacheScope::PerApiKey`]
+    /// — each api key gets its own cache namespace so two tenants
+    /// sending the same prompt never share a hit. Operators running
+    /// a single-tenant deployment (one api key, no isolation
+    /// concerns) can set [`CacheScope::Global`] to recover the
+    /// cross-key hit rate at the cost of letting any caller see
+    /// another caller's cached response for an identical request.
+    #[serde(default)]
+    pub scope: CacheScope,
+}
+
+/// Cache key namespace.
+///
+/// Default is per-api-key isolation: even when two api keys submit
+/// byte-identical requests against the same route, they observe
+/// independent cache state. This prevents tenant-to-tenant data
+/// leakage where a cached response from one tenant would otherwise
+/// be served to another for an equivalent prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheScope {
+    /// One cache namespace per api key. Safe default for
+    /// multi-tenant deployments.
+    #[default]
+    PerApiKey,
+    /// Single shared namespace across all api keys. Use only when
+    /// every key represents the same trust boundary (e.g. a
+    /// gateway fronting a single-tenant product where the api key
+    /// is a deployment credential rather than a tenant identity).
+    Global,
 }
 
 fn default_true() -> bool {
