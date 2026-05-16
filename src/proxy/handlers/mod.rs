@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod batches;
 pub mod chat_completions;
 pub mod embeddings;
 pub mod files;

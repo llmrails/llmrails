@@ -369,6 +369,54 @@ impl Gateway {
         transform.transform_image_generation_response(response_body)
     }
 
+    /// Generic JSON passthrough. Sends `method` + optional `body` to
+    /// the provider's `endpoint_path`, returns the upstream response
+    /// status and body verbatim. Used by the batches endpoints,
+    /// where the gateway doesn't transform the body — it just proxies
+    /// the request with the right auth headers and per-provider
+    /// reqwest client.
+    #[fastrace::trace]
+    pub async fn passthrough_json(
+        &self,
+        instance: &ProviderInstance,
+        method: Method,
+        endpoint_path: &str,
+        body: Option<&Value>,
+    ) -> Result<(http::StatusCode, Value)> {
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path);
+        let headers = instance.build_headers()?;
+
+        let parsed_url = reqwest::Url::parse(&url).map_err(|e| {
+            GatewayError::Validation(format!(
+                "provider {} produced invalid request url {}: {}",
+                instance.def.name(),
+                url,
+                e
+            ))
+        })?;
+        let client = self.client_for(instance);
+        let mut req = client
+            .request(method, parsed_url)
+            .headers(headers)
+            .headers(fastrace_reqwest::traceparent_headers())
+            .timeout(self.config.complete_request_timeout);
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let response = req.send().await.map_err(GatewayError::Http)?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        if bytes.is_empty() {
+            return Ok((status, Value::Null));
+        }
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| GatewayError::Transform(e.to_string()))?;
+        Ok((status, value))
+    }
+
     /// `POST /v1/images/edits` — multipart in, JSON out. Forwards an
     /// image + optional mask + form fields to the upstream's edit
     /// endpoint. Returns `ImageGenerationNotSupported` if the

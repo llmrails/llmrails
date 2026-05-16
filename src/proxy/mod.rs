@@ -195,6 +195,17 @@ pub fn create_router(state: AppState) -> Result<Router> {
             get(handlers::files::get).delete(handlers::files::delete),
         )
         .route("/v1/files/{id}/content", get(handlers::files::content))
+        // Batches passthrough — forwards to the first openai-typed
+        // provider (override with `x-llmrails-provider` header).
+        .route(
+            "/v1/batches",
+            post(handlers::batches::create).get(handlers::batches::list),
+        )
+        .route("/v1/batches/{id}", get(handlers::batches::get))
+        .route(
+            "/v1/batches/{id}/cancel",
+            post(handlers::batches::cancel),
+        )
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(from_fn_with_state(state.clone(), middlewares::auth))
         .layer(from_fn(middlewares::trace));
