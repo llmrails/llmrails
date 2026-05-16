@@ -48,22 +48,16 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install protobuf
 
-      # Reuse the same pinned pnpm version as the build workflow so
-      # admin-ui build matches. release.yaml exercises a different
-      # surface (release-profile, all features, full UI) so a stale
-      # pin here would be a silent regression.
-      - name: Setup pnpm
-        uses: pnpm/action-setup@d15e628ca66d93ee5f352c71671a7bc6a97af5c9 # v6.0.8
-        with:
-          version: 10.32.1
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # 6.4.0
-        with:
-          node-version: lts/*
-          cache: pnpm
-          cache-dependency-path: crates/admin-ui/ui/pnpm-lock.yaml
+      # Note: no Node / pnpm setup here. The release binaries are
+      # built *without* the `build-ui` cargo feature, so the admin
+      # UI's pnpm install/build never runs. The Docker image
+      # (handled by docker.yaml) carries the UI; the bare-binary
+      # release is for operators embedding in their own infra.
+      # Earlier revisions of this workflow included setup-node +
+      # pnpm-action-setup as a precaution, but the post-step
+      # teardown of setup-node failed on macOS runners (pnpm cache
+      # directory missing) and marked the job red after every real
+      # step had already succeeded.
 
       - name: Setup Rust toolchain
         run: |
