@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-05-16
+
+CI / supply-chain patch release. No functional changes to the
+gateway request/response path; one security-relevant dep bump
+described below.
+
+### Changed
+
+- **`wasmtime` 34.0.2 → 43.0.2** (`wasm-plugins` feature only).
+  Closes 16 RustSec advisories in a single bump:
+  * Critical: RUSTSEC-2026-0095 (Winch sandbox escape),
+    RUSTSEC-2026-0096 (aarch64 Cranelift miscompile).
+  * Medium / low: panic-on-misaligned-UTF-16, out-of-bounds reads
+    in component-model strings, panic in resource exhaustion
+    paths, data leakage in pooling-allocator, etc.
+  No user-facing API change; one internal `.context()` →
+  `.map_err(anyhow::anyhow!)?` migration in `engine.rs` because
+  wasmtime 43 stopped re-exporting anyhow's `Error`.
+- **MSRV** bumped to 1.88 to accommodate `time 0.3.47`
+  (RUSTSEC-2026-0009 DoS-via-stack-exhaustion fix). llmrails is a
+  binary, not a published library, so this only affects
+  contributors building from source — no published-API
+  consequence.
+
+### Added — Release plumbing
+
+- **`.github/workflows/release.yaml`** — fires on `v*` tag push:
+  builds release-mode binaries (linux/x86_64, darwin/aarch64) as
+  `llmrails-<tag>-<target>.tar.gz` with sha256 alongside, attaches
+  them to the GitHub release, and pushes the Helm chart to
+  `oci://ghcr.io/llmrails/charts/llmrails:<ver>`.
+- **`cargo audit`** step in the Build workflow with curated
+  `.cargo/audit.toml` allow-list — fails CI on any new RustSec
+  advisory not on the list.
+- **`.trivyignore`** for the one currently transient
+  distroless-base CVE (`CVE-2026-0861` glibc memalign — waiting on
+  the upstream image rebuild).
+- **CycloneDX SBOM** emitted by the Docker workflow as a
+  workflow-artifact (`trivy-sbom-cyclonedx`) for procurement /
+  vendor-questionnaire consumers.
+- Pinned `azure/setup-helm` to a commit SHA (closes the TODO from
+  Stream B3).
+- Bumped `pnpm/action-setup` v4.1.0 → v6.0.8 and
+  `azure/setup-helm` v4.3.0 → v5.0.0 — both onto Node 24, ahead of
+  GitHub's 2026-06-02 deprecation of Node 20 runners.
+
+### Notable for the v0.2.0 release page
+
+The v0.2.0 GitHub Release was tagged *before* `release.yaml`
+existed, so its assets are Docker-only (`ghcr.io/llmrails/llmrails:0.2.0`,
+which IS published). Prebuilt binaries + OCI Helm chart land first
+with v0.2.1.
+
 ## [0.2.0] — 2026-05-16
 
 Major OSS-readiness pass. Three parallel streams shipped in one day:
