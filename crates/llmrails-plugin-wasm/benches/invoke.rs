@@ -12,10 +12,10 @@
 
 use std::{sync::Arc, time::Duration};
 
+use criterion::{Criterion, criterion_group, criterion_main};
 use llmrails_plugin_wasm::{
     PipelineConfig, PluginPipeline, PluginSource, PluginSpec, RequestEnvelope,
 };
-use criterion::{Criterion, criterion_group, criterion_main};
 use serde_json::json;
 use tokio::runtime::Runtime;
 

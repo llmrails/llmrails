@@ -69,10 +69,9 @@ mod tests {
 
     #[test]
     fn parses_mutate_with_headers() {
-        let v: Decision = serde_json::from_str(
-            r#"{"decision":"mutate","set_headers":[["x-trace","abc"]]}"#,
-        )
-        .unwrap();
+        let v: Decision =
+            serde_json::from_str(r#"{"decision":"mutate","set_headers":[["x-trace","abc"]]}"#)
+                .unwrap();
         assert_eq!(
             v,
             Decision::Mutate {

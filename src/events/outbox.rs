@@ -122,8 +122,8 @@ impl Outbox {
                     .prepare("INSERT INTO outbox (payload, created_unix_ms) VALUES (?1, ?2)")
                     .context("prepare outbox insert")?;
                 for event in &events {
-                    let payload = serde_json::to_vec(event)
-                        .context("serialize event to outbox payload")?;
+                    let payload =
+                        serde_json::to_vec(event).context("serialize event to outbox payload")?;
                     stmt.execute(rusqlite::params![payload, now_ms])
                         .context("execute outbox insert")?;
                     ids.push(tx.last_insert_rowid());
@@ -207,9 +207,8 @@ impl Outbox {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let conn = inner.lock().expect("outbox mutex poisoned");
             let placeholders = vec!["?"; ids.len()].join(",");
-            let sql = format!(
-                "UPDATE outbox SET attempts = attempts + 1 WHERE id IN ({placeholders})"
-            );
+            let sql =
+                format!("UPDATE outbox SET attempts = attempts + 1 WHERE id IN ({placeholders})");
             conn.execute(&sql, params_from_iter(ids.iter()))
                 .context("execute outbox mark_attempted")?;
             Ok(())
@@ -273,7 +272,11 @@ mod tests {
     async fn push_and_pending_round_trip_in_id_order() {
         let ob = Outbox::open_memory().unwrap();
         let ids = ob
-            .push(vec![sample_event("a"), sample_event("b"), sample_event("c")])
+            .push(vec![
+                sample_event("a"),
+                sample_event("b"),
+                sample_event("c"),
+            ])
             .await
             .unwrap();
         assert_eq!(ids.len(), 3);
@@ -291,9 +294,13 @@ mod tests {
     #[tokio::test]
     async fn pending_respects_limit() {
         let ob = Outbox::open_memory().unwrap();
-        ob.push(vec![sample_event("a"), sample_event("b"), sample_event("c")])
-            .await
-            .unwrap();
+        ob.push(vec![
+            sample_event("a"),
+            sample_event("b"),
+            sample_event("c"),
+        ])
+        .await
+        .unwrap();
         let pending = ob.pending(2).await.unwrap();
         assert_eq!(pending.len(), 2);
         // Oldest first.
@@ -305,7 +312,11 @@ mod tests {
     async fn delete_removes_specified_rows() {
         let ob = Outbox::open_memory().unwrap();
         let ids = ob
-            .push(vec![sample_event("a"), sample_event("b"), sample_event("c")])
+            .push(vec![
+                sample_event("a"),
+                sample_event("b"),
+                sample_event("c"),
+            ])
             .await
             .unwrap();
         ob.delete(vec![ids[0], ids[2]]).await.unwrap();
@@ -317,7 +328,10 @@ mod tests {
     #[tokio::test]
     async fn mark_attempted_increments_counter() {
         let ob = Outbox::open_memory().unwrap();
-        let ids = ob.push(vec![sample_event("a"), sample_event("b")]).await.unwrap();
+        let ids = ob
+            .push(vec![sample_event("a"), sample_event("b")])
+            .await
+            .unwrap();
         ob.mark_attempted(ids.clone()).await.unwrap();
         ob.mark_attempted(vec![ids[0]]).await.unwrap();
         let pending = ob.pending(10).await.unwrap();
@@ -340,7 +354,11 @@ mod tests {
         let ob = Outbox::open_memory().unwrap();
         assert_eq!(ob.len().await.unwrap(), 0);
         let ids = ob
-            .push(vec![sample_event("a"), sample_event("b"), sample_event("c")])
+            .push(vec![
+                sample_event("a"),
+                sample_event("b"),
+                sample_event("c"),
+            ])
             .await
             .unwrap();
         assert_eq!(ob.len().await.unwrap(), 3);

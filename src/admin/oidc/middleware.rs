@@ -56,9 +56,7 @@ pub async fn oidc_middleware(
     let session: Session = match decode(&cookie_value, &oidc.config.session_secret) {
         Ok(s) => s,
         Err(err) => {
-            debug!(
-                "discarding admin session cookie: {err}; falling back to static-key auth"
-            );
+            debug!("discarding admin session cookie: {err}; falling back to static-key auth");
             return next.run(req).await;
         }
     };
@@ -147,10 +145,7 @@ fn build_principal(
 /// Pull a cookie value by name out of the request headers. Returns
 /// the first match — duplicate names are an attacker shape and
 /// safest treated as "the first one wins".
-pub(crate) fn read_cookie(
-    headers: &http::HeaderMap,
-    name: &str,
-) -> Option<String> {
+pub(crate) fn read_cookie(headers: &http::HeaderMap, name: &str) -> Option<String> {
     for value in headers.get_all(http::header::COOKIE).iter() {
         let Ok(raw) = value.to_str() else { continue };
         for piece in Cookie::split_parse(raw).flatten() {
@@ -213,7 +208,9 @@ mod tests {
         let mut headers = http::HeaderMap::new();
         headers.insert(
             http::header::COOKIE,
-            "foo=bar; llmrails_admin_session=abc.def; other=1".parse().unwrap(),
+            "foo=bar; llmrails_admin_session=abc.def; other=1"
+                .parse()
+                .unwrap(),
         );
         assert_eq!(
             read_cookie(&headers, SESSION_COOKIE_NAME).as_deref(),

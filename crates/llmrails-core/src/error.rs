@@ -96,9 +96,7 @@ impl GatewayError {
             Self::NativeNotSupported { .. }
             | Self::EmbeddingsNotSupported { .. }
             | Self::ImageGenerationNotSupported { .. }
-            | Self::AudioNotSupported { .. } => {
-                StatusCode::NOT_IMPLEMENTED
-            }
+            | Self::AudioNotSupported { .. } => StatusCode::NOT_IMPLEMENTED,
         }
     }
 }
@@ -173,9 +171,7 @@ impl GatewayError {
             Self::NativeNotSupported { .. }
             | Self::EmbeddingsNotSupported { .. }
             | Self::ImageGenerationNotSupported { .. }
-            | Self::AudioNotSupported { .. } => {
-                ProviderErrorClass::NotImplemented
-            }
+            | Self::AudioNotSupported { .. } => ProviderErrorClass::NotImplemented,
             Self::Internal(_) => ProviderErrorClass::Internal,
             Self::Provider { status, .. } => match status.as_u16() {
                 401 | 403 => ProviderErrorClass::Auth,

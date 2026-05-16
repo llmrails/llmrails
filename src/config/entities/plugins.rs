@@ -18,9 +18,8 @@ static SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("plugins-schema.json"))
         .expect("Invalid JSON document for Plugin schema")
 });
-pub static SCHEMA_VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
-    jsonschema::validator_for(&SCHEMA).expect("Invalid JSON schema for Plugin")
-});
+pub static SCHEMA_VALIDATOR: LazyLock<jsonschema::Validator> =
+    LazyLock::new(|| jsonschema::validator_for(&SCHEMA).expect("Invalid JSON schema for Plugin"));
 
 /// Lifecycle hooks a plugin can implement. P1 ships only one — the
 /// pre-request hook — so we get end-to-end value before committing
@@ -66,7 +65,10 @@ pub struct Plugin {
     #[serde(default = "default_config", skip_serializing_if = "is_empty_object")]
     pub config: serde_json::Value,
     /// Wall-clock timeout per hook invocation. Defaults to 50 ms.
-    #[serde(default = "default_timeout_ms", skip_serializing_if = "is_default_timeout")]
+    #[serde(
+        default = "default_timeout_ms",
+        skip_serializing_if = "is_default_timeout"
+    )]
     pub timeout_ms: u32,
     /// On plugin error or timeout: when `true` (default) the request
     /// continues. When `false`, the request is rejected.
@@ -106,9 +108,8 @@ fn is_empty_object(v: &serde_json::Value) -> bool {
 }
 
 fn validate(key: &str, value: &Plugin) -> Result<(), String> {
-    let evaluation = SCHEMA_VALIDATOR.evaluate(
-        &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-    );
+    let evaluation =
+        SCHEMA_VALIDATOR.evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
     if !evaluation.flag().valid {
         return Err(format!(
             r#"JSON schema validation error on plugin "{key}": {}"#,
@@ -128,14 +129,8 @@ static INDEX_FNS: &[IndexFn<Plugin>] = &[("by_name", |p: &Plugin| Some(p.name.cl
 impl PluginsStore {
     pub async fn new(provider: Arc<dyn ConfigProvider + Send + Sync>) -> Self {
         Self {
-            store: EntityStore::new(
-                provider,
-                "/plugins/",
-                "plugins",
-                Some(validate),
-                INDEX_FNS,
-            )
-            .await,
+            store: EntityStore::new(provider, "/plugins/", "plugins", Some(validate), INDEX_FNS)
+                .await,
         }
     }
 

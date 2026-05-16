@@ -98,9 +98,8 @@ pub async fn run_with_provider(
     // Hot-reloadable runtime settings (logging caps, sample rate,
     // webhook retry policy, health probe cadence). Boot-loaded from
     // etcd; watch task updates the ArcSwap snapshot on edits.
-    let runtime_store = Arc::new(
-        config::entities::RuntimeStore::new(config_provider.clone()).await,
-    );
+    let runtime_store =
+        Arc::new(config::entities::RuntimeStore::new(config_provider.clone()).await);
 
     // Cluster-shared rate-limit storage. When the feature is on AND
     // an URL is configured, every pod talks to the same DragonflyDB
@@ -132,11 +131,7 @@ pub async fn run_with_provider(
     // slice helper stays a hot-path no-op.
     let mut cluster_pod_id: Option<String> = None;
     if config.deployment.cluster.enabled {
-        match proxy::ratelimit_cluster::ClusterRegistry::start(
-            config_provider.clone(),
-        )
-        .await
-        {
+        match proxy::ratelimit_cluster::ClusterRegistry::start(config_provider.clone()).await {
             Ok(registry) => {
                 log::info!(
                     "llmrails cluster pod registry online; pod_id={}",
@@ -176,7 +171,9 @@ pub async fn run_with_provider(
     ];
 
     #[cfg(feature = "persistent-events-postgres")]
-    let _pg_sink_handle = if let Some(pg_cfg) = events::postgres_sink::PostgresSinkConfig::from_env() {
+    let _pg_sink_handle = if let Some(pg_cfg) =
+        events::postgres_sink::PostgresSinkConfig::from_env()
+    {
         match events::postgres_sink::PostgresEventSink::spawn(pg_cfg).await {
             Ok((pg_sink, handle)) => {
                 sinks.push(Arc::new(pg_sink) as Arc<dyn events::EventSink>);
@@ -190,14 +187,11 @@ pub async fn run_with_provider(
             }
         }
     } else {
-        log::info!(
-            "Postgres event sink disabled (set LLMRAILS_EVENTS_POSTGRES_URL to enable)"
-        );
+        log::info!("Postgres event sink disabled (set LLMRAILS_EVENTS_POSTGRES_URL to enable)");
         None
     };
 
-    let composite_sink: Arc<dyn events::EventSink> =
-        Arc::new(events::TeeSink::new(sinks));
+    let composite_sink: Arc<dyn events::EventSink> = Arc::new(events::TeeSink::new(sinks));
 
     // Local crash-durable outbox in front of the sink fan-out. The
     // operator opts in by setting LLMRAILS_OUTBOX_PATH to a writable
@@ -216,12 +210,7 @@ pub async fn run_with_provider(
                         "event outbox replay at {path} failed: {err:#}; continuing — pending rows will retry next boot"
                     ),
                 }
-                events::EventBus::with_outbox(
-                    composite_sink,
-                    16_384,
-                    outbox,
-                )
-                .0
+                events::EventBus::with_outbox(composite_sink, 16_384, outbox).0
             }
             Err(err) => {
                 log::error!(
@@ -279,12 +268,9 @@ pub async fn run_with_provider(
     );
 
     #[cfg(feature = "wasm-plugins")]
-    let _wasm_bridge_handle = proxy::spawn_wasm_bridge(
-        wasm_pipeline.clone(),
-        resources.clone(),
-    )
-    .await
-    .context("spawn wasm plugin bridge")?;
+    let _wasm_bridge_handle = proxy::spawn_wasm_bridge(wasm_pipeline.clone(), resources.clone())
+        .await
+        .context("spawn wasm plugin bridge")?;
 
     #[cfg(feature = "wasm-plugins")]
     let (plugins, breaker) = proxy::default_registry_with_breaker_and_wasm(
@@ -373,9 +359,7 @@ pub async fn run_with_provider(
             admin_state
         }
         Err(err) => {
-            log::error!(
-                "OIDC admin auth misconfigured ({err}); falling back to static admin keys"
-            );
+            log::error!("OIDC admin auth misconfigured ({err}); falling back to static admin keys");
             admin_state
         }
     };
@@ -548,10 +532,7 @@ async fn serve(
         let drain_rx = shutdown_rx.clone();
         let _drain_task = tokio::spawn(async move {
             shutdown_requested(drain_rx).await;
-            info!(
-                "{drain_name} draining (deadline {:?})...",
-                drain_deadline
-            );
+            info!("{drain_name} draining (deadline {:?})...", drain_deadline);
             drain_handle.graceful_shutdown(Some(drain_deadline));
         });
 
@@ -568,10 +549,7 @@ async fn serve(
             let name_owned = name.to_string();
             async move {
                 shutdown_requested(rx).await;
-                info!(
-                    "{name_owned} draining (deadline {:?})...",
-                    drain_deadline
-                );
+                info!("{name_owned} draining (deadline {:?})...", drain_deadline);
             }
         };
 
@@ -711,7 +689,10 @@ mod shutdown_tests {
         let probe = tokio::spawn(shutdown_requested(rx));
         tx.send(false).unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!probe.is_finished(), "false flip woke the waiter prematurely");
+        assert!(
+            !probe.is_finished(),
+            "false flip woke the waiter prematurely"
+        );
 
         tx.send(true).unwrap();
         timeout(Duration::from_millis(200), probe)

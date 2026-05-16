@@ -22,12 +22,7 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 use thiserror::Error;
 use wasmtime::{Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap, TypedFunc};
 
-use crate::{
-    abi,
-    decision::Decision,
-    outcome::PluginOutcome,
-    PipelineConfig,
-};
+use crate::{PipelineConfig, abi, decision::Decision, outcome::PluginOutcome};
 
 /// JSON envelope passed as the first argument to every plugin hook.
 /// Lifetimes are tied to the request — the gateway adapter builds one
@@ -173,10 +168,11 @@ pub fn invoke_once(
             "alloc returned negative pointer {ptr_i32}"
         )));
     }
-    abi::write_into(&mut store, &memory, ptr_i32 as u32, input)
-        .map_err(InvokeError::Internal)?;
+    abi::write_into(&mut store, &memory, ptr_i32 as u32, input).map_err(InvokeError::Internal)?;
 
-    let ret = hook.call(&mut store, (ptr_i32, len_i32)).map_err(map_runtime_err)?;
+    let ret = hook
+        .call(&mut store, (ptr_i32, len_i32))
+        .map_err(map_runtime_err)?;
     let (out_ptr, out_len) = abi::unpack(ret);
     if out_len as usize > cfg.max_io_bytes {
         return Err(InvokeError::OutputOversize {
@@ -189,8 +185,7 @@ pub fn invoke_once(
         // shape for hand-written / generated .wat samples.
         return Ok(Decision::Continue);
     }
-    let bytes =
-        abi::read_from(&store, &memory, out_ptr, out_len).map_err(InvokeError::Internal)?;
+    let bytes = abi::read_from(&store, &memory, out_ptr, out_len).map_err(InvokeError::Internal)?;
     serde_json::from_slice::<Decision>(&bytes).map_err(InvokeError::BadResponse)
 }
 
@@ -309,8 +304,8 @@ mod tests {
         let (h, m) = compile(continue_wat()).await;
         let cfg = PipelineConfig::default();
         let envelope = br#"{"method":"POST","path":"/","headers":{},"now_unix":0,"config":{}}"#;
-        let decision = invoke_once(h.engine(), &m, &cfg, 50, "on_request_received", envelope)
-            .expect("invoke");
+        let decision =
+            invoke_once(h.engine(), &m, &cfg, 50, "on_request_received", envelope).expect("invoke");
         assert_eq!(decision, Decision::Continue);
     }
 

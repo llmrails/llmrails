@@ -7,8 +7,8 @@
 //! windows or richer breakdowns, point your OTel collector at the
 //! existing Prometheus exporter.
 
-use llmrails_core::health::HealthStatus;
 use axum::{Json, extract::State, response::IntoResponse};
+use llmrails_core::health::HealthStatus;
 use utoipa::ToSchema;
 
 use crate::{admin::AppState, events::LifetimeSnapshot};
@@ -95,8 +95,7 @@ pub async fn providers(State(state): State<AppState>) -> axum::response::Respons
         .breaker()
         .map(|b| b.provider_health_snapshot())
         .unwrap_or_default();
-    let by_id: std::collections::HashMap<String, HealthStatus> =
-        snapshot.into_iter().collect();
+    let by_id: std::collections::HashMap<String, HealthStatus> = snapshot.into_iter().collect();
 
     let mut list = Vec::with_capacity(providers.len());
     for entry in providers.values() {
@@ -104,10 +103,7 @@ pub async fn providers(State(state): State<AppState>) -> axum::response::Respons
         let status = by_id.get(&id);
         let (state_val, reason) = match status {
             Some(HealthStatus::Healthy) => (ProviderState::Healthy, None),
-            Some(HealthStatus::Degraded(r)) => (
-                ProviderState::Degraded,
-                Some(r.to_string()),
-            ),
+            Some(HealthStatus::Degraded(r)) => (ProviderState::Degraded, Some(r.to_string())),
             Some(HealthStatus::Down(r)) => (ProviderState::Down, Some(r.to_string())),
             None => (ProviderState::Unknown, None),
         };

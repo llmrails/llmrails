@@ -250,11 +250,15 @@ mod tests {
     async fn test_pre_check_commits_request_metrics() {
         let e = make_entity("pre_req_1", Some(10), None);
         assert_eq!(
-            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0]
+                .1
+                .remaining,
             9
         );
         assert_eq!(
-            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0]
+                .1
+                .remaining,
             8
         );
     }
@@ -263,11 +267,15 @@ mod tests {
     async fn test_pre_check_does_not_commit_token_metrics() {
         let e = make_entity("pre_tok_1", None, Some(1000));
         assert_eq!(
-            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0]
+                .1
+                .remaining,
             1000
         );
         assert_eq!(
-            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0].1.remaining,
+            run_check(&e, CheckPhase::Pre(1)).await.unwrap()[0]
+                .1
+                .remaining,
             1000
         );
     }

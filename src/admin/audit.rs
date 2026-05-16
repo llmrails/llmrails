@@ -8,10 +8,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{
-    admin::AppState,
-    audit::AuditRecord,
-};
+use crate::{admin::AppState, audit::AuditRecord};
 
 pub const OPENAPI_TAG: &str = "AuditLogs";
 

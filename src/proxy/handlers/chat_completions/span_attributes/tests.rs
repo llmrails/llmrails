@@ -2,7 +2,6 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
 use super::{StreamOutputCollector, request_span_properties, response_span_properties};
-use crate::proxy::utils::trace::policy::TelemetryPolicy;
 use crate::gateway::{
     providers::openai::OpenAIDef,
     types::{
@@ -16,6 +15,7 @@ use crate::gateway::{
         },
     },
 };
+use crate::proxy::utils::trace::policy::TelemetryPolicy;
 
 fn property_value<'a>(properties: &'a [(String, String)], key: &str) -> Option<&'a str> {
     properties
@@ -72,7 +72,8 @@ fn request_span_properties_include_message_tool_and_user_attributes() {
     request.extra.insert("top_k".into(), json!(5));
     let provider = OpenAIDef;
 
-    let properties = request_span_properties(&request, &provider, None, TelemetryPolicy::capture_all());
+    let properties =
+        request_span_properties(&request, &provider, None, TelemetryPolicy::capture_all());
 
     assert_eq!(property_value(&properties, "user.id"), Some("user-123"));
     assert_eq!(
@@ -297,10 +298,13 @@ fn request_span_properties_default_policy_suppresses_prompts_and_user_id() {
     assert!(property_value(&properties, "llm.tools.0.tool.name").is_none());
 
     // Ensure no property carries the raw prompt or tool name as a value.
-    let leaked = properties.iter().any(|(_, value)| {
-        value.contains("hello secret prompt") || value.contains("internal_tool")
-    });
-    assert!(!leaked, "default policy leaked prompt/tool content into span properties");
+    let leaked = properties
+        .iter()
+        .any(|(_, value)| value.contains("hello secret prompt") || value.contains("internal_tool"));
+    assert!(
+        !leaked,
+        "default policy leaked prompt/tool content into span properties"
+    );
 }
 
 #[test]
@@ -359,13 +363,20 @@ fn response_span_properties_default_policy_suppresses_output_messages() {
         property_value(&properties, "gen_ai.response.id"),
         Some("chatcmpl-1"),
     );
-    assert_eq!(property_value(&properties, "llm.finish_reason"), Some("stop"));
+    assert_eq!(
+        property_value(&properties, "llm.finish_reason"),
+        Some("stop")
+    );
 
     // Output messages suppressed.
     assert!(property_value(&properties, "gen_ai.output.messages").is_none());
     assert!(property_value(&properties, "llm.output_messages.0.message.role").is_none());
 
-    let leaked = properties.iter().any(|(_, value)| value.contains("secret completion"));
-    assert!(!leaked, "default policy leaked completion content into span properties");
+    let leaked = properties
+        .iter()
+        .any(|(_, value)| value.contains("secret completion"));
+    assert!(
+        !leaked,
+        "default policy leaked completion content into span properties"
+    );
 }
-

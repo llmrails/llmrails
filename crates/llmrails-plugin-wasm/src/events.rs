@@ -89,10 +89,7 @@ mod tests {
     fn push_then_snapshot_returns_lifo() {
         let r = EventRing::new(4);
         for i in 0..3 {
-            r.push(
-                "p",
-                PluginEvent::now(PluginOutcome::Ok, i as u64, None),
-            );
+            r.push("p", PluginEvent::now(PluginOutcome::Ok, i as u64, None));
         }
         let snap = r.snapshot("p");
         assert_eq!(snap.len(), 3);
@@ -104,10 +101,7 @@ mod tests {
     fn ring_drops_oldest_past_cap() {
         let r = EventRing::new(2);
         for i in 0..5 {
-            r.push(
-                "p",
-                PluginEvent::now(PluginOutcome::Ok, i as u64, None),
-            );
+            r.push("p", PluginEvent::now(PluginOutcome::Ok, i as u64, None));
         }
         let snap = r.snapshot("p");
         assert_eq!(snap.len(), 2);

@@ -57,8 +57,7 @@ where
                          payload: {payload}",
                         payload = panic_payload_string(&e),
                     );
-                    let backoff =
-                        Duration::from_secs(1u64 << (attempt.min(5).saturating_sub(1)));
+                    let backoff = Duration::from_secs(1u64 << (attempt.min(5).saturating_sub(1)));
                     let backoff = backoff.min(MAX_BACKOFF);
                     info!("supervised task '{name}': sleeping {backoff:?} before restart");
                     tokio::time::sleep(backoff).await;

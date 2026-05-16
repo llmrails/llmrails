@@ -6,24 +6,24 @@ mod provider;
 mod utils;
 
 pub use context::{PromptTokenEstimate, RequestContext, UpstreamCallElapsed};
+pub use plugin::ratelimit_cluster;
+pub use plugin::ratelimit_peek;
+#[allow(unused_imports)]
+pub use plugin::set_rate_limiter;
 #[allow(unused_imports)]
 pub use plugin::{
     AuthorizationError, CircuitBreakerPlugin, DEFAULT_PROBE_INTERVAL, PluginRegistry,
     PluginRejection, RateLimitError, default_registry_with_breaker, spawn_health_monitor,
 };
+#[cfg(feature = "distributed-ratelimit-dragonfly")]
+#[allow(unused_imports)]
+pub use plugin::{DragonflyRateLimiter, DragonflyRateLimiterConfig, dragonfly_config_from_env};
 #[cfg(feature = "wasm-plugins")]
 #[allow(unused_imports)]
 pub use plugin::{
     ProxyRequestMeta, WasmPluginAdapter, default_registry_with_breaker_and_wasm, entity_to_spec,
     reconcile_wasm_plugins, spawn_wasm_bridge,
 };
-pub use plugin::ratelimit_cluster;
-pub use plugin::ratelimit_peek;
-#[cfg(feature = "distributed-ratelimit-dragonfly")]
-#[allow(unused_imports)]
-pub use plugin::{DragonflyRateLimiter, DragonflyRateLimiterConfig, dragonfly_config_from_env};
-#[allow(unused_imports)]
-pub use plugin::set_rate_limiter;
 
 use std::sync::Arc;
 
@@ -164,13 +164,11 @@ pub fn create_router(state: AppState) -> Result<Router> {
         // limit gives headroom for both the image and the mask.
         .route(
             "/v1/images/edits",
-            post(handlers::images::image_edits)
-                .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+            post(handlers::images::image_edits).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route(
             "/v1/images/variations",
-            post(handlers::images::image_variations)
-                .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+            post(handlers::images::image_variations).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         // Audio endpoints. OpenAI caps audio uploads at 25 MB on
         // Whisper / gpt-4o-transcribe — match that ceiling so we
@@ -178,13 +176,11 @@ pub fn create_router(state: AppState) -> Result<Router> {
         // them traverse the upstream connection only to fail.
         .route(
             "/v1/audio/transcriptions",
-            post(handlers::audio::transcriptions)
-                .layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+            post(handlers::audio::transcriptions).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
         )
         .route(
             "/v1/audio/translations",
-            post(handlers::audio::translations)
-                .layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+            post(handlers::audio::translations).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
         )
         .route("/v1/audio/speech", post(handlers::audio::speech))
         // Files API — multipart upload allowed up to 512 MB, matching
@@ -209,10 +205,7 @@ pub fn create_router(state: AppState) -> Result<Router> {
             post(handlers::batches::create).get(handlers::batches::list),
         )
         .route("/v1/batches/{id}", get(handlers::batches::get))
-        .route(
-            "/v1/batches/{id}/cancel",
-            post(handlers::batches::cancel),
-        )
+        .route("/v1/batches/{id}/cancel", post(handlers::batches::cancel))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(from_fn_with_state(state.clone(), middlewares::auth))
         .layer(from_fn(middlewares::trace));

@@ -8,8 +8,8 @@ pub use native::{
 };
 #[allow(unused_imports)]
 pub use native::{NativeOpenAIResponsesSupport, OpenAIResponsesNativeStreamState};
+pub use provider::{AudioTransform, ImageGenTransform};
 pub use provider::{
     ChatTransform, CompatQuirks, EmbedTransform, PreparedRequest, ProviderCapabilities,
     ProviderMeta, ProviderSemanticConventions, StreamReaderKind,
 };
-pub use provider::{AudioTransform, ImageGenTransform};

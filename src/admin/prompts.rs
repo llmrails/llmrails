@@ -31,7 +31,11 @@ pub const OPENAPI_TAG: &str = "Prompts";
     responses((status = 200, description = "list", body = ListResponse<ItemResponse<Prompt>>))
 )]
 pub async fn list(State(state): State<AppState>) -> Response {
-    let data = match state.config_provider.get_all::<serde_json::Value>("/prompts").await {
+    let data = match state
+        .config_provider
+        .get_all::<serde_json::Value>("/prompts")
+        .await
+    {
         Ok(d) => d,
         Err(err) => return APIError::from_config_error(err).into_response(),
     };
@@ -141,11 +145,8 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
     if let Some(existing) = state.resources.prompts.get_by_name(&prompt.name)
         && existing.id != id
     {
-        return APIError::BadRequest(format!(
-            "Prompt with name '{}' already exists",
-            prompt.name
-        ))
-        .into_response();
+        return APIError::BadRequest(format!("Prompt with name '{}' already exists", prompt.name))
+            .into_response();
     }
     match state.config_provider.put(&key, &prompt).await {
         Ok(PutEntry::Created) => (

@@ -140,11 +140,7 @@ async fn watch_loop(
             if let Ok(env) = serde_json::from_slice::<PodSpendEnvelope>(&raw.value)
                 && env.pod_id != self_pod_id
             {
-                aggregator.replace_peer(
-                    env.pod_id.clone(),
-                    env.last_synced_unix,
-                    env.snapshot,
-                );
+                aggregator.replace_peer(env.pod_id.clone(), env.last_synced_unix, env.snapshot);
             }
         }
     }
@@ -184,8 +180,7 @@ async fn watch_loop(
             ConfigEvent::Resync => {
                 if let Ok(entries) = provider.get_all_raw(Some(rel_prefix)).await {
                     for raw in entries {
-                        if let Ok(env) =
-                            serde_json::from_slice::<PodSpendEnvelope>(&raw.value)
+                        if let Ok(env) = serde_json::from_slice::<PodSpendEnvelope>(&raw.value)
                             && env.pod_id != self_pod_id
                         {
                             aggregator.replace_peer(

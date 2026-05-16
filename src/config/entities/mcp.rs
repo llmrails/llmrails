@@ -47,7 +47,10 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
     /// Per-request HTTP timeout. Defaults to 10 s.
-    #[serde(default = "default_timeout_ms", skip_serializing_if = "is_default_timeout")]
+    #[serde(
+        default = "default_timeout_ms",
+        skip_serializing_if = "is_default_timeout"
+    )]
     pub timeout_ms: u32,
     /// How often the manager refreshes the cached tool list. Defaults
     /// to 60 s.
@@ -80,9 +83,8 @@ fn is_enabled(v: &bool) -> bool {
 }
 
 fn validate(key: &str, value: &McpServer) -> Result<(), String> {
-    let evaluation = SCHEMA_VALIDATOR.evaluate(
-        &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-    );
+    let evaluation =
+        SCHEMA_VALIDATOR.evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
     if !evaluation.flag().valid {
         return Err(format!(
             r#"JSON schema validation error on MCP server "{key}": {}"#,
@@ -97,8 +99,7 @@ pub struct McpServersStore {
     store: EntityStore<McpServer>,
 }
 
-static INDEX_FNS: &[IndexFn<McpServer>] =
-    &[("by_name", |s: &McpServer| Some(s.name.clone()))];
+static INDEX_FNS: &[IndexFn<McpServer>] = &[("by_name", |s: &McpServer| Some(s.name.clone()))];
 
 impl McpServersStore {
     pub async fn new(provider: Arc<dyn ConfigProvider + Send + Sync>) -> Self {
@@ -154,9 +155,8 @@ pub struct McpToolGroup {
 }
 
 fn validate_group(key: &str, value: &McpToolGroup) -> Result<(), String> {
-    let evaluation = GROUP_SCHEMA_VALIDATOR.evaluate(
-        &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-    );
+    let evaluation =
+        GROUP_SCHEMA_VALIDATOR.evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
     if !evaluation.flag().valid {
         return Err(format!(
             r#"JSON schema validation error on MCP tool group "{key}": {}"#,
@@ -249,7 +249,10 @@ mod tests {
             "headers": { "Authorization": "Bearer abc" }
         }))
         .unwrap();
-        assert_eq!(v.headers.get("Authorization").map(String::as_str), Some("Bearer abc"));
+        assert_eq!(
+            v.headers.get("Authorization").map(String::as_str),
+            Some("Bearer abc")
+        );
     }
 
     #[test]

@@ -49,9 +49,8 @@ pub struct Prompt {
 }
 
 fn validate(key: &str, value: &Prompt) -> Result<(), String> {
-    let evaluation = SCHEMA_VALIDATOR.evaluate(
-        &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-    );
+    let evaluation =
+        SCHEMA_VALIDATOR.evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
     if !evaluation.flag().valid {
         return Err(format!(
             r#"JSON schema validation error on prompt "{key}": {}"#,
@@ -71,14 +70,8 @@ static INDEX_FNS: &[IndexFn<Prompt>] = &[("by_name", |p: &Prompt| Some(p.name.cl
 impl PromptsStore {
     pub async fn new(provider: Arc<dyn ConfigProvider + Send + Sync>) -> Self {
         Self {
-            store: EntityStore::new(
-                provider,
-                "/prompts/",
-                "prompts",
-                Some(validate),
-                INDEX_FNS,
-            )
-            .await,
+            store: EntityStore::new(provider, "/prompts/", "prompts", Some(validate), INDEX_FNS)
+                .await,
         }
     }
 

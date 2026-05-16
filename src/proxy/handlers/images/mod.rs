@@ -165,7 +165,9 @@ pub async fn image_generations(
                 if let Some(primary) = resolved.attempts.first() {
                     crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
                     prepare_attempt_context(&mut request_ctx, primary).await;
-                    plugins.post_upstream(&mut request_ctx, &hit.usage, false).await;
+                    plugins
+                        .post_upstream(&mut request_ctx, &hit.usage, false)
+                        .await;
                     let mut resp = Json(hit.body).into_response();
                     resp.headers_mut()
                         .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
@@ -229,7 +231,10 @@ pub async fn image_generations(
 
         let upstream_call_start = std::time::Instant::now();
         let (response, span) = (WithSpan {
-            inner: maybe_timeout(timeout, gateway.image_generation(&request_data, &provider_instance)),
+            inner: maybe_timeout(
+                timeout,
+                gateway.image_generation(&request_data, &provider_instance),
+            ),
             span: Some(span),
         })
         .await;
@@ -341,7 +346,10 @@ async fn run_input_guardrails(
     // Only the prompt text is meaningful for guardrails — base64
     // images and binary payloads aren't text-classifiable here.
     for rule in rules {
-        match rule.evaluate(GuardrailDirection::Input, &request.prompt).await {
+        match rule
+            .evaluate(GuardrailDirection::Input, &request.prompt)
+            .await
+        {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
             GuardrailAction::Block(reason) => return Some(reason),
         }

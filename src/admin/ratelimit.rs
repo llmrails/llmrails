@@ -72,10 +72,7 @@ pub struct StatsResponse {
         (status = 200, description = "Per-scope ratelimit consumption snapshot", body = StatsResponse)
     )
 )]
-pub async fn list_stats(
-    State(state): State<AppState>,
-    Query(q): Query<StatsQuery>,
-) -> Response {
+pub async fn list_stats(State(state): State<AppState>, Query(q): Query<StatsQuery>) -> Response {
     let scope = q.scope.as_deref().unwrap_or("model");
     if scope != "model" {
         // Keep the endpoint open for `apikey` later. For now respond

@@ -158,17 +158,11 @@ impl ProviderHealth for HttpProbe {
     }
 
     async fn probe(&self) -> HealthStatus {
-        let url = format!(
-            "{}{}",
-            self.base_url.trim_end_matches('/'),
-            self.path
-        );
+        let url = format!("{}{}", self.base_url.trim_end_matches('/'), self.path);
         let client = match reqwest::Client::builder().timeout(self.timeout).build() {
             Ok(c) => c,
             Err(err) => {
-                return HealthStatus::Down(Cow::Owned(format!(
-                    "client build failed: {err}"
-                )));
+                return HealthStatus::Down(Cow::Owned(format!("client build failed: {err}")));
             }
         };
         let mut req = client.get(&url);
@@ -190,10 +184,7 @@ impl ProviderHealth for HttpProbe {
                         status.as_u16()
                     )))
                 } else if status.is_server_error() {
-                    HealthStatus::Down(Cow::Owned(format!(
-                        "probe got HTTP {}",
-                        status.as_u16()
-                    )))
+                    HealthStatus::Down(Cow::Owned(format!("probe got HTTP {}", status.as_u16())))
                 } else {
                     HealthStatus::Degraded(Cow::Owned(format!(
                         "probe got HTTP {}",

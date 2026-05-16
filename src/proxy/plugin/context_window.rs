@@ -133,6 +133,9 @@ mod tests {
         // model. If LiteLLM ever drops the field we'd silently fall
         // back to permissive everywhere — fail loudly in tests instead.
         let max = known_max_input();
-        assert!(max >= 8_000, "expected a non-trivial context window, got {max}");
+        assert!(
+            max >= 8_000,
+            "expected a non-trivial context window, got {max}"
+        );
     }
 }

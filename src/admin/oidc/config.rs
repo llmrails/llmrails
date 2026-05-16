@@ -67,9 +67,7 @@ pub struct OidcConfig {
 pub enum OidcConfigError {
     #[error("missing required environment variable {0}")]
     Missing(&'static str),
-    #[error(
-        "environment variable {var} is too short ({len} bytes); need at least {min} bytes"
-    )]
+    #[error("environment variable {var} is too short ({len} bytes); need at least {min} bytes")]
     SecretTooShort {
         var: &'static str,
         len: usize,
@@ -208,7 +206,10 @@ mod tests {
         let mut env = base_env();
         env.remove("LLMRAILS_OIDC_CLIENT_ID");
         let err = OidcConfig::from_lookup(lookup(&env)).unwrap_err();
-        assert!(matches!(err, OidcConfigError::Missing("LLMRAILS_OIDC_CLIENT_ID")));
+        assert!(matches!(
+            err,
+            OidcConfigError::Missing("LLMRAILS_OIDC_CLIENT_ID")
+        ));
     }
 
     #[test]
@@ -216,7 +217,10 @@ mod tests {
         let mut env = base_env();
         env.insert("LLMRAILS_OIDC_ISSUER", "   ");
         let err = OidcConfig::from_lookup(lookup(&env)).unwrap_err();
-        assert!(matches!(err, OidcConfigError::Missing("LLMRAILS_OIDC_ISSUER")));
+        assert!(matches!(
+            err,
+            OidcConfigError::Missing("LLMRAILS_OIDC_ISSUER")
+        ));
     }
 
     #[test]

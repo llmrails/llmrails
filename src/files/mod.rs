@@ -340,15 +340,21 @@ mod tests {
         let tmp = tempfile_dir();
         let store = LocalFileStore::new(&tmp).unwrap();
 
-        for (n, key) in [("k-A", "akA"), ("k-A", "akA"), ("k-B", "akB"), (
-            "anon",
-            "akX",
-        )]
+        for (n, key) in [
+            ("k-A", "akA"),
+            ("k-A", "akA"),
+            ("k-B", "akB"),
+            ("anon", "akX"),
+        ]
         .into_iter()
         .enumerate()
         .map(|(i, (label, k))| (format!("{label}-{i}"), k))
         {
-            let owner = if key == "akX" { None } else { Some(key.to_string()) };
+            let owner = if key == "akX" {
+                None
+            } else {
+                Some(key.to_string())
+            };
             store
                 .put(
                     format!("{n}.bin"),

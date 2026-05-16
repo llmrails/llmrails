@@ -348,9 +348,7 @@ pub async fn probe(State(state): State<AppState>, Path(id): Path<String>) -> Res
             tools,
         })
         .into_response(),
-        Err(err) => {
-            APIError::BadRequest(format!("probe failed: {err}")).into_response()
-        }
+        Err(err) => APIError::BadRequest(format!("probe failed: {err}")).into_response(),
     }
 }
 

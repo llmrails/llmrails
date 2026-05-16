@@ -1,10 +1,10 @@
 //! Core types for the plugin framework: the [`Plugin`] trait and the
 //! [`PluginRejection`] short-circuit error.
 
-use llmrails_core::error::ProviderErrorClass;
 use async_trait::async_trait;
 use axum::response::{IntoResponse, Response};
 use http::HeaderMap;
+use llmrails_core::error::ProviderErrorClass;
 use thiserror::Error;
 
 use crate::{
@@ -12,8 +12,7 @@ use crate::{
     proxy::{
         context::RequestContext,
         plugin::{
-            auth::AuthorizationError, circuit_breaker::CircuitOpenError,
-            rate_limit::RateLimitError,
+            auth::AuthorizationError, circuit_breaker::CircuitOpenError, rate_limit::RateLimitError,
         },
     },
 };
@@ -87,10 +86,7 @@ pub trait Plugin: Send + Sync + std::fmt::Debug {
 
     /// Called as soon as the request reaches the proxy, before any
     /// authorization or rate-limit work.
-    async fn on_request_received(
-        &self,
-        _ctx: &mut RequestContext,
-    ) -> Result<(), PluginRejection> {
+    async fn on_request_received(&self, _ctx: &mut RequestContext) -> Result<(), PluginRejection> {
         Ok(())
     }
 
@@ -119,13 +115,7 @@ pub trait Plugin: Send + Sync + std::fmt::Debug {
     /// [`Usage`]. `streamed` distinguishes the streaming completion
     /// path from the non-streaming one — semantics are otherwise
     /// identical.
-    async fn post_upstream(
-        &self,
-        _ctx: &mut RequestContext,
-        _usage: &Usage,
-        _streamed: bool,
-    ) {
-    }
+    async fn post_upstream(&self, _ctx: &mut RequestContext, _usage: &Usage, _streamed: bool) {}
 
     /// Called when the upstream call (or the pipeline before it)
     /// failed. Plugins that record telemetry use this to emit an error
@@ -140,10 +130,5 @@ pub trait Plugin: Send + Sync + std::fmt::Debug {
 
     /// Called while assembling the response headers. Plugins use this
     /// to advertise their state (rate-limit remaining, etc.).
-    async fn inject_response_headers(
-        &self,
-        _ctx: &mut RequestContext,
-        _headers: &mut HeaderMap,
-    ) {
-    }
+    async fn inject_response_headers(&self, _ctx: &mut RequestContext, _headers: &mut HeaderMap) {}
 }

@@ -64,9 +64,7 @@ pub struct Loader {
 
 impl Loader {
     pub fn new(cfg: &PipelineConfig) -> anyhow::Result<Self> {
-        let http = Client::builder()
-            .timeout(cfg.fetch_timeout)
-            .build()?;
+        let http = Client::builder().timeout(cfg.fetch_timeout).build()?;
         Ok(Self {
             http,
             fetch_timeout: cfg.fetch_timeout,
@@ -77,13 +75,20 @@ impl Loader {
     /// Resolve, verify, and compile `spec`. The returned plugin is
     /// ready for [`crate::invoke`] but is not installed in any cache —
     /// the caller decides where to put it.
-    pub async fn load(&self, engine: &Engine, spec: PluginSpec) -> Result<CompiledPlugin, LoadError> {
+    pub async fn load(
+        &self,
+        engine: &Engine,
+        spec: PluginSpec,
+    ) -> Result<CompiledPlugin, LoadError> {
         let bytes = match &spec.source {
             PluginSource::Bytes(b) => b.clone(),
             PluginSource::Url { url, .. } => self.fetch(url).await?,
         };
         let actual = sha256(&bytes);
-        if let PluginSource::Url { sha256: Some(expected), .. } = &spec.source
+        if let PluginSource::Url {
+            sha256: Some(expected),
+            ..
+        } = &spec.source
             && &actual != expected
         {
             return Err(LoadError::Sha256Mismatch {
@@ -114,10 +119,9 @@ impl Loader {
         let mut stream = response.bytes_stream();
         let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
         let deadline = tokio::time::Instant::now() + self.fetch_timeout;
-        while let Some(chunk) =
-            tokio::time::timeout_at(deadline, stream.next())
-                .await
-                .map_err(|_| LoadError::FetchStatus(408))?
+        while let Some(chunk) = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| LoadError::FetchStatus(408))?
         {
             let chunk = chunk?;
             if buf.len() + chunk.len() > self.max_plugin_bytes {
@@ -246,6 +250,9 @@ mod tests {
         // local service happens to listen on :1). Both are acceptable
         // for this unit-level smoke; the integration suite owns the
         // full positive path against a test server.
-        assert!(matches!(err, LoadError::Fetch(_) | LoadError::FetchStatus(_)));
+        assert!(matches!(
+            err,
+            LoadError::Fetch(_) | LoadError::FetchStatus(_)
+        ));
     }
 }

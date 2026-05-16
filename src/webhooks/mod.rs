@@ -53,50 +53,51 @@ impl WebhookDispatcher {
         // at minimum want the operator paged via the
         // llmrails_background_task_panics_total{task="webhook_dispatcher"}
         // counter.
-        let handle = crate::utils::supervisor::spawn_panic_logged("webhook_dispatcher", async move {
-            // One reqwest::Client for the whole task lifetime — connection
-            // pooling makes repeated calls cheap.
-            let client = match reqwest::Client::builder().timeout(DELIVERY_TIMEOUT).build() {
-                Ok(c) => c,
-                Err(err) => {
-                    error!("failed to build webhook http client: {err}");
-                    return;
+        let handle =
+            crate::utils::supervisor::spawn_panic_logged("webhook_dispatcher", async move {
+                // One reqwest::Client for the whole task lifetime — connection
+                // pooling makes repeated calls cheap.
+                let client = match reqwest::Client::builder().timeout(DELIVERY_TIMEOUT).build() {
+                    Ok(c) => c,
+                    Err(err) => {
+                        error!("failed to build webhook http client: {err}");
+                        return;
+                    }
+                };
+                while let Some(event) = rx.recv().await {
+                    let subscribers = resources.webhooks.subscribers_to(&event.event);
+                    if subscribers.is_empty() {
+                        continue;
+                    }
+                    for sub in subscribers {
+                        let client = client.clone();
+                        let event_name = event.event.clone();
+                        let payload = event.payload.clone();
+                        let runtime = runtime.clone();
+                        tokio::spawn(async move {
+                            let (max_retries, backoff_max_secs) = match &runtime {
+                                Some(rs) => {
+                                    let s = rs.current();
+                                    (
+                                        s.operations.webhook_max_retries,
+                                        s.operations.webhook_backoff_max_secs,
+                                    )
+                                }
+                                None => (DEFAULT_MAX_RETRIES, DEFAULT_BACKOFF_MAX_SECS),
+                            };
+                            deliver(
+                                client,
+                                &sub,
+                                &event_name,
+                                &payload,
+                                max_retries,
+                                backoff_max_secs,
+                            )
+                            .await;
+                        });
+                    }
                 }
-            };
-            while let Some(event) = rx.recv().await {
-                let subscribers = resources.webhooks.subscribers_to(&event.event);
-                if subscribers.is_empty() {
-                    continue;
-                }
-                for sub in subscribers {
-                    let client = client.clone();
-                    let event_name = event.event.clone();
-                    let payload = event.payload.clone();
-                    let runtime = runtime.clone();
-                    tokio::spawn(async move {
-                        let (max_retries, backoff_max_secs) = match &runtime {
-                            Some(rs) => {
-                                let s = rs.current();
-                                (
-                                    s.operations.webhook_max_retries,
-                                    s.operations.webhook_backoff_max_secs,
-                                )
-                            }
-                            None => (DEFAULT_MAX_RETRIES, DEFAULT_BACKOFF_MAX_SECS),
-                        };
-                        deliver(
-                            client,
-                            &sub,
-                            &event_name,
-                            &payload,
-                            max_retries,
-                            backoff_max_secs,
-                        )
-                        .await;
-                    });
-                }
-            }
-        });
+            });
         (Self { tx }, handle)
     }
 
@@ -149,8 +150,7 @@ async fn deliver(
     // max_retries == 0 means we still send once (the initial attempt
     // isn't a "retry"). Cap at u32::MAX equivalent attempts.
     let attempts = max_retries.saturating_add(1).max(1);
-    let backoff_max =
-        Duration::from_secs(backoff_max_secs.max(1) as u64);
+    let backoff_max = Duration::from_secs(backoff_max_secs.max(1) as u64);
     for attempt in 0..attempts {
         let mut req = client
             .post(&sub.url)

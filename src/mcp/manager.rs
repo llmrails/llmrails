@@ -166,12 +166,7 @@ impl McpManager {
         source: &'static str,
     ) -> Result<McpToolCallResult, McpError> {
         let started = std::time::Instant::now();
-        let entry_opt = self
-            .resources
-            .mcp_servers
-            .list()
-            .get(server_id)
-            .cloned();
+        let entry_opt = self.resources.mcp_servers.list().get(server_id).cloned();
         let (server_name, entry) = match entry_opt {
             Some(e) => (e.name.clone(), e),
             None => {
@@ -190,8 +185,7 @@ impl McpManager {
             }
         };
         if !entry.enabled {
-            let err =
-                McpError::InvalidResponse(format!("MCP server {server_id} is disabled"));
+            let err = McpError::InvalidResponse(format!("MCP server {server_id} is disabled"));
             self.events.emit(McpActivityEvent {
                 unix_secs: now_unix(),
                 server_id: server_id.to_string(),
@@ -242,13 +236,7 @@ impl McpManager {
     /// On-demand probe (used by admin "Test connection" button).
     /// Updates the cache so the UI can re-read.
     pub async fn probe_now(&self, server_id: &str) -> Result<Vec<McpTool>, McpError> {
-        let Some(entry) = self
-            .resources
-            .mcp_servers
-            .list()
-            .get(server_id)
-            .cloned()
-        else {
+        let Some(entry) = self.resources.mcp_servers.list().get(server_id).cloned() else {
             return Err(McpError::InvalidResponse(format!(
                 "no such MCP server: {server_id}"
             )));
@@ -289,11 +277,7 @@ impl McpManager {
                 interval.tick().await; // skip the immediate fire
                 loop {
                     interval.tick().await;
-                    let Some(latest) = resources
-                        .mcp_servers
-                        .list()
-                        .get(id.as_str())
-                        .cloned()
+                    let Some(latest) = resources.mcp_servers.list().get(id.as_str()).cloned()
                     else {
                         // server deleted; stop the loop.
                         cache.cache.remove(&id);

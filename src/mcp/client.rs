@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -58,7 +58,11 @@ pub struct McpTool {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// JSON Schema describing the tool's arguments.
-    #[serde(default, rename = "inputSchema", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "inputSchema",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[schema(value_type = serde_json::Value)]
     pub input_schema: Option<Value>,
 }
@@ -223,7 +227,11 @@ impl McpClient {
             jsonrpc: "2.0",
             id,
             method,
-            params: if params.is_null() { Value::Null } else { params },
+            params: if params.is_null() {
+                Value::Null
+            } else {
+                params
+            },
         };
         let body = serde_json::to_string(&req)?;
 
@@ -264,9 +272,8 @@ impl McpClient {
         // or text/event-stream. Handle both — the JSON-RPC payload is
         // the same; only the framing differs.
         let parsed: JsonRpcResponse = if ct.starts_with("text/event-stream") {
-            let json_line = extract_sse_data(&text).ok_or_else(|| {
-                McpError::InvalidResponse("no data: line in SSE response".into())
-            })?;
+            let json_line = extract_sse_data(&text)
+                .ok_or_else(|| McpError::InvalidResponse("no data: line in SSE response".into()))?;
             serde_json::from_str(&json_line)?
         } else {
             serde_json::from_str(&text)?

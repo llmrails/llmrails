@@ -30,9 +30,7 @@ use async_trait::async_trait;
 use log::debug;
 
 use crate::{
-    config::entities::{
-        ApiKey, PermissionAction, PermissionResource, ResourceEntry,
-    },
+    config::entities::{ApiKey, PermissionAction, PermissionResource, ResourceEntry},
     proxy::{
         context::RequestContext,
         plugin::{
@@ -120,9 +118,7 @@ impl Plugin for RbacPlugin {
                 action,
             );
             return Err(AuthorizationError::AccessDenied {
-                reason: format!(
-                    "access profile does not permit {action:?} on {resource:?}",
-                ),
+                reason: format!("access profile does not permit {action:?} on {resource:?}",),
             }
             .into());
         }
@@ -158,9 +154,7 @@ pub(crate) fn describe_request(
             PermissionResource::AnthropicMessages,
             PermissionAction::Write,
         )),
-        ("POST", "/v1/responses") => {
-            Some((PermissionResource::Responses, PermissionAction::Write))
-        }
+        ("POST", "/v1/responses") => Some((PermissionResource::Responses, PermissionAction::Write)),
         _ => None,
     };
     if exact.is_some() {
@@ -214,8 +208,7 @@ mod tests {
 
     #[test]
     fn map_responses_get_is_read() {
-        let (r, a) =
-            describe_request(&http::Method::GET, "/v1/responses/resp_123").unwrap();
+        let (r, a) = describe_request(&http::Method::GET, "/v1/responses/resp_123").unwrap();
         assert_eq!(r, PermissionResource::Responses);
         assert_eq!(a, PermissionAction::Read);
     }
@@ -236,8 +229,7 @@ mod tests {
 
     #[test]
     fn map_mcp_delete_is_delete() {
-        let (r, a) =
-            describe_request(&http::Method::DELETE, "/v1/mcp/sessions/abc").unwrap();
+        let (r, a) = describe_request(&http::Method::DELETE, "/v1/mcp/sessions/abc").unwrap();
         assert_eq!(r, PermissionResource::Mcp);
         assert_eq!(a, PermissionAction::Delete);
     }

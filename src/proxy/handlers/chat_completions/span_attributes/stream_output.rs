@@ -96,9 +96,9 @@ impl StreamOutputCollector {
     /// AND has at least one accumulated call. Used by the streaming
     /// passthrough loop to decide whether to dispatch + re-stream.
     pub(crate) fn finished_with_tool_calls(&self) -> bool {
-        self.choices.values().any(|c| {
-            c.finish_reason.as_deref() == Some("tool_calls") && !c.tool_calls.is_empty()
-        })
+        self.choices
+            .values()
+            .any(|c| c.finish_reason.as_deref() == Some("tool_calls") && !c.tool_calls.is_empty())
     }
 
     /// Assemble the accumulated assistant turn (text + tool_calls)
@@ -202,11 +202,15 @@ impl StreamOutputCollector {
 mod tests {
     use super::*;
     use crate::gateway::types::openai::{
-        ChatCompletionChunk, ChatCompletionChunkChoice, ChatCompletionChunkDelta, ChunkFunctionCall,
-        ChunkToolCall,
+        ChatCompletionChunk, ChatCompletionChunkChoice, ChatCompletionChunkDelta,
+        ChunkFunctionCall, ChunkToolCall,
     };
 
-    fn chunk(idx: u32, delta: ChatCompletionChunkDelta, finish: Option<&str>) -> ChatCompletionChunk {
+    fn chunk(
+        idx: u32,
+        delta: ChatCompletionChunkDelta,
+        finish: Option<&str>,
+    ) -> ChatCompletionChunk {
         ChatCompletionChunk {
             id: "chatcmpl-1".into(),
             object: "chat.completion.chunk".into(),
@@ -245,7 +249,6 @@ mod tests {
                 role: None,
                 content: None,
                 tool_calls: Some(vec![tc(0, Some("call_1"), Some("get_weather"), Some("{}"))]),
-
             },
             None,
         ));
@@ -258,7 +261,6 @@ mod tests {
                 role: None,
                 content: None,
                 tool_calls: None,
-
             },
             Some("tool_calls"),
         ));
@@ -274,8 +276,12 @@ mod tests {
             ChatCompletionChunkDelta {
                 role: Some("assistant".into()),
                 content: None,
-                tool_calls: Some(vec![tc(0, Some("call_1"), Some("get_weather"), Some("{\"city\""))]),
-
+                tool_calls: Some(vec![tc(
+                    0,
+                    Some("call_1"),
+                    Some("get_weather"),
+                    Some("{\"city\""),
+                )]),
             },
             None,
         ));
@@ -285,7 +291,6 @@ mod tests {
                 role: None,
                 content: None,
                 tool_calls: Some(vec![tc(0, None, None, Some(":\"SF\"}"))]),
-
             },
             None,
         ));
@@ -295,7 +300,6 @@ mod tests {
                 role: None,
                 content: None,
                 tool_calls: None,
-
             },
             Some("tool_calls"),
         ));
@@ -318,7 +322,6 @@ mod tests {
                 content: None,
                 // No id — model never finished the call header before the stream ended.
                 tool_calls: Some(vec![tc(0, None, Some("get_weather"), Some("{}"))]),
-
             },
             Some("tool_calls"),
         ));
@@ -335,7 +338,6 @@ mod tests {
                 role: Some("assistant".into()),
                 content: Some("hi".into()),
                 tool_calls: Some(vec![tc(0, Some("x"), Some("y"), Some("{}"))]),
-
             },
             Some("tool_calls"),
         ));
@@ -355,7 +357,6 @@ mod tests {
                 role: Some("assistant".into()),
                 content: Some("calling tool".into()),
                 tool_calls: Some(vec![tc(0, Some("call_1"), Some("foo"), Some("{}"))]),
-
             },
             Some("tool_calls"),
         ));

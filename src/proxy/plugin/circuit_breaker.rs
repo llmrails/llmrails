@@ -21,12 +21,11 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use llmrails_core::{error::ProviderErrorClass, health::HealthStatus};
 use async_trait::async_trait;
 use axum::{
     Json,
@@ -34,6 +33,7 @@ use axum::{
 };
 use dashmap::DashMap;
 use http::StatusCode;
+use llmrails_core::{error::ProviderErrorClass, health::HealthStatus};
 use serde_json::json;
 use thiserror::Error;
 
@@ -206,8 +206,7 @@ impl CircuitBreakerPlugin {
     /// Record the result of a background health probe. `None` clears
     /// any previously recorded status for that provider.
     pub fn report_provider_health(&self, provider_id: &str, status: HealthStatus) {
-        self.provider_health
-            .insert(provider_id.to_string(), status);
+        self.provider_health.insert(provider_id.to_string(), status);
     }
 
     /// Current health for a provider, if any has been reported.
@@ -251,9 +250,7 @@ impl CircuitBreakerPlugin {
         bucket.successes.fetch_add(1, Ordering::Relaxed);
         // A success in HalfOpen closes the breaker.
         if bucket.state.load(Ordering::Acquire) == State::HalfOpen as u8 {
-            bucket
-                .state
-                .store(State::Closed as u8, Ordering::Release);
+            bucket.state.store(State::Closed as u8, Ordering::Release);
         }
     }
 
@@ -281,9 +278,7 @@ impl CircuitBreakerPlugin {
 
     fn transition_to_open(&self, bucket: &Bucket) {
         bucket.state.store(State::Open as u8, Ordering::Release);
-        bucket
-            .opened_at_ns
-            .store(self.now_ns(), Ordering::Release);
+        bucket.opened_at_ns.store(self.now_ns(), Ordering::Release);
         bucket.probe_available.store(false, Ordering::Release);
     }
 
@@ -296,7 +291,9 @@ impl CircuitBreakerPlugin {
         match State::from_u8(state) {
             State::Closed => true,
             State::Open => {
-                let elapsed = self.now_ns().saturating_sub(bucket.opened_at_ns.load(Ordering::Acquire));
+                let elapsed = self
+                    .now_ns()
+                    .saturating_sub(bucket.opened_at_ns.load(Ordering::Acquire));
                 if elapsed >= self.config.cool_down.as_nanos() as u64 {
                     // Try to claim the half-open transition.
                     if bucket
@@ -312,16 +309,12 @@ impl CircuitBreakerPlugin {
                         bucket.probe_available.store(true, Ordering::Release);
                     }
                     // Now in HalfOpen — claim the probe slot.
-                    bucket
-                        .probe_available
-                        .swap(false, Ordering::AcqRel)
+                    bucket.probe_available.swap(false, Ordering::AcqRel)
                 } else {
                     false
                 }
             }
-            State::HalfOpen => bucket
-                .probe_available
-                .swap(false, Ordering::AcqRel),
+            State::HalfOpen => bucket.probe_available.swap(false, Ordering::AcqRel),
         }
     }
 
@@ -343,7 +336,12 @@ impl Plugin for CircuitBreakerPlugin {
     }
 
     async fn pre_upstream(&self, ctx: &mut RequestContext) -> Result<(), PluginRejection> {
-        let model = match ctx.extensions().await.get::<ResourceEntry<Model>>().cloned() {
+        let model = match ctx
+            .extensions()
+            .await
+            .get::<ResourceEntry<Model>>()
+            .cloned()
+        {
             Some(m) => m,
             None => return Ok(()),
         };
@@ -371,7 +369,12 @@ impl Plugin for CircuitBreakerPlugin {
     }
 
     async fn post_upstream(&self, ctx: &mut RequestContext, _usage: &Usage, _streamed: bool) {
-        if let Some(model) = ctx.extensions().await.get::<ResourceEntry<Model>>().cloned() {
+        if let Some(model) = ctx
+            .extensions()
+            .await
+            .get::<ResourceEntry<Model>>()
+            .cloned()
+        {
             let bucket = self.bucket_for(&Self::key(&model));
             self.record_success(&bucket);
         }
@@ -399,7 +402,12 @@ impl Plugin for CircuitBreakerPlugin {
             | ProviderErrorClass::Stream
             | ProviderErrorClass::Unknown => {}
         }
-        if let Some(model) = ctx.extensions().await.get::<ResourceEntry<Model>>().cloned() {
+        if let Some(model) = ctx
+            .extensions()
+            .await
+            .get::<ResourceEntry<Model>>()
+            .cloned()
+        {
             let bucket = self.bucket_for(&Self::key(&model));
             self.record_failure(&bucket);
         }

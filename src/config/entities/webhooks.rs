@@ -50,9 +50,8 @@ fn is_enabled(v: &bool) -> bool {
 }
 
 fn validate(key: &str, value: &Webhook) -> Result<(), String> {
-    let evaluation = SCHEMA_VALIDATOR.evaluate(
-        &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-    );
+    let evaluation =
+        SCHEMA_VALIDATOR.evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
     if !evaluation.flag().valid {
         return Err(format!(
             r#"JSON schema validation error on webhook "{key}": {}"#,

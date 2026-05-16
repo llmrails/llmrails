@@ -18,9 +18,8 @@ use crate::{
         types::{
             common::Usage,
             openai::responses::{
-                ResponsesApiRequest, ResponsesApiResponse, ResponsesApiStreamEvent,
-                ResponsesInput, ResponsesInputItem, ResponsesOutputContent, ResponsesOutputItem,
-                ResponsesTool,
+                ResponsesApiRequest, ResponsesApiResponse, ResponsesApiStreamEvent, ResponsesInput,
+                ResponsesInputItem, ResponsesOutputContent, ResponsesOutputItem, ResponsesTool,
             },
         },
     },
@@ -233,8 +232,7 @@ impl FormatHandlerAdapter for ResponsesAdapter {
     /// `/v1/responses` get native SSE; future response-cache replay
     /// for `/v1/responses` will use the same hook.
     fn replay_cached_chunks(response_body: &serde_json::Value) -> Option<Vec<SseEvent>> {
-        let response: ResponsesApiResponse =
-            serde_json::from_value(response_body.clone()).ok()?;
+        let response: ResponsesApiResponse = serde_json::from_value(response_body.clone()).ok()?;
         let events = build_responses_replay_events(&response);
         Some(events.iter().map(serialize_stream_event).collect())
     }
@@ -243,9 +241,7 @@ impl FormatHandlerAdapter for ResponsesAdapter {
 /// Pure event-list builder — testable without round-tripping through
 /// SseEvent. Visibility is crate-local; outside callers should go
 /// through `replay_cached_chunks`.
-fn build_responses_replay_events(
-    response: &ResponsesApiResponse,
-) -> Vec<ResponsesApiStreamEvent> {
+fn build_responses_replay_events(response: &ResponsesApiResponse) -> Vec<ResponsesApiStreamEvent> {
     let in_progress = ResponsesApiResponse {
         status: "in_progress".to_string(),
         output: Vec::new(),
@@ -386,7 +382,6 @@ fn push_output_item_replay(
     }
 }
 
-
 #[cfg(test)]
 mod replay_tests {
     use super::*;
@@ -440,9 +435,7 @@ mod replay_tests {
         resp.output = vec![ResponsesOutputItem::Message {
             id: "msg_1".into(),
             role: "assistant".into(),
-            content: vec![ResponsesOutputContent::OutputText {
-                text: "hi".into(),
-            }],
+            content: vec![ResponsesOutputContent::OutputText { text: "hi".into() }],
             status: "completed".into(),
         }];
         let events = build_responses_replay_events(&resp);
@@ -504,7 +497,10 @@ mod replay_tests {
         match &events[2] {
             ResponsesApiStreamEvent::OutputItemAdded {
                 output_index: 0,
-                item: ResponsesOutputItem::FunctionCall { arguments, status, .. },
+                item:
+                    ResponsesOutputItem::FunctionCall {
+                        arguments, status, ..
+                    },
             } => {
                 assert!(arguments.is_empty());
                 assert_eq!(status, "in_progress");
@@ -529,7 +525,10 @@ mod replay_tests {
         match &events[5] {
             ResponsesApiStreamEvent::OutputItemDone {
                 output_index: 0,
-                item: ResponsesOutputItem::FunctionCall { arguments, status, .. },
+                item:
+                    ResponsesOutputItem::FunctionCall {
+                        arguments, status, ..
+                    },
             } => {
                 assert_eq!(arguments, "{\"city\":\"SF\"}");
                 assert_eq!(status, "completed");

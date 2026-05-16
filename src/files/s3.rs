@@ -106,7 +106,9 @@ impl S3FileStore {
 
         let mut builder = aws_sdk_s3::config::Builder::from(&sdk_conf);
         if let Some(endpoint) = &cfg.endpoint_url {
-            builder = builder.endpoint_url(endpoint.clone()).force_path_style(true);
+            builder = builder
+                .endpoint_url(endpoint.clone())
+                .force_path_style(true);
         }
         let client = S3Client::from_conf(builder.build());
 
@@ -303,7 +305,9 @@ impl FileStore for S3FileStore {
                     .send()
                     .await;
                 let Ok(meta_resp) = meta_resp else { continue };
-                let Ok(coll) = meta_resp.body.collect().await else { continue };
+                let Ok(coll) = meta_resp.body.collect().await else {
+                    continue;
+                };
                 let bytes = coll.into_bytes();
                 let Ok(obj) = serde_json::from_slice::<FileObject>(&bytes) else {
                     continue;

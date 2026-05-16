@@ -60,22 +60,17 @@ impl PricingOverride {
     }
     #[inline]
     pub fn cache_read_per_token(&self) -> f64 {
-        self.cache_read_per_1m_usd
-            .unwrap_or(self.input_per_1m_usd)
-            / 1_000_000.0
+        self.cache_read_per_1m_usd.unwrap_or(self.input_per_1m_usd) / 1_000_000.0
     }
     #[inline]
     pub fn cache_write_per_token(&self) -> f64 {
-        self.cache_write_per_1m_usd
-            .unwrap_or(self.input_per_1m_usd)
-            / 1_000_000.0
+        self.cache_write_per_1m_usd.unwrap_or(self.input_per_1m_usd) / 1_000_000.0
     }
 }
 
 fn validate(key: &str, value: &PricingOverride) -> Result<(), String> {
-    let evaluation = SCHEMA_VALIDATOR.evaluate(
-        &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-    );
+    let evaluation =
+        SCHEMA_VALIDATOR.evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
     if !evaluation.flag().valid {
         return Err(format!(
             r#"JSON schema validation error on pricing override "{key}": {}"#,
@@ -96,14 +91,8 @@ static INDEX_FNS: &[IndexFn<PricingOverride>] =
 impl PricingOverridesStore {
     pub async fn new(provider: Arc<dyn ConfigProvider + Send + Sync>) -> Self {
         Self {
-            store: EntityStore::new(
-                provider,
-                "/pricing/",
-                "pricing",
-                Some(validate),
-                INDEX_FNS,
-            )
-            .await,
+            store: EntityStore::new(provider, "/pricing/", "pricing", Some(validate), INDEX_FNS)
+                .await,
         }
     }
 

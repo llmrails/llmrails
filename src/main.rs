@@ -1,6 +1,6 @@
-use llmrails::{Args, run};
 use anyhow::{Context, Result};
 use clap::Parser;
+use llmrails::{Args, run};
 
 #[tokio::main]
 async fn main() -> Result<()> {

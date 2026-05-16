@@ -41,11 +41,7 @@ impl PluginPool {
     /// Try fast-path acquire; on contention wait up to `timeout`.
     /// Returns `Err(())` to signal `Saturated` so the caller can map
     /// it onto its outcome / fail-policy.
-    pub async fn acquire(
-        &self,
-        name: &str,
-        timeout: Duration,
-    ) -> Result<OwnedSemaphorePermit, ()> {
+    pub async fn acquire(&self, name: &str, timeout: Duration) -> Result<OwnedSemaphorePermit, ()> {
         let sem = self.ensure(name);
         if let Ok(permit) = sem.clone().try_acquire_owned() {
             return Ok(permit);

@@ -27,13 +27,14 @@ use crate::utils::jsonschema::format_evaluation_error;
 
 macro_rules! schema_pair {
     ($name:ident, $path:literal) => {
-        pub static $name: LazyLock<(serde_json::Value, jsonschema::Validator)> = LazyLock::new(|| {
-            let doc: serde_json::Value = serde_json::from_str(include_str!($path))
-                .expect(concat!("Invalid JSON document for schema ", $path));
-            let validator = jsonschema::validator_for(&doc)
-                .expect(concat!("Invalid JSON schema for ", $path));
-            (doc, validator)
-        });
+        pub static $name: LazyLock<(serde_json::Value, jsonschema::Validator)> =
+            LazyLock::new(|| {
+                let doc: serde_json::Value = serde_json::from_str(include_str!($path))
+                    .expect(concat!("Invalid JSON document for schema ", $path));
+                let validator = jsonschema::validator_for(&doc)
+                    .expect(concat!("Invalid JSON schema for ", $path));
+                (doc, validator)
+            });
     };
 }
 
@@ -178,8 +179,7 @@ fn make_validate<T: Serialize>(
 // ── Stores ─────────────────────────────────────────────────────────────────
 
 static TEAMS_INDEX: &[IndexFn<Team>] = &[("by_name", |v: &Team| Some(v.name.clone()))];
-static CUSTOMERS_INDEX: &[IndexFn<Customer>] =
-    &[("by_name", |v: &Customer| Some(v.name.clone()))];
+static CUSTOMERS_INDEX: &[IndexFn<Customer>] = &[("by_name", |v: &Customer| Some(v.name.clone()))];
 static BUSINESS_UNITS_INDEX: &[IndexFn<BusinessUnit>] =
     &[("by_name", |v: &BusinessUnit| Some(v.name.clone()))];
 static ACCESS_PROFILES_INDEX: &[IndexFn<AccessProfile>] =
@@ -197,9 +197,9 @@ macro_rules! make_store {
                 let validator = {
                     let v = make_validate::<$entity>($label, &$schema);
                     fn boxed(key: &str, value: &$entity) -> Result<(), String> {
-                        let evaluation = $schema.1.evaluate(
-                            &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-                        );
+                        let evaluation = $schema
+                            .1
+                            .evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
                         if !evaluation.flag().valid {
                             return Err(format!(
                                 r#"JSON schema validation error on {} "{}": {}"#,
@@ -234,8 +234,7 @@ macro_rules! make_store {
 }
 
 // User uses email as its "name" index for unique lookup.
-static USER_INDEXES: &[IndexFn<User>] =
-    &[("by_email", |u: &User| Some(u.email.clone()))];
+static USER_INDEXES: &[IndexFn<User>] = &[("by_email", |u: &User| Some(u.email.clone()))];
 
 #[derive(Clone)]
 pub struct UsersStore {
@@ -245,9 +244,9 @@ pub struct UsersStore {
 impl UsersStore {
     pub async fn new(provider: Arc<dyn ConfigProvider + Send + Sync>) -> Self {
         fn validate(key: &str, value: &User) -> Result<(), String> {
-            let evaluation = USERS_SCHEMA.1.evaluate(
-                &serde_json::to_value(value).map_err(|e| format!("{e}"))?,
-            );
+            let evaluation = USERS_SCHEMA
+                .1
+                .evaluate(&serde_json::to_value(value).map_err(|e| format!("{e}"))?);
             if !evaluation.flag().valid {
                 return Err(format!(
                     r#"JSON schema validation error on user "{key}": {}"#,
@@ -273,7 +272,14 @@ impl UsersStore {
     }
 }
 
-make_store!(TeamsStore, Team, "/teams/", "teams", TEAMS_SCHEMA, TEAMS_INDEX);
+make_store!(
+    TeamsStore,
+    Team,
+    "/teams/",
+    "teams",
+    TEAMS_SCHEMA,
+    TEAMS_INDEX
+);
 make_store!(
     CustomersStore,
     Customer,

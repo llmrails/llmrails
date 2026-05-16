@@ -12,8 +12,7 @@ use axum::{
 use log::{error, warn};
 use openidconnect::core::CoreAuthenticationFlow;
 use openidconnect::{
-    AuthorizationCode, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, Scope,
-    TokenResponse,
+    AuthorizationCode, CsrfToken, Nonce, PkceCodeChallenge, PkceCodeVerifier, Scope, TokenResponse,
 };
 use serde::Deserialize;
 
@@ -164,8 +163,10 @@ async fn callback(
     let Some(id_token) = token_response.id_token() else {
         return callback_error("identity provider did not return an id_token");
     };
-    let claims = match id_token.claims(&client.id_token_verifier(), &Nonce::new(pending.nonce.clone()))
-    {
+    let claims = match id_token.claims(
+        &client.id_token_verifier(),
+        &Nonce::new(pending.nonce.clone()),
+    ) {
         Ok(c) => c,
         Err(err) => {
             warn!("id_token verification failed: {err}");
@@ -217,10 +218,8 @@ async fn callback(
             }
         }
     };
-    let groups = crate::admin::oidc::extract_groups(
-        &raw_groups_claims,
-        oidc.config.groups_claim.as_deref(),
-    );
+    let groups =
+        crate::admin::oidc::extract_groups(&raw_groups_claims, oidc.config.groups_claim.as_deref());
 
     let session = Session {
         sub: claims.subject().as_str().to_string(),
@@ -230,8 +229,11 @@ async fn callback(
     };
     let session_cookie = encode(&session, &oidc.config.session_secret);
 
-    let set_session =
-        build_set_cookie(SESSION_COOKIE_NAME, &session_cookie, DEFAULT_SESSION_TTL_SECS);
+    let set_session = build_set_cookie(
+        SESSION_COOKIE_NAME,
+        &session_cookie,
+        DEFAULT_SESSION_TTL_SECS,
+    );
     // Clear the pending cookie — we're done with it whether the
     // handshake succeeded or failed, and leaving it on the browser
     // makes replay attacks easier.
@@ -265,9 +267,7 @@ fn build_set_cookie(name: &str, value: &str, max_age_secs: i64) -> String {
     // back from the IdP via a GET; Secure so it never gets sent over
     // plaintext HTTP. Path is the admin prefix so the cookie isn't
     // attached to playground / proxy requests.
-    format!(
-        "{name}={value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={max_age_secs}"
-    )
+    format!("{name}={value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={max_age_secs}")
 }
 
 fn build_clear_cookie(name: &str) -> String {

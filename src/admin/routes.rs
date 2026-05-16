@@ -180,10 +180,19 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
     // We check the live cache first (zero-cost) and fall back to a full
     // etcd scan to catch races against just-created routes.
     for att in &route.attempts {
-        if state.resources.models.get_by_name(&att.model_name).is_some() {
+        if state
+            .resources
+            .models
+            .get_by_name(&att.model_name)
+            .is_some()
+        {
             continue;
         }
-        match state.config_provider.get_all::<crate::config::entities::Model>("/models").await {
+        match state
+            .config_provider
+            .get_all::<crate::config::entities::Model>("/models")
+            .await
+        {
             Ok(data) => {
                 if !data.iter().any(|item| item.value.name == att.model_name) {
                     return APIError::BadRequest(format!(
@@ -203,10 +212,8 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
     // catch up before treating their write as live).
     if !route.mcp_tool_groups.is_empty() {
         let groups = state.resources.mcp_tool_groups.list();
-        let known: std::collections::HashSet<&str> = groups
-            .values()
-            .map(|g| g.name.as_str())
-            .collect();
+        let known: std::collections::HashSet<&str> =
+            groups.values().map(|g| g.name.as_str()).collect();
         for name in &route.mcp_tool_groups {
             if !known.contains(name.as_str()) {
                 return APIError::BadRequest(format!(

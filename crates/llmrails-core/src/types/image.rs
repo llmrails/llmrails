@@ -177,7 +177,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(resp.data.len(), 1);
-        assert_eq!(resp.data[0].url.as_deref(), Some("https://cdn.example/i.png"));
+        assert_eq!(
+            resp.data[0].url.as_deref(),
+            Some("https://cdn.example/i.png")
+        );
         assert!(resp.usage.is_none());
     }
 

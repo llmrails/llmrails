@@ -75,10 +75,7 @@ impl Principal {
     /// Construct a principal for a static admin key. Subject is a
     /// short fingerprint of the raw key so the audit log can
     /// identify which configured key was used without leaking it.
-    pub fn from_static_admin_key(
-        key_subject: String,
-        access_profile_name: Option<String>,
-    ) -> Self {
+    pub fn from_static_admin_key(key_subject: String, access_profile_name: Option<String>) -> Self {
         Self {
             kind: PrincipalKind::StaticAdminKey,
             subject: key_subject,
@@ -105,10 +102,7 @@ mod tests {
 
     #[test]
     fn static_admin_key_principal_records_subject_and_profile() {
-        let p = Principal::from_static_admin_key(
-            "ak_a1b2c3".into(),
-            Some("super-admin".into()),
-        );
+        let p = Principal::from_static_admin_key("ak_a1b2c3".into(), Some("super-admin".into()));
         assert_eq!(p.kind, PrincipalKind::StaticAdminKey);
         assert_eq!(p.subject, "ak_a1b2c3");
         assert_eq!(p.access_profile_name.as_deref(), Some("super-admin"));

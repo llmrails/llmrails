@@ -47,7 +47,10 @@ use crate::{
     admin::types::AuthError,
     audit::AuditSink,
     cache::ResponseCache,
-    config::{Config, ConfigProvider, entities::{ResourceRegistry, RuntimeStore}},
+    config::{
+        Config, ConfigProvider,
+        entities::{ResourceRegistry, RuntimeStore},
+    },
     events::RingSink,
     proxy::CircuitBreakerPlugin,
     spend::SpendAggregator,
@@ -336,183 +339,190 @@ pub fn create_router(state: AppState) -> Result<Router> {
     // middleware + public-routes branch without touching the rest
     // of the construction chain.
     let admin_inner = Router::new()
-                .merge(
-                    Router::new()
-                        .route("/models", get(models::list).post(models::post))
-                        .route(
-                            "/models/{id}",
-                            get(models::get).put(models::put).delete(models::delete),
-                        ),
+        .merge(
+            Router::new()
+                .route("/models", get(models::list).post(models::post))
+                .route(
+                    "/models/{id}",
+                    get(models::get).put(models::put).delete(models::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/providers", get(providers::list).post(providers::post))
+                .route(
+                    "/providers/{id}",
+                    get(providers::get)
+                        .put(providers::put)
+                        .delete(providers::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/apikeys", get(apikeys::list).post(apikeys::post))
+                .route(
+                    "/apikeys/{id}",
+                    get(apikeys::get).put(apikeys::put).delete(apikeys::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/routes", get(routes::list).post(routes::post))
+                .route(
+                    "/routes/{id}",
+                    get(routes::get).put(routes::put).delete(routes::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/budgets", get(budgets::list).post(budgets::post))
+                .route(
+                    "/budgets/{id}",
+                    get(budgets::get).put(budgets::put).delete(budgets::delete),
+                ),
+        )
+        .merge(Router::new().route("/spend/{period}", get(spend::list)))
+        .merge(Router::new().route("/logs", get(logs::list)))
+        .merge(Router::new().route("/cache/purge", post(cache::purge)))
+        .merge(Router::new().route("/audit", get(audit::list)))
+        .merge(Router::new().route("/ratelimit/stats", get(ratelimit::list_stats)))
+        .merge(Router::new().route("/observability/summary", get(observability::summary)))
+        .merge(Router::new().route("/observability/providers", get(observability::providers)))
+        .merge(Router::new().route("/cluster/info", get(cluster::info)))
+        .merge(Router::new().route(
+            "/settings/runtime",
+            get(settings::get_runtime).put(settings::put_runtime),
+        ))
+        .merge(
+            Router::new()
+                .route(
+                    "/users",
+                    get(governance::users::list).post(governance::users::post),
                 )
-                .merge(
-                    Router::new()
-                        .route("/providers", get(providers::list).post(providers::post))
-                        .route(
-                            "/providers/{id}",
-                            get(providers::get)
-                                .put(providers::put)
-                                .delete(providers::delete),
-                        ),
+                .route(
+                    "/users/{id}",
+                    get(governance::users::get)
+                        .put(governance::users::put)
+                        .delete(governance::users::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/teams",
+                    get(governance::teams::list).post(governance::teams::post),
                 )
-                .merge(
-                    Router::new()
-                        .route("/apikeys", get(apikeys::list).post(apikeys::post))
-                        .route(
-                            "/apikeys/{id}",
-                            get(apikeys::get).put(apikeys::put).delete(apikeys::delete),
-                        ),
+                .route(
+                    "/teams/{id}",
+                    get(governance::teams::get)
+                        .put(governance::teams::put)
+                        .delete(governance::teams::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/customers",
+                    get(governance::customers::list).post(governance::customers::post),
                 )
-                .merge(
-                    Router::new()
-                        .route("/routes", get(routes::list).post(routes::post))
-                        .route(
-                            "/routes/{id}",
-                            get(routes::get).put(routes::put).delete(routes::delete),
-                        ),
+                .route(
+                    "/customers/{id}",
+                    get(governance::customers::get)
+                        .put(governance::customers::put)
+                        .delete(governance::customers::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/business_units",
+                    get(governance::business_units::list).post(governance::business_units::post),
                 )
-                .merge(
-                    Router::new()
-                        .route("/budgets", get(budgets::list).post(budgets::post))
-                        .route(
-                            "/budgets/{id}",
-                            get(budgets::get).put(budgets::put).delete(budgets::delete),
-                        ),
+                .route(
+                    "/business_units/{id}",
+                    get(governance::business_units::get)
+                        .put(governance::business_units::put)
+                        .delete(governance::business_units::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/access_profiles",
+                    get(governance::access_profiles::list).post(governance::access_profiles::post),
                 )
-                .merge(Router::new().route("/spend/{period}", get(spend::list)))
-                .merge(Router::new().route("/logs", get(logs::list)))
-                .merge(Router::new().route("/cache/purge", post(cache::purge)))
-                .merge(Router::new().route("/audit", get(audit::list)))
-                .merge(Router::new().route("/ratelimit/stats", get(ratelimit::list_stats)))
-                .merge(Router::new().route("/observability/summary", get(observability::summary)))
-                .merge(Router::new().route("/observability/providers", get(observability::providers)))
-                .merge(Router::new().route("/cluster/info", get(cluster::info)))
-                .merge(
-                    Router::new().route(
-                        "/settings/runtime",
-                        get(settings::get_runtime).put(settings::put_runtime),
-                    ),
+                .route(
+                    "/access_profiles/{id}",
+                    get(governance::access_profiles::get)
+                        .put(governance::access_profiles::put)
+                        .delete(governance::access_profiles::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/webhooks", get(webhooks::list).post(webhooks::post))
+                .route(
+                    "/webhooks/{id}",
+                    get(webhooks::get)
+                        .put(webhooks::put)
+                        .delete(webhooks::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/plugins", get(plugins::list).post(plugins::post))
+                .route(
+                    "/plugins/{id}",
+                    get(plugins::get).put(plugins::put).delete(plugins::delete),
                 )
-                .merge(
-                    Router::new()
-                        .route("/users", get(governance::users::list).post(governance::users::post))
-                        .route(
-                            "/users/{id}",
-                            get(governance::users::get)
-                                .put(governance::users::put)
-                                .delete(governance::users::delete),
-                        ),
+                .route("/plugins/{id}/upload", post(plugins::upload))
+                .route("/plugins/{id}/events", get(plugins::events))
+                .route("/plugins/{id}/test", post(plugins::test)),
+        )
+        .merge(
+            Router::new()
+                .route("/prompts", get(prompts::list).post(prompts::post))
+                .route(
+                    "/prompts/{id}",
+                    get(prompts::get).put(prompts::put).delete(prompts::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/pricing", get(pricing::list).post(pricing::post))
+                .route(
+                    "/pricing/{id}",
+                    get(pricing::get).put(pricing::put).delete(pricing::delete),
+                ),
+        )
+        .merge(
+            Router::new()
+                .route("/mcp/servers", get(mcp::list).post(mcp::post))
+                .route(
+                    "/mcp/servers/{id}",
+                    get(mcp::get).put(mcp::put).delete(mcp::delete),
                 )
-                .merge(
-                    Router::new()
-                        .route("/teams", get(governance::teams::list).post(governance::teams::post))
-                        .route(
-                            "/teams/{id}",
-                            get(governance::teams::get)
-                                .put(governance::teams::put)
-                                .delete(governance::teams::delete),
-                        ),
+                .route("/mcp/servers/{id}/tools", get(mcp::tools))
+                .route("/mcp/servers/{id}/probe", post(mcp::probe))
+                .route("/mcp/servers/{id}/invoke", post(mcp::invoke))
+                .route(
+                    "/mcp/tool-groups",
+                    get(mcp::groups_list).post(mcp::groups_post),
                 )
-                .merge(
-                    Router::new()
-                        .route(
-                            "/customers",
-                            get(governance::customers::list).post(governance::customers::post),
-                        )
-                        .route(
-                            "/customers/{id}",
-                            get(governance::customers::get)
-                                .put(governance::customers::put)
-                                .delete(governance::customers::delete),
-                        ),
+                .route(
+                    "/mcp/tool-groups/{id}",
+                    get(mcp::groups_get)
+                        .put(mcp::groups_put)
+                        .delete(mcp::groups_delete),
                 )
-                .merge(
-                    Router::new()
-                        .route(
-                            "/business_units",
-                            get(governance::business_units::list)
-                                .post(governance::business_units::post),
-                        )
-                        .route(
-                            "/business_units/{id}",
-                            get(governance::business_units::get)
-                                .put(governance::business_units::put)
-                                .delete(governance::business_units::delete),
-                        ),
-                )
-                .merge(
-                    Router::new()
-                        .route(
-                            "/access_profiles",
-                            get(governance::access_profiles::list)
-                                .post(governance::access_profiles::post),
-                        )
-                        .route(
-                            "/access_profiles/{id}",
-                            get(governance::access_profiles::get)
-                                .put(governance::access_profiles::put)
-                                .delete(governance::access_profiles::delete),
-                        ),
-                )
-                .merge(
-                    Router::new()
-                        .route("/webhooks", get(webhooks::list).post(webhooks::post))
-                        .route(
-                            "/webhooks/{id}",
-                            get(webhooks::get).put(webhooks::put).delete(webhooks::delete),
-                        ),
-                )
-                .merge(
-                    Router::new()
-                        .route("/plugins", get(plugins::list).post(plugins::post))
-                        .route(
-                            "/plugins/{id}",
-                            get(plugins::get).put(plugins::put).delete(plugins::delete),
-                        )
-                        .route("/plugins/{id}/upload", post(plugins::upload))
-                        .route("/plugins/{id}/events", get(plugins::events))
-                        .route("/plugins/{id}/test", post(plugins::test)),
-                )
-                .merge(
-                    Router::new()
-                        .route("/prompts", get(prompts::list).post(prompts::post))
-                        .route(
-                            "/prompts/{id}",
-                            get(prompts::get).put(prompts::put).delete(prompts::delete),
-                        ),
-                )
-                .merge(
-                    Router::new()
-                        .route("/pricing", get(pricing::list).post(pricing::post))
-                        .route(
-                            "/pricing/{id}",
-                            get(pricing::get).put(pricing::put).delete(pricing::delete),
-                        ),
-                )
-                .merge(
-                    Router::new()
-                        .route("/mcp/servers", get(mcp::list).post(mcp::post))
-                        .route(
-                            "/mcp/servers/{id}",
-                            get(mcp::get).put(mcp::put).delete(mcp::delete),
-                        )
-                        .route("/mcp/servers/{id}/tools", get(mcp::tools))
-                        .route("/mcp/servers/{id}/probe", post(mcp::probe))
-                        .route("/mcp/servers/{id}/invoke", post(mcp::invoke))
-                        .route(
-                            "/mcp/tool-groups",
-                            get(mcp::groups_list).post(mcp::groups_post),
-                        )
-                        .route(
-                            "/mcp/tool-groups/{id}",
-                            get(mcp::groups_get)
-                                .put(mcp::groups_put)
-                                .delete(mcp::groups_delete),
-                        )
-                        .route("/mcp/stats", get(mcp::stats))
-                        .route("/mcp/activity", get(mcp::activity)),
-                )
-                .layer(axum::middleware::from_fn_with_state(state.clone(), audit_writes))
-                .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
+                .route("/mcp/stats", get(mcp::stats))
+                .route("/mcp/activity", get(mcp::activity)),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            audit_writes,
+        ))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
 
     // OIDC: the cookie middleware wraps auth() (layers added later
     // are outermost in axum, so this runs first and may install a
@@ -541,14 +551,8 @@ pub fn create_router(state: AppState) -> Result<Router> {
             "/scim/v2",
             Router::new()
                 .route("/Users", get(scim::list_users).post(scim::create_user))
-                .route(
-                    "/Users/{id}",
-                    get(scim::get_user).delete(scim::delete_user),
-                )
-                .route(
-                    "/Groups",
-                    get(scim::list_groups).post(scim::create_group),
-                )
+                .route("/Users/{id}", get(scim::get_user).delete(scim::delete_user))
+                .route("/Groups", get(scim::list_groups).post(scim::create_group))
                 .route(
                     "/Groups/{id}",
                     get(scim::get_group).delete(scim::delete_group),
@@ -596,7 +600,8 @@ async fn auth(
     // path. The OIDC middleware is responsible for rejecting
     // invalid sessions before this layer runs; we only get here
     // when an authenticated identity is ready.
-    let principal = if let Some(existing) = req.extensions().get::<principal::Principal>().cloned() {
+    let principal = if let Some(existing) = req.extensions().get::<principal::Principal>().cloned()
+    {
         existing
     } else {
         let admin_keys = &state.config.deployment.admin.admin_key;
@@ -655,7 +660,10 @@ async fn auth(
 fn describe_request(
     method: &http::Method,
     path: &str,
-) -> Option<(crate::config::entities::PermissionResource, crate::config::entities::PermissionAction)> {
+) -> Option<(
+    crate::config::entities::PermissionResource,
+    crate::config::entities::PermissionAction,
+)> {
     use crate::config::entities::{PermissionAction, PermissionResource};
     let action = match method.as_str() {
         "GET" | "HEAD" => PermissionAction::Read,
@@ -663,7 +671,10 @@ fn describe_request(
         "DELETE" => PermissionAction::Delete,
         _ => return None,
     };
-    let tail = path.strip_prefix(PATH_PREFIX).unwrap_or(path).trim_start_matches('/');
+    let tail = path
+        .strip_prefix(PATH_PREFIX)
+        .unwrap_or(path)
+        .trim_start_matches('/');
     let head = tail.split('/').next()?;
     let resource = match head {
         "apikeys" => PermissionResource::Apikey,
@@ -706,11 +717,7 @@ fn short_id(api_key: &str) -> String {
 /// Middleware that captures audit records for writes that change
 /// state. Reads (GET) are skipped. The middleware runs after the
 /// handler so it sees the final status code.
-async fn audit_writes(
-    State(state): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Response {
+async fn audit_writes(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let uri = req.uri().clone();
     let actor = req

@@ -52,7 +52,10 @@ mod tests {
     fn hash_output_is_16_lowercase_hex_chars() {
         let h = hash_api_key_id("anything");
         assert_eq!(h.len(), 16);
-        assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            h.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
     }
 
     #[test]

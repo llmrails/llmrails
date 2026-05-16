@@ -126,8 +126,7 @@ mod tests {
                 if !*s_enabled {
                     continue;
                 }
-                let Some((_, cache)) =
-                    caches.iter().find(|(id, _)| *id == sref.server_id.as_str())
+                let Some((_, cache)) = caches.iter().find(|(id, _)| *id == sref.server_id.as_str())
                 else {
                     continue;
                 };

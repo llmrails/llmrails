@@ -94,9 +94,7 @@ impl AuditCapacity {
     fn current(&self) -> usize {
         match self {
             Self::Fixed(n) => (*n).max(1),
-            Self::Dynamic(rs) => {
-                (rs.current().logging.audit_ring_capacity as usize).max(1)
-            }
+            Self::Dynamic(rs) => (rs.current().logging.audit_ring_capacity as usize).max(1),
         }
     }
 }
@@ -162,8 +160,13 @@ mod tests {
     async fn ring_evicts_oldest() {
         let ring = AuditRing::new(3);
         for i in 0..5 {
-            ring.record(rec("admin", AuditAction::Create, &format!("/routes/r{i}"), 201))
-                .await;
+            ring.record(rec(
+                "admin",
+                AuditAction::Create,
+                &format!("/routes/r{i}"),
+                201,
+            ))
+            .await;
         }
         let snap = ring.snapshot().await;
         assert_eq!(snap.len(), 3);

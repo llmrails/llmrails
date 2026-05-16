@@ -148,7 +148,6 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{request_span_properties, response_span_properties};
-    use crate::proxy::utils::trace::policy::TelemetryPolicy;
     use crate::gateway::{
         providers::openai::OpenAIDef,
         types::{
@@ -156,6 +155,7 @@ mod tests {
             embed::{EmbeddingRequest, EmbeddingResponse},
         },
     };
+    use crate::proxy::utils::trace::policy::TelemetryPolicy;
 
     fn property_value<'a>(properties: &'a [(String, String)], key: &str) -> Option<&'a str> {
         properties
@@ -177,7 +177,12 @@ mod tests {
         let provider = OpenAIDef;
         let base_url = Url::parse("https://api.openai.com/v1").unwrap();
 
-        let properties = request_span_properties(&request, &provider, Some(&base_url), TelemetryPolicy::capture_all());
+        let properties = request_span_properties(
+            &request,
+            &provider,
+            Some(&base_url),
+            TelemetryPolicy::capture_all(),
+        );
 
         assert_eq!(
             property_value(&properties, "gen_ai.operation.name"),
@@ -270,7 +275,8 @@ mod tests {
             ..Default::default()
         };
 
-        let properties = response_span_properties(&response, &usage, TelemetryPolicy::capture_all());
+        let properties =
+            response_span_properties(&response, &usage, TelemetryPolicy::capture_all());
 
         assert_eq!(
             property_value(&properties, "gen_ai.response.model"),
@@ -320,7 +326,12 @@ mod tests {
         let provider = OpenAIDef;
         let base_url = Url::parse("https://api.openai.com/v1").unwrap();
 
-        let properties = request_span_properties(&request, &provider, Some(&base_url), TelemetryPolicy::default());
+        let properties = request_span_properties(
+            &request,
+            &provider,
+            Some(&base_url),
+            TelemetryPolicy::default(),
+        );
 
         // Identifiers + non-sensitive metadata still present.
         assert_eq!(
@@ -341,7 +352,10 @@ mod tests {
         let leaked = properties.iter().any(|(_, value)| {
             value.contains("secret prompt one") || value.contains("secret prompt two")
         });
-        assert!(!leaked, "default policy leaked embedding input into span properties");
+        assert!(
+            !leaked,
+            "default policy leaked embedding input into span properties"
+        );
     }
 
     #[test]

@@ -67,19 +67,17 @@ pub fn build_rules(
     let mut out: Vec<Box<dyn Guardrail>> = Vec::with_capacity(rules.len());
     for rule in rules {
         match rule {
-            GuardrailRule::RegexBlock { pattern, reason } => {
-                match Regex::new(pattern) {
-                    Ok(re) => out.push(Box::new(RegexBlockRule {
-                        regex: re,
-                        reason: reason.clone().unwrap_or_else(|| {
-                            format!("blocked by pattern /{pattern}/")
-                        }),
-                    })),
-                    Err(err) => log::warn!(
-                        "guardrail regex_block: invalid pattern '{pattern}' skipped — {err}",
-                    ),
+            GuardrailRule::RegexBlock { pattern, reason } => match Regex::new(pattern) {
+                Ok(re) => out.push(Box::new(RegexBlockRule {
+                    regex: re,
+                    reason: reason
+                        .clone()
+                        .unwrap_or_else(|| format!("blocked by pattern /{pattern}/")),
+                })),
+                Err(err) => {
+                    log::warn!("guardrail regex_block: invalid pattern '{pattern}' skipped — {err}",)
                 }
-            }
+            },
             GuardrailRule::PiiRedact { categories } => {
                 out.push(Box::new(PiiRedactRule::with_categories(categories)));
             }
@@ -148,10 +146,7 @@ impl Guardrail for MaxTokensRule {
 
     async fn evaluate(&self, _direction: Direction, text: &str) -> Action {
         if text.len() > self.max_bytes {
-            Action::Block(format!(
-                "content exceeds {} byte limit",
-                self.max_bytes
-            ))
+            Action::Block(format!("content exceeds {} byte limit", self.max_bytes))
         } else {
             Action::Allow
         }
@@ -187,10 +182,8 @@ static PII_PATTERNS: LazyLock<Vec<PiiPattern>> = LazyLock::new(|| {
         },
         PiiPattern {
             name: "phone",
-            regex: Regex::new(
-                r"\b(?:\+?\d{1,3}[ \-.]?)?\(?\d{3}\)?[ \-.]?\d{3}[ \-.]?\d{4}\b",
-            )
-            .unwrap(),
+            regex: Regex::new(r"\b(?:\+?\d{1,3}[ \-.]?)?\(?\d{3}\)?[ \-.]?\d{3}[ \-.]?\d{4}\b")
+                .unwrap(),
         },
         PiiPattern {
             name: "ipv4",
@@ -235,10 +228,7 @@ impl Guardrail for PiiRedactRule {
                 continue;
             }
             if pat.regex.is_match(&redacted) {
-                redacted = pat
-                    .regex
-                    .replace_all(&redacted, "[REDACTED]")
-                    .into_owned();
+                redacted = pat.regex.replace_all(&redacted, "[REDACTED]").into_owned();
                 changed = true;
             }
         }
@@ -263,18 +253,21 @@ struct OpenAiModerationRule {
 }
 
 impl OpenAiModerationRule {
-    fn build(
-        provider_id: &str,
-        resources: &ResourceRegistry,
-    ) -> Result<Self, &'static str> {
+    fn build(provider_id: &str, resources: &ResourceRegistry) -> Result<Self, &'static str> {
         let provider = resources
             .providers
             .list()
             .get(provider_id)
             .cloned()
             .ok_or("provider not found")?;
-        let base = provider.provider.api_base().ok_or("provider has no api_base")?;
-        let key = provider.provider.api_key().ok_or("provider has no api_key")?;
+        let base = provider
+            .provider
+            .api_base()
+            .ok_or("provider has no api_base")?;
+        let key = provider
+            .provider
+            .api_key()
+            .ok_or("provider has no api_key")?;
         let url = format!("{}/moderations", base.trim_end_matches('/'));
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -334,7 +327,10 @@ impl Guardrail for OpenAiModerationRule {
         };
         if let Some(results) = payload.get("results").and_then(|v| v.as_array())
             && let Some(first) = results.first()
-            && first.get("flagged").and_then(|v| v.as_bool()).unwrap_or(false)
+            && first
+                .get("flagged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
         {
             let categories = first
                 .get("categories")
@@ -375,7 +371,10 @@ mod tests {
             None,
         );
         assert_eq!(r.len(), 1);
-        match r[0].evaluate(Direction::Input, "this has secret content").await {
+        match r[0]
+            .evaluate(Direction::Input, "this has secret content")
+            .await
+        {
             Action::Block(reason) => assert_eq!(reason, "nope"),
             other => panic!("expected Block, got {other:?}"),
         }
@@ -410,10 +409,7 @@ mod tests {
 
     #[tokio::test]
     async fn pii_redact_email_default_categories() {
-        let r = build_rules(
-            &[GuardrailRule::PiiRedact { categories: vec![] }],
-            None,
-        );
+        let r = build_rules(&[GuardrailRule::PiiRedact { categories: vec![] }], None);
         match r[0]
             .evaluate(Direction::Output, "contact me at alice@example.com please")
             .await
@@ -431,7 +427,10 @@ mod tests {
             }],
             None,
         );
-        match r[0].evaluate(Direction::Output, "Customer SSN is 123-45-6789").await {
+        match r[0]
+            .evaluate(Direction::Output, "Customer SSN is 123-45-6789")
+            .await
+        {
             Action::Mask(text) => assert!(!text.contains("123-45-6789")),
             other => panic!("expected Mask, got {other:?}"),
         }
@@ -466,18 +465,12 @@ mod tests {
             Action::Block(_) => {}
             other => panic!("expected Block, got {other:?}"),
         }
-        assert_eq!(
-            r[0].evaluate(Direction::Input, "hi").await,
-            Action::Allow
-        );
+        assert_eq!(r[0].evaluate(Direction::Input, "hi").await, Action::Allow);
     }
 
     #[tokio::test]
     async fn pii_redact_no_match_is_allow() {
-        let r = build_rules(
-            &[GuardrailRule::PiiRedact { categories: vec![] }],
-            None,
-        );
+        let r = build_rules(&[GuardrailRule::PiiRedact { categories: vec![] }], None);
         assert_eq!(
             r[0].evaluate(Direction::Output, "hello world").await,
             Action::Allow

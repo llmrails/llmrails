@@ -66,8 +66,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Respo
     let data = match state.config_provider.get::<serde_json::Value>(&key).await {
         Ok(Some(d)) => d,
         Ok(None) => {
-            return APIError::NotFound(format!("Pricing override {id} not found"))
-                .into_response();
+            return APIError::NotFound(format!("Pricing override {id} not found")).into_response();
         }
         Err(err) => return APIError::from_config_error(err).into_response(),
     };
@@ -115,8 +114,7 @@ pub async fn delete(State(state): State<AppState>, Path(id): Path<String>) -> Re
     let key = format!("/pricing/{id}");
     match state.config_provider.delete(&key).await {
         Ok(deleted) if deleted > 0 => DeleteResponse { deleted, key }.into_response(),
-        Ok(_) => APIError::NotFound(format!("Pricing override {id} not found"))
-            .into_response(),
+        Ok(_) => APIError::NotFound(format!("Pricing override {id} not found")).into_response(),
         Err(err) => APIError::from_config_error(err).into_response(),
     }
 }

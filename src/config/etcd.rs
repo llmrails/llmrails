@@ -333,12 +333,9 @@ impl EtcdConfigProvider {
         let txs = Arc::new(DashMap::<String, mpsc::Sender<ConfigEvent>>::new());
         let shutdown = Arc::new(Notify::new());
         let shutdown_reconnect = Arc::new(Notify::new());
-        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> =
-            Arc::new(RwLock::new(None));
-        let supervisor_handle: Arc<Mutex<Option<JoinHandle<()>>>> =
-            Arc::new(Mutex::new(None));
-        let reconnect_handle: Arc<Mutex<Option<JoinHandle<()>>>> =
-            Arc::new(Mutex::new(None));
+        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> = Arc::new(RwLock::new(None));
+        let supervisor_handle: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+        let reconnect_handle: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
 
         match connect_result {
             Ok(client) => {
@@ -375,8 +372,7 @@ impl EtcdConfigProvider {
                 let Some(cache_dir) = config.disk_cache_dir.clone() else {
                     return Err(err);
                 };
-                match crate::config::disk_cache::load_snapshot(&cache_dir, &config.prefix)
-                {
+                match crate::config::disk_cache::load_snapshot(&cache_dir, &config.prefix) {
                     Ok(Some(_)) => {
                         log::warn!(
                             "etcd unreachable at boot; entering DEGRADED mode and serving config from disk cache at {:?}. \
@@ -395,9 +391,7 @@ impl EtcdConfigProvider {
                         Ok(Self {
                             client: client_slot,
                             prefix: config.prefix.clone(),
-                            request_timeout: Duration::from_secs(
-                                config.timeout.max(1) as u64,
-                            ),
+                            request_timeout: Duration::from_secs(config.timeout.max(1) as u64),
                             disk_cache_dir: Some(cache_dir),
                             txs,
                             shutdown,
@@ -493,10 +487,7 @@ impl EtcdConfigProvider {
     /// (writes). The etcd client is internally an `Arc`, so the
     /// `.cloned()` here is a refcount bump, not a deep copy.
     fn snapshot_client(&self) -> Option<etcd_client::Client> {
-        self.client
-            .read()
-            .ok()
-            .and_then(|g| g.as_ref().cloned())
+        self.client.read().ok().and_then(|g| g.as_ref().cloned())
     }
 
     /// Long-running task that retries [`Self::connect_client`] with
@@ -513,93 +504,88 @@ impl EtcdConfigProvider {
         shutdown_reconnect: Arc<Notify>,
         config: Config,
     ) -> JoinHandle<()> {
-        crate::utils::supervisor::spawn_panic_logged(
-            "etcd_reconnect_loop",
-            async move {
-                let mut delay = INITIAL_BACKOFF;
-                loop {
-                    // Sleep before the *next* attempt — even on the
-                    // first iteration. The boot path already burned
-                    // its own retry budget via the `backon` chain
-                    // before falling into degraded mode, so an
-                    // immediate retry here would just hit the same
-                    // failure mode without giving etcd time to come
-                    // back. Cancellable: shutdown short-circuits.
-                    tokio::select! {
-                        biased;
-                        _ = shutdown_reconnect.notified() => {
-                            debug!("etcd reconnect loop: shutdown requested before next attempt");
-                            return;
-                        }
-                        _ = sleep(delay) => {}
+        crate::utils::supervisor::spawn_panic_logged("etcd_reconnect_loop", async move {
+            let mut delay = INITIAL_BACKOFF;
+            loop {
+                // Sleep before the *next* attempt — even on the
+                // first iteration. The boot path already burned
+                // its own retry budget via the `backon` chain
+                // before falling into degraded mode, so an
+                // immediate retry here would just hit the same
+                // failure mode without giving etcd time to come
+                // back. Cancellable: shutdown short-circuits.
+                tokio::select! {
+                    biased;
+                    _ = shutdown_reconnect.notified() => {
+                        debug!("etcd reconnect loop: shutdown requested before next attempt");
+                        return;
                     }
+                    _ = sleep(delay) => {}
+                }
 
-                    // Also race the connect attempt against shutdown
-                    // — `connect_client` honours `config.timeout`,
-                    // but for typical 30s timeouts that's too long
-                    // to make the operator wait if they're tearing
-                    // the provider down mid-attempt.
-                    let connect_result = tokio::select! {
-                        biased;
-                        _ = shutdown_reconnect.notified() => {
-                            debug!("etcd reconnect loop: shutdown requested during connect");
-                            return;
-                        }
-                        r = Self::connect_client(&config) => r,
-                    };
+                // Also race the connect attempt against shutdown
+                // — `connect_client` honours `config.timeout`,
+                // but for typical 30s timeouts that's too long
+                // to make the operator wait if they're tearing
+                // the provider down mid-attempt.
+                let connect_result = tokio::select! {
+                    biased;
+                    _ = shutdown_reconnect.notified() => {
+                        debug!("etcd reconnect loop: shutdown requested during connect");
+                        return;
+                    }
+                    r = Self::connect_client(&config) => r,
+                };
 
-                    match connect_result {
-                        Ok(client) => {
-                            // Install the live client first so any
-                            // request that races in *during* the
-                            // supervisor spawn already hits the new
-                            // client rather than the stale `None`.
-                            match client_slot.write() {
-                                Ok(mut g) => *g = Some(client.clone()),
-                                Err(_) => {
-                                    error!(
-                                        "etcd reconnect: client lock poisoned; aborting reconnect loop"
-                                    );
-                                    return;
-                                }
+                match connect_result {
+                    Ok(client) => {
+                        // Install the live client first so any
+                        // request that races in *during* the
+                        // supervisor spawn already hits the new
+                        // client rather than the stale `None`.
+                        match client_slot.write() {
+                            Ok(mut g) => *g = Some(client.clone()),
+                            Err(_) => {
+                                error!(
+                                    "etcd reconnect: client lock poisoned; aborting reconnect loop"
+                                );
+                                return;
                             }
-                            let handle = Self::spawn_supervisor(
-                                client,
-                                config.prefix.clone(),
-                                txs.clone(),
-                                shutdown_supervisor.clone(),
-                            );
-                            *supervisor_slot.lock().await = Some(handle);
-                            // Resync any active watchers so their
-                            // consumers re-load from the now-live
-                            // etcd rather than serving stale state
-                            // captured from the disk cache.
-                            Self::broadcast(&txs, ConfigEvent::Resync).await;
-                            info!(
-                                "etcd connectivity restored; degraded mode lifted (provider live, watchers resynced)"
-                            );
-                            metrics::counter!(
-                                "llmrails_etcd_reconnect_total",
-                                "result" => "success"
-                            )
-                            .increment(1);
-                            return;
                         }
-                        Err(err) => {
-                            metrics::counter!(
-                                "llmrails_etcd_reconnect_total",
-                                "result" => "failure"
-                            )
-                            .increment(1);
-                            debug!(
-                                "etcd reconnect attempt failed: {err:#}; retry in {delay:?}"
-                            );
-                            delay = (delay * 2).min(MAX_BACKOFF);
-                        }
+                        let handle = Self::spawn_supervisor(
+                            client,
+                            config.prefix.clone(),
+                            txs.clone(),
+                            shutdown_supervisor.clone(),
+                        );
+                        *supervisor_slot.lock().await = Some(handle);
+                        // Resync any active watchers so their
+                        // consumers re-load from the now-live
+                        // etcd rather than serving stale state
+                        // captured from the disk cache.
+                        Self::broadcast(&txs, ConfigEvent::Resync).await;
+                        info!(
+                            "etcd connectivity restored; degraded mode lifted (provider live, watchers resynced)"
+                        );
+                        metrics::counter!(
+                            "llmrails_etcd_reconnect_total",
+                            "result" => "success"
+                        )
+                        .increment(1);
+                        return;
+                    }
+                    Err(err) => {
+                        metrics::counter!(
+                            "llmrails_etcd_reconnect_total",
+                            "result" => "failure"
+                        )
+                        .increment(1);
+                        debug!("etcd reconnect attempt failed: {err:#}; retry in {delay:?}");
+                        delay = (delay * 2).min(MAX_BACKOFF);
                     }
                 }
-            },
-        )
+            }
+        })
     }
 
     /// Spawn the long-running supervisor task that manages the watch stream
@@ -797,14 +783,9 @@ impl ConfigProvider for EtcdConfigProvider {
         // what `save_snapshot` writes during live operation.
         let Some(mut client) = self.snapshot_client() else {
             let Some(cache_dir) = self.disk_cache_dir.as_ref() else {
-                return Err(
-                    "etcd unreachable and no disk cache configured".to_string(),
-                );
+                return Err("etcd unreachable and no disk cache configured".to_string());
             };
-            return match crate::config::disk_cache::load_snapshot(
-                cache_dir,
-                &self.prefix,
-            ) {
+            return match crate::config::disk_cache::load_snapshot(cache_dir, &self.prefix) {
                 Ok(Some(entries)) => Ok(entries
                     .into_iter()
                     .filter(|e| e.key.starts_with(&full_prefix))
@@ -852,11 +833,8 @@ impl ConfigProvider for EtcdConfigProvider {
                     }
                 }
                 if let Some(cache_dir) = self.disk_cache_dir.as_ref()
-                    && let Err(err) = crate::config::disk_cache::save_snapshot(
-                        cache_dir,
-                        &self.prefix,
-                        &snapshot,
-                    )
+                    && let Err(err) =
+                        crate::config::disk_cache::save_snapshot(cache_dir, &self.prefix, &snapshot)
                 {
                     log::warn!(
                         "failed to snapshot etcd response to disk cache at {:?}: {err:#}",
@@ -883,19 +861,17 @@ impl ConfigProvider for EtcdConfigProvider {
             let Some(cache_dir) = self.disk_cache_dir.as_ref() else {
                 return Err("etcd unreachable and no disk cache configured".to_string());
             };
-            return match crate::config::disk_cache::load_snapshot(
-                cache_dir,
-                &self.prefix,
-            ) {
+            return match crate::config::disk_cache::load_snapshot(cache_dir, &self.prefix) {
                 Ok(Some(entries)) => {
-                    let found = entries.into_iter().find(|e| e.key == full_key).map(|e| {
-                        GetEntry {
+                    let found = entries
+                        .into_iter()
+                        .find(|e| e.key == full_key)
+                        .map(|e| GetEntry {
                             key: key.to_string(),
                             value: e.value,
                             create_revision: e.create_revision,
                             mod_revision: e.mod_revision,
-                        }
-                    });
+                        });
                     Ok(found)
                 }
                 Ok(None) => Ok(None),
@@ -927,9 +903,7 @@ impl ConfigProvider for EtcdConfigProvider {
 
     async fn put_raw(&self, key: &str, value: Vec<u8>) -> Result<PutEntry<Vec<u8>>, String> {
         let Some(mut client) = self.snapshot_client() else {
-            return Err(format!(
-                "{DEGRADED_WRITE_ERROR_PREFIX}; cannot write {key}"
-            ));
+            return Err(format!("{DEGRADED_WRITE_ERROR_PREFIX}; cannot write {key}"));
         };
         let full_key = format!("{}{}", self.prefix, key);
 
@@ -1025,10 +999,7 @@ impl ConfigProvider for EtcdConfigProvider {
     fn is_degraded(&self) -> bool {
         // Poisoned lock → treat as degraded so callers fall through
         // to the disk-cache path rather than panicking.
-        self.client
-            .read()
-            .map(|g| g.is_none())
-            .unwrap_or(true)
+        self.client.read().map(|g| g.is_none()).unwrap_or(true)
     }
 
     fn snapshot_age_secs(&self) -> Option<u64> {
@@ -1411,10 +1382,8 @@ mod tests {
 
     #[tokio::test]
     async fn reconnect_loop_exits_on_shutdown_signal() {
-        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> =
-            Arc::new(RwLock::new(None));
-        let supervisor_slot: Arc<Mutex<Option<JoinHandle<()>>>> =
-            Arc::new(Mutex::new(None));
+        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> = Arc::new(RwLock::new(None));
+        let supervisor_slot: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let txs = Arc::new(DashMap::new());
         let shutdown_supervisor = Arc::new(Notify::new());
         let shutdown_reconnect = Arc::new(Notify::new());
@@ -1452,10 +1421,8 @@ mod tests {
         // client slot is never partially populated. Concurrent
         // admin reads must keep seeing degraded mode (`None`) until
         // a connect actually succeeds.
-        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> =
-            Arc::new(RwLock::new(None));
-        let supervisor_slot: Arc<Mutex<Option<JoinHandle<()>>>> =
-            Arc::new(Mutex::new(None));
+        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> = Arc::new(RwLock::new(None));
+        let supervisor_slot: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let txs = Arc::new(DashMap::new());
         let shutdown_supervisor = Arc::new(Notify::new());
         let shutdown_reconnect = Arc::new(Notify::new());

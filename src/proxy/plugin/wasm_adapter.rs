@@ -17,13 +17,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use llmrails_plugin_wasm::{
-    PluginPipeline, PluginSource, PluginSpec, RequestEnvelope, Rejection,
-};
 use anyhow::Context as _;
 use async_trait::async_trait;
 use base64::Engine as _;
 use http::HeaderMap;
+use llmrails_plugin_wasm::{PluginPipeline, PluginSource, PluginSpec, Rejection, RequestEnvelope};
 use thiserror::Error;
 use tokio::task::JoinHandle;
 
@@ -85,10 +83,7 @@ impl Plugin for WasmPluginAdapter {
         "wasm_plugins"
     }
 
-    async fn on_request_received(
-        &self,
-        ctx: &mut RequestContext,
-    ) -> Result<(), PluginRejection> {
+    async fn on_request_received(&self, ctx: &mut RequestContext) -> Result<(), PluginRejection> {
         let meta = {
             let ext = ctx.extensions().await;
             ext.get::<ProxyRequestMeta>().cloned()
@@ -142,11 +137,7 @@ impl Plugin for WasmPluginAdapter {
         Ok(())
     }
 
-    async fn inject_response_headers(
-        &self,
-        ctx: &mut RequestContext,
-        headers: &mut HeaderMap,
-    ) {
+    async fn inject_response_headers(&self, ctx: &mut RequestContext, headers: &mut HeaderMap) {
         let pending = {
             let mut ext = ctx.extensions_mut().await;
             ext.remove::<PendingResponseHeaders>()
@@ -188,9 +179,9 @@ pub enum SpecTranslationError {
 pub fn entity_to_spec(entity: &PluginEntity) -> Result<PluginSpec, SpecTranslationError> {
     use crate::config::entities::plugins::PluginSource as EntitySource;
     let source = match &entity.source {
-        EntitySource::Bytes { bytes_base64 } => PluginSource::Bytes(
-            base64::engine::general_purpose::STANDARD.decode(bytes_base64)?,
-        ),
+        EntitySource::Bytes { bytes_base64 } => {
+            PluginSource::Bytes(base64::engine::general_purpose::STANDARD.decode(bytes_base64)?)
+        }
         EntitySource::Url { url, sha256 } => PluginSource::Url {
             url: url.clone(),
             sha256: match sha256 {

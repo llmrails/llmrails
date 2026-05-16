@@ -62,8 +62,7 @@ pub async fn run_concurrency_check<T: HasRateLimit>(
     let max_concurrent = rate_limit.request_concurrency?;
     // Slice the concurrency budget across the live pod set the same
     // way RPM/TPM are sliced. Single-pod deployments are unaffected.
-    let sliced =
-        crate::proxy::plugin::rate_limit::cluster::slice(max_concurrent);
+    let sliced = crate::proxy::plugin::rate_limit::cluster::slice(max_concurrent);
     let key = entity.rate_limit_key(RateLimitMetric::Concurrency);
     let limiter = get_concurrency_limiter();
     Some(limiter.try_acquire(&key, sliced).await)

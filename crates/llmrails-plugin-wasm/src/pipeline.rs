@@ -237,10 +237,7 @@ impl PluginPipeline {
         name: &str,
         envelope: &RequestEnvelope<'_>,
     ) -> Option<TestInvokeReport> {
-        let entry = self
-            .plugins
-            .get(name)
-            .map(|slot| slot.load_full())?;
+        let entry = self.plugins.get(name).map(|slot| slot.load_full())?;
         if !entry.spec.enabled {
             return Some(TestInvokeReport {
                 decision: Decision::Continue,
@@ -325,16 +322,14 @@ impl PluginPipeline {
         let blocking = tokio::task::spawn_blocking(move || {
             invoke_once(&engine, &module, &cfg, epoch_ticks, hook, &input)
         });
-        let result = match tokio::time::timeout(
-            timeout + std::time::Duration::from_millis(10),
-            blocking,
-        )
-        .await
-        {
-            Ok(Ok(r)) => r,
-            Ok(Err(_join)) => Err(crate::invoke::InvokeError::Trap("worker join".into())),
-            Err(_elapsed) => Err(crate::invoke::InvokeError::Timeout),
-        };
+        let result =
+            match tokio::time::timeout(timeout + std::time::Duration::from_millis(10), blocking)
+                .await
+            {
+                Ok(Ok(r)) => r,
+                Ok(Err(_join)) => Err(crate::invoke::InvokeError::Trap("worker join".into())),
+                Err(_elapsed) => Err(crate::invoke::InvokeError::Timeout),
+            };
         drop(permit);
         report_from(result, start)
     }
@@ -485,6 +480,10 @@ mod tests {
         }
         let events = p.events("ok");
         assert_eq!(events.len(), 3);
-        assert!(events.iter().all(|e| matches!(e.outcome, PluginOutcome::Ok)));
+        assert!(
+            events
+                .iter()
+                .all(|e| matches!(e.outcome, PluginOutcome::Ok))
+        );
     }
 }

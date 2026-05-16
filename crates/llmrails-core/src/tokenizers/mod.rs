@@ -28,7 +28,7 @@
 pub mod anthropic;
 pub mod tiktoken;
 
-use crate::types::openai::{ChatMessage, MessageContent, ContentPart};
+use crate::types::openai::{ChatMessage, ContentPart, MessageContent};
 
 /// A simple message view that both the OpenAI and Anthropic message
 /// shapes can flatten into. Tokenizers count over `&[MessageView]`
@@ -113,24 +113,10 @@ pub(crate) fn flatten_openai_message_content(content: Option<&MessageContent>) -
 /// (`"openai"`, `"anthropic"`, `"deepseek"`, etc — see
 /// `ProviderConfig::provider_type`). `model` is the upstream model
 /// string sent on the wire.
-pub fn for_provider_and_model(
-    provider_type: &str,
-    model: &str,
-) -> Box<dyn Tokenizer> {
+pub fn for_provider_and_model(provider_type: &str, model: &str) -> Box<dyn Tokenizer> {
     match provider_type {
-        "openai"
-        | "azure"
-        | "deepseek"
-        | "openrouter"
-        | "groq"
-        | "mistral"
-        | "moonshot"
-        | "modelscope"
-        | "siliconflow"
-        | "stepfun"
-        | "fireworks"
-        | "openai-compatible"
-        | "xai"
+        "openai" | "azure" | "deepseek" | "openrouter" | "groq" | "mistral" | "moonshot"
+        | "modelscope" | "siliconflow" | "stepfun" | "fireworks" | "openai-compatible" | "xai"
         | "cohere" => Box::new(tiktoken::TiktokenTokenizer::for_model(model)),
         "anthropic" | "bedrock" => Box::new(anthropic::AnthropicHeuristicTokenizer::new()),
         _ => Box::new(anthropic::AnthropicHeuristicTokenizer::new()),
@@ -171,14 +157,18 @@ mod tests {
     #[test]
     fn flatten_multipart_concatenates_text_drops_images() {
         let content = MessageContent::Parts(vec![
-            ContentPart::Text { text: "look".into() },
+            ContentPart::Text {
+                text: "look".into(),
+            },
             ContentPart::ImageUrl {
                 image_url: ImageUrl {
                     url: "https://example.com/cat.jpg".into(),
                     detail: None,
                 },
             },
-            ContentPart::Text { text: "at this".into() },
+            ContentPart::Text {
+                text: "at this".into(),
+            },
         ]);
         let flat = flatten_openai_message_content(Some(&content));
         assert_eq!(flat, "look at this");

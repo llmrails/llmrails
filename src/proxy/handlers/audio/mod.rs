@@ -73,9 +73,7 @@ pub async fn translations(
     audio_multipart_inner(state, request_ctx, multipart, true).await
 }
 
-async fn parse_multipart(
-    mut multipart: Multipart,
-) -> Result<AudioMultipartRequest, AudioError> {
+async fn parse_multipart(mut multipart: Multipart) -> Result<AudioMultipartRequest, AudioError> {
     let mut fields: Vec<(String, String)> = Vec::new();
     let mut file: Option<AudioFileBlob> = None;
     while let Some(field) = multipart
@@ -116,7 +114,9 @@ async fn parse_multipart(
 // any fallible helper. This function is called once per request on
 // a multipart-only path; the size cost is acceptable.
 #[allow(clippy::result_large_err)]
-fn build_transcription_request(parsed: &AudioMultipartRequest) -> Result<AudioTranscriptionRequest, AudioError> {
+fn build_transcription_request(
+    parsed: &AudioMultipartRequest,
+) -> Result<AudioTranscriptionRequest, AudioError> {
     let mut model: Option<String> = None;
     let mut language: Option<String> = None;
     let mut prompt: Option<String> = None;
@@ -148,7 +148,11 @@ fn build_transcription_request(parsed: &AudioMultipartRequest) -> Result<AudioTr
         } else {
             Some(timestamp_granularities)
         },
-        include: if include.is_empty() { None } else { Some(include) },
+        include: if include.is_empty() {
+            None
+        } else {
+            Some(include)
+        },
     })
 }
 
@@ -401,7 +405,9 @@ pub async fn speech(
                     if let Some(primary) = resolved.attempts.first() {
                         prepare_attempt_context(&mut request_ctx, primary).await;
                     }
-                    plugins.post_upstream(&mut request_ctx, &hit.usage, false).await;
+                    plugins
+                        .post_upstream(&mut request_ctx, &hit.usage, false)
+                        .await;
                     let mut resp = Response::builder()
                         .status(200)
                         .header(CONTENT_TYPE, binary.content_type.clone())
@@ -469,7 +475,10 @@ pub async fn speech(
 
         let upstream_call_start = std::time::Instant::now();
         let (response, span) = (WithSpan {
-            inner: maybe_timeout(timeout, gateway.audio_speech(&request_data, &provider_instance)),
+            inner: maybe_timeout(
+                timeout,
+                gateway.audio_speech(&request_data, &provider_instance),
+            ),
             span: Some(span),
         })
         .await;

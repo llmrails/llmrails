@@ -31,7 +31,11 @@ pub const OPENAPI_TAG: &str = "Webhooks";
     responses((status = 200, description = "list", body = ListResponse<ItemResponse<Webhook>>))
 )]
 pub async fn list(State(state): State<AppState>) -> Response {
-    let data = match state.config_provider.get_all::<serde_json::Value>("/webhooks").await {
+    let data = match state
+        .config_provider
+        .get_all::<serde_json::Value>("/webhooks")
+        .await
+    {
         Ok(d) => d,
         Err(err) => return APIError::from_config_error(err).into_response(),
     };

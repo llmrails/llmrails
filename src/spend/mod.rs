@@ -307,12 +307,7 @@ impl SpendAggregator {
     /// Install/replace a peer pod's snapshot. Called by the watch
     /// task on every Put event. Storing as Arc keeps the read path
     /// cheap.
-    pub fn replace_peer(
-        &self,
-        pod_id: String,
-        last_synced_unix: u64,
-        snapshot: PodSpendSnapshot,
-    ) {
+    pub fn replace_peer(&self, pod_id: String, last_synced_unix: u64, snapshot: PodSpendSnapshot) {
         self.peers.insert(
             pod_id,
             std::sync::Arc::new(PeerEntry {
@@ -348,11 +343,7 @@ impl SpendAggregator {
     /// Aggregated cluster-wide snapshot. Sums local + every peer
     /// bucket for the requested period. Used by /admin/spend so the
     /// UI shows true totals not just this pod's share.
-    pub fn snapshot_aggregated(
-        &self,
-        period: Period,
-        at: SystemTime,
-    ) -> Vec<ScopeSpend> {
+    pub fn snapshot_aggregated(&self, period: Period, at: SystemTime) -> Vec<ScopeSpend> {
         let prefix = format!(
             "{}|{}|",
             match period {
@@ -503,9 +494,7 @@ mod tests {
         agg.record(ScopeKind::Key, "k1", 0.50, 100, 50, at);
         agg.record(ScopeKind::Key, "k1", 0.25, 50, 25, at);
 
-        assert!(
-            (agg.cost_in_period(Period::Daily, ScopeKind::Key, "k1", at) - 0.75).abs() < 1e-9
-        );
+        assert!((agg.cost_in_period(Period::Daily, ScopeKind::Key, "k1", at) - 0.75).abs() < 1e-9);
         assert!(
             (agg.cost_in_period(Period::Monthly, ScopeKind::Key, "k1", at) - 0.75).abs() < 1e-9
         );
@@ -553,8 +542,7 @@ mod tests {
         );
         // Both within May 2026 → monthly bucket sums them.
         assert!(
-            (agg.cost_in_period(Period::Monthly, ScopeKind::Key, "k1", monday) - 3.00).abs()
-                < 1e-9,
+            (agg.cost_in_period(Period::Monthly, ScopeKind::Key, "k1", monday) - 3.00).abs() < 1e-9,
         );
     }
 

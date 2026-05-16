@@ -412,8 +412,8 @@ impl Gateway {
         if bytes.is_empty() {
             return Ok((status, Value::Null));
         }
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| GatewayError::Transform(e.to_string()))?;
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|e| GatewayError::Transform(e.to_string()))?;
         Ok((status, value))
     }
 
@@ -455,9 +455,7 @@ impl Gateway {
             reqwest::multipart::Part::bytes(image.bytes.to_vec())
                 .file_name(image.filename.clone())
                 .mime_str(&image.content_type)
-                .map_err(|e| {
-                    GatewayError::Validation(format!("invalid image mime type: {e}"))
-                })?,
+                .map_err(|e| GatewayError::Validation(format!("invalid image mime type: {e}")))?,
         );
         if let Some(mask) = mask {
             form = form.part(
@@ -532,9 +530,7 @@ impl Gateway {
             reqwest::multipart::Part::bytes(image.bytes.to_vec())
                 .file_name(image.filename.clone())
                 .mime_str(&image.content_type)
-                .map_err(|e| {
-                    GatewayError::Validation(format!("invalid image mime type: {e}"))
-                })?,
+                .map_err(|e| GatewayError::Validation(format!("invalid image mime type: {e}")))?,
         );
 
         let client = self.client_for(instance);
@@ -578,11 +574,13 @@ impl Gateway {
         translate: bool,
         instance: &ProviderInstance,
     ) -> Result<Value> {
-        let transform = instance.def.as_audio_transform().ok_or_else(|| {
-            GatewayError::AudioNotSupported {
-                provider: instance.def.name().to_string(),
-            }
-        })?;
+        let transform =
+            instance
+                .def
+                .as_audio_transform()
+                .ok_or_else(|| GatewayError::AudioNotSupported {
+                    provider: instance.def.name().to_string(),
+                })?;
 
         let endpoint_path = if translate {
             transform.audio_translations_endpoint_path(&request.model)
@@ -609,14 +607,17 @@ impl Gateway {
 
         let client = self.client_for(instance);
         let req = client
-            .request(Method::POST, reqwest::Url::parse(&url).map_err(|e| {
-                GatewayError::Validation(format!(
-                    "provider {} produced invalid request url {}: {}",
-                    instance.def.name(),
-                    url,
-                    e
-                ))
-            })?)
+            .request(
+                Method::POST,
+                reqwest::Url::parse(&url).map_err(|e| {
+                    GatewayError::Validation(format!(
+                        "provider {} produced invalid request url {}: {}",
+                        instance.def.name(),
+                        url,
+                        e
+                    ))
+                })?,
+            )
             .headers(headers)
             .headers(fastrace_reqwest::traceparent_headers())
             .multipart(form)
@@ -656,11 +657,13 @@ impl Gateway {
         request: &crate::types::audio::AudioSpeechRequest,
         instance: &ProviderInstance,
     ) -> Result<crate::types::audio::AudioSpeechResponse> {
-        let transform = instance.def.as_audio_transform().ok_or_else(|| {
-            GatewayError::AudioNotSupported {
-                provider: instance.def.name().to_string(),
-            }
-        })?;
+        let transform =
+            instance
+                .def
+                .as_audio_transform()
+                .ok_or_else(|| GatewayError::AudioNotSupported {
+                    provider: instance.def.name().to_string(),
+                })?;
 
         let endpoint_path = transform.audio_speech_endpoint_path(&request.model);
         let base_url = instance.effective_base_url()?;
@@ -3025,28 +3028,26 @@ mod tests {
         let observed = observed_traceparent.clone();
         let router = Router::new().route(
             "/v1/chat/completions",
-            post(
-                move |headers: http::HeaderMap, Json(_): Json<Value>| {
-                    let observed = observed.clone();
-                    async move {
-                        *observed.lock().await = headers
-                            .get("traceparent")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_string);
-                        Json(json!({
-                            "id": "chatcmpl-1",
-                            "object": "chat.completion",
-                            "created": 0,
-                            "model": "gpt-test",
-                            "choices": [{
-                                "index": 0,
-                                "message": {"role": "assistant", "content": "ok"},
-                                "finish_reason": "stop"
-                            }]
-                        }))
-                    }
-                },
-            ),
+            post(move |headers: http::HeaderMap, Json(_): Json<Value>| {
+                let observed = observed.clone();
+                async move {
+                    *observed.lock().await = headers
+                        .get("traceparent")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    Json(json!({
+                        "id": "chatcmpl-1",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": "gpt-test",
+                        "choices": [{
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "ok"},
+                            "finish_reason": "stop"
+                        }]
+                    }))
+                }
+            }),
         );
         let (base_url, server) = spawn_server(router).await;
 

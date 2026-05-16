@@ -138,7 +138,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(resp.text, "hello world");
-        assert_eq!(resp.extra.get("language").and_then(|v| v.as_str()), Some("english"));
+        assert_eq!(
+            resp.extra.get("language").and_then(|v| v.as_str()),
+            Some("english")
+        );
         assert!(resp.extra.contains_key("segments"));
         let back = serde_json::to_value(&resp).unwrap();
         assert_eq!(back["language"], "english");

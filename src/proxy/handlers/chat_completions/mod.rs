@@ -287,8 +287,7 @@ mod error_event_tests {
     use crate::gateway::error::GatewayError;
 
     fn parse(error: &GatewayError) -> Value {
-        serde_json::from_str(&chat_completion_error_payload(error))
-            .expect("payload is valid JSON")
+        serde_json::from_str(&chat_completion_error_payload(error)).expect("payload is valid JSON")
     }
 
     #[test]
@@ -305,14 +304,19 @@ mod error_event_tests {
         // Shape: error.{message, type, code, param}. No top-level keys
         // besides `error`. Param is explicitly null to match upstream
         // OpenAI behaviour when the failure doesn't pin to one field.
-        assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["error"]);
+        assert_eq!(
+            v.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["error"]
+        );
         assert_eq!(envelope["type"], "upstream_server_error");
         assert_eq!(envelope["code"], "upstream_server_error");
         assert_eq!(envelope["param"], Value::Null);
-        assert!(envelope["message"]
-            .as_str()
-            .unwrap()
-            .contains("upstream went away"));
+        assert!(
+            envelope["message"]
+                .as_str()
+                .unwrap()
+                .contains("upstream went away")
+        );
     }
 
     #[test]
@@ -334,9 +338,11 @@ mod error_event_tests {
         let err = GatewayError::Stream("disconnected mid-frame".into());
         let v = parse(&err);
         assert_eq!(v["error"]["type"], "stream");
-        assert!(v["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("disconnected mid-frame"));
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("disconnected mid-frame")
+        );
     }
 }

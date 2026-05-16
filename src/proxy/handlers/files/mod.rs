@@ -150,7 +150,11 @@ pub enum FilesError {
     #[error("store error: {0}")]
     Store(#[from] FileStoreError),
     #[error("files quota exceeded: used {used}/{limit} bytes, request would push to {attempted}")]
-    QuotaExceeded { used: u64, attempted: u64, limit: u64 },
+    QuotaExceeded {
+        used: u64,
+        attempted: u64,
+        limit: u64,
+    },
 }
 
 impl IntoResponse for FilesError {
@@ -178,7 +182,11 @@ impl IntoResponse for FilesError {
                 })),
             )
                 .into_response(),
-            FilesError::QuotaExceeded { used, attempted, limit } => (
+            FilesError::QuotaExceeded {
+                used,
+                attempted,
+                limit,
+            } => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Json(serde_json::json!({
                     "error": {

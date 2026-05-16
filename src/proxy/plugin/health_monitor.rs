@@ -68,9 +68,9 @@ pub fn spawn(
         async move {
             loop {
                 let cadence = match &runtime {
-                    Some(rs) => Duration::from_secs(
-                        rs.current().operations.health_probe_interval_secs,
-                    ),
+                    Some(rs) => {
+                        Duration::from_secs(rs.current().operations.health_probe_interval_secs)
+                    }
                     None => interval_dur,
                 };
                 tokio::time::sleep(cadence).await;
@@ -90,9 +90,7 @@ pub fn spawn(
                             prober = probe.prober_name(),
                         );
                         if !status.is_usable() {
-                            warn!(
-                                "provider {provider_id} reported as {status} — opening circuit",
-                            );
+                            warn!("provider {provider_id} reported as {status} — opening circuit",);
                         }
                         // Edge-triggered webhook: fire on transitions only,
                         // not every tick. Considers `prior` (the previous

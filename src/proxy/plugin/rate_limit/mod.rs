@@ -21,7 +21,10 @@ mod peek {
     //! Read-only snapshots of the live limiters for the admin stats
     //! endpoint. Never mutates state.
 
-    use super::{concurrent::get_concurrency_limiter, ratelimit::{RateLimitRule, get_rate_limiter}};
+    use super::{
+        concurrent::get_concurrency_limiter,
+        ratelimit::{RateLimitRule, get_rate_limiter},
+    };
 
     #[derive(Debug, Clone, Copy)]
     pub struct PeekInfo {
@@ -47,7 +50,10 @@ mod peek {
             // Internal error or "exceeded" both report 0 remaining;
             // we never want this endpoint to fail because the limiter
             // disagrees with the configured limit during a brief race.
-            Err(_) => PeekInfo { limit, remaining: 0 },
+            Err(_) => PeekInfo {
+                limit,
+                remaining: 0,
+            },
         }
     }
 
@@ -75,10 +81,7 @@ use ratelimit::{
 };
 use thiserror::Error;
 
-use crate::{
-    config::entities::types::RateLimitMetric,
-    utils::metrics::RATELIMIT_THROTTLED_KEY,
-};
+use crate::{config::entities::types::RateLimitMetric, utils::metrics::RATELIMIT_THROTTLED_KEY};
 
 use crate::{
     config::entities::{ApiKey, Model, ResourceEntry},
@@ -154,8 +157,7 @@ impl Plugin for RateLimitPlugin {
                 Err((metric, error)) => {
                     record_throttle("apikey", metric_label(&metric));
                     return Err(RateLimitError::Raw(
-                        RateLimitResponse::new(api_key.id.clone(), metric, error)
-                            .into_response(),
+                        RateLimitResponse::new(api_key.id.clone(), metric, error).into_response(),
                     )
                     .into());
                 }
@@ -213,8 +215,7 @@ impl Plugin for RateLimitPlugin {
                     Some(Err(error)) => {
                         record_throttle("model", "concurrency");
                         return Err(RateLimitError::Raw(
-                            ConcurrencyLimitResponse::new(model.id.clone(), error)
-                                .into_response(),
+                            ConcurrencyLimitResponse::new(model.id.clone(), error).into_response(),
                         )
                         .into());
                     }
@@ -229,12 +230,7 @@ impl Plugin for RateLimitPlugin {
         Ok(())
     }
 
-    async fn post_upstream(
-        &self,
-        ctx: &mut RequestContext,
-        usage: &Usage,
-        _streamed: bool,
-    ) {
+    async fn post_upstream(&self, ctx: &mut RequestContext, usage: &Usage, _streamed: bool) {
         let Some(total_tokens) = usage.resolved_total_tokens().map(u64::from) else {
             error!("Rate limit post_check: usage.total_tokens is missing");
             return;
@@ -242,11 +238,7 @@ impl Plugin for RateLimitPlugin {
         run_post_check(ctx, total_tokens).await;
     }
 
-    async fn inject_response_headers(
-        &self,
-        ctx: &mut RequestContext,
-        headers: &mut HeaderMap,
-    ) {
+    async fn inject_response_headers(&self, ctx: &mut RequestContext, headers: &mut HeaderMap) {
         let mut guard = ctx.extensions_mut().await;
         if let Some(state) = guard.get_mut::<RateLimitState>() {
             state.add_headers(headers);
@@ -296,8 +288,7 @@ async fn pre_check_cost(ctx: &RequestContext) -> u64 {
     else {
         return 1;
     };
-    u64::from(estimate.prompt_tokens)
-        + u64::from(estimate.max_completion_tokens.unwrap_or(0))
+    u64::from(estimate.prompt_tokens) + u64::from(estimate.max_completion_tokens.unwrap_or(0))
 }
 
 async fn run_post_check(ctx: &mut RequestContext, total_tokens: u64) {

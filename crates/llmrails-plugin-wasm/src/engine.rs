@@ -40,8 +40,8 @@ impl EngineHandle {
         // wasmtime 43 stopped re-exporting anyhow's `Error`; its own
         // `wasmtime::Error` doesn't satisfy `anyhow::Context` directly.
         // Map → anyhow first, then add the context note.
-        let engine = Engine::new(&cfg)
-            .map_err(|e| anyhow::anyhow!("create wasmtime engine: {e}"))?;
+        let engine =
+            Engine::new(&cfg).map_err(|e| anyhow::anyhow!("create wasmtime engine: {e}"))?;
         let ticker_engine = engine.clone();
         let ticker = tokio::spawn(async move {
             let mut iv = tokio::time::interval(tick);

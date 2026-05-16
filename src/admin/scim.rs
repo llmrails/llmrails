@@ -154,10 +154,7 @@ fn team_to_scim(id: &str, team: &crate::config::entities::Team) -> ScimGroupOut 
 
 pub async fn list_users(State(state): State<AppState>) -> Response {
     let snapshot = state.resources.users.list();
-    let resources: Vec<ScimUserOut> = snapshot
-        .iter()
-        .map(|(id, e)| user_to_scim(id, e))
-        .collect();
+    let resources: Vec<ScimUserOut> = snapshot.iter().map(|(id, e)| user_to_scim(id, e)).collect();
     Json(ScimList {
         schemas: [LIST_SCHEMA],
         total_results: resources.len(),
@@ -176,7 +173,9 @@ pub async fn get_user(State(state): State<AppState>, Path(id): Path<String>) -> 
 pub async fn create_user(State(state): State<AppState>, body: Bytes) -> Response {
     let scim: ScimUserIn = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(err) => return APIError::BadRequest(format!("invalid scim user: {err}")).into_response(),
+        Err(err) => {
+            return APIError::BadRequest(format!("invalid scim user: {err}")).into_response();
+        }
     };
     let user = crate::config::entities::User {
         email: scim.user_name.clone(),
@@ -212,10 +211,7 @@ pub async fn delete_user(State(state): State<AppState>, Path(id): Path<String>) 
 
 pub async fn list_groups(State(state): State<AppState>) -> Response {
     let snapshot = state.resources.teams.list();
-    let resources: Vec<ScimGroupOut> = snapshot
-        .iter()
-        .map(|(id, e)| team_to_scim(id, e))
-        .collect();
+    let resources: Vec<ScimGroupOut> = snapshot.iter().map(|(id, e)| team_to_scim(id, e)).collect();
     Json(ScimList {
         schemas: [LIST_SCHEMA],
         total_results: resources.len(),
@@ -234,7 +230,9 @@ pub async fn get_group(State(state): State<AppState>, Path(id): Path<String>) ->
 pub async fn create_group(State(state): State<AppState>, body: Bytes) -> Response {
     let scim: ScimGroupIn = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(err) => return APIError::BadRequest(format!("invalid scim group: {err}")).into_response(),
+        Err(err) => {
+            return APIError::BadRequest(format!("invalid scim group: {err}")).into_response();
+        }
     };
     let team = crate::config::entities::Team {
         name: scim.display_name.clone(),

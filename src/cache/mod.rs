@@ -214,12 +214,8 @@ impl InMemoryCache {
 impl InMemoryCacheInner {
     fn evict_until_under(&mut self, limits: &CacheLimits) {
         loop {
-            let over_count = limits
-                .max_entries
-                .is_some_and(|m| self.entries.len() > m);
-            let over_bytes = limits
-                .max_total_bytes
-                .is_some_and(|m| self.total_bytes > m);
+            let over_count = limits.max_entries.is_some_and(|m| self.entries.len() > m);
+            let over_bytes = limits.max_total_bytes.is_some_and(|m| self.total_bytes > m);
             if !over_count && !over_bytes {
                 break;
             }
@@ -227,9 +223,7 @@ impl InMemoryCacheInner {
                 break;
             };
             if let Some(v) = self.entries.remove(&victim) {
-                self.total_bytes = self
-                    .total_bytes
-                    .saturating_sub(entry_bytes(&victim, &v));
+                self.total_bytes = self.total_bytes.saturating_sub(entry_bytes(&victim, &v));
                 let reason = if over_bytes { "bytes" } else { "entries" };
                 metrics::counter!(
                     "llmrails_cache_evictions_total",
@@ -261,9 +255,7 @@ impl ResponseCache for InMemoryCache {
         // strip the prior order entry so the renewed entry lives at
         // the FIFO tail.
         if let Some(old) = guard.entries.remove(&key) {
-            guard.total_bytes = guard
-                .total_bytes
-                .saturating_sub(entry_bytes(&key, &old));
+            guard.total_bytes = guard.total_bytes.saturating_sub(entry_bytes(&key, &old));
             if let Some(pos) = guard.order.iter().position(|k| k == &key) {
                 guard.order.remove(pos);
             }
@@ -288,9 +280,7 @@ impl ResponseCache for InMemoryCache {
         let mut purged = 0;
         for key in &to_remove {
             if let Some(v) = guard.entries.remove(key) {
-                guard.total_bytes = guard
-                    .total_bytes
-                    .saturating_sub(entry_bytes(key, &v));
+                guard.total_bytes = guard.total_bytes.saturating_sub(entry_bytes(key, &v));
                 purged += 1;
             }
         }
@@ -535,22 +525,13 @@ mod tests {
     async fn purge_source_only_affects_matching_entries() {
         let cache = InMemoryCache::new();
         cache
-            .store(
-                "a".into(),
-                cached(serde_json::json!({}), Some("route-1")),
-            )
+            .store("a".into(), cached(serde_json::json!({}), Some("route-1")))
             .await;
         cache
-            .store(
-                "b".into(),
-                cached(serde_json::json!({}), Some("route-2")),
-            )
+            .store("b".into(), cached(serde_json::json!({}), Some("route-2")))
             .await;
         cache
-            .store(
-                "c".into(),
-                cached(serde_json::json!({}), Some("route-1")),
-            )
+            .store("c".into(), cached(serde_json::json!({}), Some("route-1")))
             .await;
         let purged = cache.purge_source("route-1").await;
         assert_eq!(purged, 2);
@@ -675,9 +656,15 @@ mod tests {
             max_entries: Some(2),
             max_total_bytes: None,
         });
-        cache.store("a".into(), cached(serde_json::json!({"v": 1}), None)).await;
-        cache.store("b".into(), cached(serde_json::json!({"v": 2}), None)).await;
-        cache.store("c".into(), cached(serde_json::json!({"v": 3}), None)).await;
+        cache
+            .store("a".into(), cached(serde_json::json!({"v": 1}), None))
+            .await;
+        cache
+            .store("b".into(), cached(serde_json::json!({"v": 2}), None))
+            .await;
+        cache
+            .store("c".into(), cached(serde_json::json!({"v": 3}), None))
+            .await;
         assert_eq!(cache.len(), 2);
         // Oldest entry (a) is gone; b and c survive.
         assert!(cache.lookup("a").await.is_none());
@@ -692,9 +679,7 @@ mod tests {
             max_total_bytes: Some(2500),
         });
         // Each chunky ~ 1200 B (1200 "x"s + JSON framing).
-        let chunky = |label: &str| {
-            serde_json::json!({ "payload": format!("{}{}", label, "x".repeat(1200)) })
-        };
+        let chunky = |label: &str| serde_json::json!({ "payload": format!("{}{}", label, "x".repeat(1200)) });
         cache.store("a".into(), cached(chunky("A"), None)).await;
         cache.store("b".into(), cached(chunky("B"), None)).await;
         // Storing `c` (a third ~1200 B entry) pushes total over
@@ -719,7 +704,10 @@ mod tests {
         });
         let big = serde_json::json!({"payload": "x".repeat(500)});
         cache.store("a".into(), cached(big, None)).await;
-        assert!(cache.lookup("a").await.is_none(), "oversize entry shouldn't linger");
+        assert!(
+            cache.lookup("a").await.is_none(),
+            "oversize entry shouldn't linger"
+        );
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.total_bytes(), 0);
     }
@@ -730,14 +718,28 @@ mod tests {
             max_entries: Some(2),
             max_total_bytes: None,
         });
-        cache.store("a".into(), cached(serde_json::json!({"v": 1}), None)).await;
-        cache.store("b".into(), cached(serde_json::json!({"v": 2}), None)).await;
+        cache
+            .store("a".into(), cached(serde_json::json!({"v": 1}), None))
+            .await;
+        cache
+            .store("b".into(), cached(serde_json::json!({"v": 2}), None))
+            .await;
         // Re-storing `a` moves it to the tail; the next store should
         // evict `b` (now the oldest), not `a`.
-        cache.store("a".into(), cached(serde_json::json!({"v": 99}), None)).await;
-        cache.store("c".into(), cached(serde_json::json!({"v": 3}), None)).await;
-        assert!(cache.lookup("a").await.is_some(), "renewed entry should survive");
-        assert!(cache.lookup("b").await.is_none(), "stale entry should be evicted");
+        cache
+            .store("a".into(), cached(serde_json::json!({"v": 99}), None))
+            .await;
+        cache
+            .store("c".into(), cached(serde_json::json!({"v": 3}), None))
+            .await;
+        assert!(
+            cache.lookup("a").await.is_some(),
+            "renewed entry should survive"
+        );
+        assert!(
+            cache.lookup("b").await.is_none(),
+            "stale entry should be evicted"
+        );
         assert!(cache.lookup("c").await.is_some());
     }
 

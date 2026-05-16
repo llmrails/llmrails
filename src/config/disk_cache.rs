@@ -92,9 +92,9 @@ impl DiskEntry {
     }
 
     fn into_get_entry(self) -> Result<GetEntry<Vec<u8>>> {
-        let value = B64.decode(&self.value_b64).with_context(|| {
-            format!("base64 decode failed for snapshot entry key={}", self.key)
-        })?;
+        let value = B64
+            .decode(&self.value_b64)
+            .with_context(|| format!("base64 decode failed for snapshot entry key={}", self.key))?;
         Ok(GetEntry {
             key: self.key,
             value,
@@ -149,32 +149,26 @@ fn snapshot_path(dir: &Path, prefix: &str) -> PathBuf {
 /// device).
 fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("create parent dir for {target:?}"))?;
+        fs::create_dir_all(parent).with_context(|| format!("create parent dir for {target:?}"))?;
     }
     let mut tmp = target.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp_path: PathBuf = tmp.into();
     {
-        let mut f = fs::File::create(&tmp_path)
-            .with_context(|| format!("open tempfile {tmp_path:?}"))?;
+        let mut f =
+            fs::File::create(&tmp_path).with_context(|| format!("open tempfile {tmp_path:?}"))?;
         f.write_all(bytes)
             .with_context(|| format!("write tempfile {tmp_path:?}"))?;
         f.sync_all().ok();
     }
-    fs::rename(&tmp_path, target)
-        .with_context(|| format!("rename {tmp_path:?} -> {target:?}"))?;
+    fs::rename(&tmp_path, target).with_context(|| format!("rename {tmp_path:?} -> {target:?}"))?;
     Ok(())
 }
 
 /// Persist a complete `get_all_raw` result for `prefix` into the
 /// cache directory. Replaces any previous snapshot for the same
 /// prefix atomically. Updates the manifest's `updated_unix`.
-pub fn save_snapshot(
-    dir: &Path,
-    prefix: &str,
-    entries: &[GetEntry<Vec<u8>>],
-) -> Result<()> {
+pub fn save_snapshot(dir: &Path, prefix: &str, entries: &[GetEntry<Vec<u8>>]) -> Result<()> {
     let path = snapshot_path(dir, prefix);
     let disk_entries: Vec<DiskEntry> = entries.iter().map(DiskEntry::from_get_entry).collect();
     let body = serde_json::to_vec(&disk_entries)
@@ -200,10 +194,7 @@ pub fn save_snapshot(
 /// version doesn't match the current build — both are "no usable
 /// cache" rather than hard errors, so the caller can surface a
 /// readable failure instead.
-pub fn load_snapshot(
-    dir: &Path,
-    prefix: &str,
-) -> Result<Option<Vec<GetEntry<Vec<u8>>>>> {
+pub fn load_snapshot(dir: &Path, prefix: &str) -> Result<Option<Vec<GetEntry<Vec<u8>>>>> {
     if !manifest_is_current(dir)? {
         return Ok(None);
     }
@@ -211,8 +202,7 @@ pub fn load_snapshot(
     if !path.exists() {
         return Ok(None);
     }
-    let body =
-        fs::read(&path).with_context(|| format!("read snapshot file {path:?}"))?;
+    let body = fs::read(&path).with_context(|| format!("read snapshot file {path:?}"))?;
     let raw: Vec<DiskEntry> = serde_json::from_slice(&body)
         .with_context(|| format!("deserialize snapshot file {path:?}"))?;
     let mut out = Vec::with_capacity(raw.len());
@@ -229,8 +219,7 @@ fn manifest_is_current(dir: &Path) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
-    let body =
-        fs::read(&path).with_context(|| format!("read manifest {path:?}"))?;
+    let body = fs::read(&path).with_context(|| format!("read manifest {path:?}"))?;
     let manifest: Manifest = match serde_json::from_slice(&body) {
         Ok(m) => m,
         Err(_) => return Ok(false),
@@ -352,7 +341,9 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert!(
-            !listing.iter().any(|n| n.to_string_lossy().ends_with(".tmp")),
+            !listing
+                .iter()
+                .any(|n| n.to_string_lossy().ends_with(".tmp")),
             "tempfile left behind: {listing:?}"
         );
     }

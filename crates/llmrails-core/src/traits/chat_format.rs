@@ -181,10 +181,7 @@ mod tests {
             StreamReaderKind::Sse
         }
 
-        fn build_auth_headers(
-            &self,
-            _auth: &ProviderAuth,
-        ) -> crate::error::Result<HeaderMap> {
+        fn build_auth_headers(&self, _auth: &ProviderAuth) -> crate::error::Result<HeaderMap> {
             Ok(HeaderMap::new())
         }
     }
@@ -206,9 +203,7 @@ mod tests {
         fn transform_openai_responses_response(
             &self,
             _body: serde_json::Value,
-        ) -> crate::error::Result<
-            crate::types::openai::responses::ResponsesApiResponse,
-        > {
+        ) -> crate::error::Result<crate::types::openai::responses::ResponsesApiResponse> {
             unreachable!("not used in this test")
         }
 
@@ -216,9 +211,8 @@ mod tests {
             &self,
             _raw: &str,
             _state: &mut crate::traits::OpenAIResponsesNativeStreamState,
-        ) -> crate::error::Result<
-            Vec<crate::types::openai::responses::ResponsesApiStreamEvent>,
-        > {
+        ) -> crate::error::Result<Vec<crate::types::openai::responses::ResponsesApiStreamEvent>>
+        {
             Ok(vec![])
         }
     }

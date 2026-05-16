@@ -11,8 +11,8 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use llmrails_core::{error::ProviderErrorClass, pricing::Pricing};
 use async_trait::async_trait;
+use llmrails_core::{error::ProviderErrorClass, pricing::Pricing};
 use metrics::{counter, histogram};
 use uuid::Uuid;
 
@@ -66,10 +66,7 @@ impl ObservabilityPlugin {
         self
     }
 
-    pub fn with_runtime(
-        mut self,
-        runtime: Arc<crate::config::entities::RuntimeStore>,
-    ) -> Self {
+    pub fn with_runtime(mut self, runtime: Arc<crate::config::entities::RuntimeStore>) -> Self {
         self.runtime = Some(runtime);
         self
     }
@@ -89,10 +86,7 @@ impl Plugin for ObservabilityPlugin {
         "observability"
     }
 
-    async fn on_request_received(
-        &self,
-        ctx: &mut RequestContext,
-    ) -> Result<(), PluginRejection> {
+    async fn on_request_received(&self, ctx: &mut RequestContext) -> Result<(), PluginRejection> {
         // Sampling decision is made once per request, before any
         // attempt runs, so retries within the same request observe
         // the same decision. Sample rate is re-read from runtime
@@ -170,9 +164,7 @@ async fn get_request_id(ctx: &RequestContext) -> Option<String> {
         .map(|r| r.0.clone())
 }
 
-async fn captured_bodies_from(
-    ctx: &RequestContext,
-) -> (Option<String>, Option<String>) {
+async fn captured_bodies_from(ctx: &RequestContext) -> (Option<String>, Option<String>) {
     let ext = ctx.extensions().await;
     let sampled = ext.get::<LogSampleFlag>().is_some_and(|s| s.0);
     if !sampled {
@@ -265,7 +257,14 @@ async fn record_completion(
         let now = SystemTime::now();
         let input_tokens = u64::from(usage.input_tokens.unwrap_or(0));
         let output_tokens = u64::from(usage.output_tokens.unwrap_or(0));
-        spend.record(ScopeKind::Key, &key_entry.id, c, input_tokens, output_tokens, now);
+        spend.record(
+            ScopeKind::Key,
+            &key_entry.id,
+            c,
+            input_tokens,
+            output_tokens,
+            now,
+        );
         spend.record(
             ScopeKind::Model,
             &model_entry.id,
@@ -362,10 +361,7 @@ async fn record_error(
 /// Apply a [`PricingOverride`] to a usage row. Mirrors the math
 /// `pricing::compute_cost_for` does for the LiteLLM table, but uses
 /// operator-configured rates instead of the baked-in values.
-fn cost_from_override(
-    over: &crate::config::entities::PricingOverride,
-    usage: &Usage,
-) -> f64 {
+fn cost_from_override(over: &crate::config::entities::PricingOverride, usage: &Usage) -> f64 {
     let input = usage.input_tokens.unwrap_or(0) as f64;
     let output = usage.output_tokens.unwrap_or(0) as f64;
     let cache_read = usage.cache_read_input_tokens.unwrap_or(0) as f64;

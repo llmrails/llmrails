@@ -23,25 +23,24 @@ pub use governance::{
 };
 use log::{info, warn};
 pub use mcp::{
-    McpServer, McpServersStore, McpToolGroup, McpToolGroupServer, McpToolGroupsStore,
-    McpTransport,
+    McpServer, McpServersStore, McpToolGroup, McpToolGroupServer, McpToolGroupsStore, McpTransport,
 };
 pub use models::Model;
 pub use plugins::{Plugin, PluginHook, PluginKind, PluginSource};
 pub use pricing::{PricingOverride, PricingOverridesStore};
 pub use prompts::{Prompt, PromptVariable};
 pub use providers::Provider;
-pub use runtime::{
-    CaptureSettings, LoggingSettings, ObservabilitySettings, OperationsSettings, RuntimeSettings,
-    RuntimeStore,
-};
 pub use routes::{
     CacheScope, GuardrailRule, Route, RouteAttempt, RouteCacheConfig, RouteGuardrails,
     RouteRetryPolicy, RouteStrategy,
 };
-pub use webhooks::Webhook;
+pub use runtime::{
+    CaptureSettings, LoggingSettings, ObservabilitySettings, OperationsSettings, RuntimeSettings,
+    RuntimeStore,
+};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc::Receiver;
+pub use webhooks::Webhook;
 
 use crate::config::{ConfigEvent, ConfigProvider, GetEntry};
 
@@ -76,8 +75,7 @@ impl ResourceRegistry {
         let teams = governance::TeamsStore::new(provider.clone()).await;
         let customers = governance::CustomersStore::new(provider.clone()).await;
         let business_units = governance::BusinessUnitsStore::new(provider.clone()).await;
-        let access_profiles =
-            governance::AccessProfilesStore::new(provider.clone()).await;
+        let access_profiles = governance::AccessProfilesStore::new(provider.clone()).await;
         let webhooks = webhooks::WebhooksStore::new(provider.clone()).await;
         let plugins = plugins::PluginsStore::new(provider.clone()).await;
         let prompts = prompts::PromptsStore::new(provider.clone()).await;

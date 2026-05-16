@@ -252,9 +252,11 @@ impl Plugin for BudgetPlugin {
             if let Some(err) = self.evaluate_scope(kind, scope_id, &all, now, projected_usd) {
                 let resp = err.into_response();
                 let (parts, body) = resp.into_parts();
-                return Err(PluginRejection::RateLimit(RateLimitError::Raw(
-                    Response::<Body>::from_parts(parts, body),
-                )));
+                return Err(PluginRejection::RateLimit(RateLimitError::Raw(Response::<
+                    Body,
+                >::from_parts(
+                    parts, body,
+                ))));
             }
         }
 
@@ -278,10 +280,7 @@ fn project_request_cost(
         return 0.0;
     }
     let resources = state.resources();
-    if let Some(over) = resources
-        .pricing_overrides
-        .get_by_model(&estimate.model_id)
-    {
+    if let Some(over) = resources.pricing_overrides.get_by_model(&estimate.model_id) {
         return prompt * over.input_per_token() + completion * over.output_per_token();
     }
     if let Some(row) = llmrails_core::pricing::Pricing::embedded()
@@ -302,7 +301,13 @@ mod tests {
     use crate::config::entities::Budget;
     use crate::spend::Period;
 
-    fn budget(name: &str, kind: ScopeKind, scope_id: &str, limit: f64, action: BudgetAction) -> Budget {
+    fn budget(
+        name: &str,
+        kind: ScopeKind,
+        scope_id: &str,
+        limit: f64,
+        action: BudgetAction,
+    ) -> Budget {
         Budget {
             name: name.into(),
             scope_kind: kind,

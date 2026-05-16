@@ -10,8 +10,8 @@ use axum::{
 use bytes::Bytes;
 use http::StatusCode;
 use jsonschema::Validator;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::{
@@ -209,8 +209,33 @@ macro_rules! entity_crud {
     };
 }
 
-entity_crud!(users, "/users", crate::config::entities::User, crate::config::entities::governance::USERS_SCHEMA);
-entity_crud!(teams, "/teams", crate::config::entities::Team, crate::config::entities::governance::TEAMS_SCHEMA);
-entity_crud!(customers, "/customers", crate::config::entities::Customer, crate::config::entities::governance::CUSTOMERS_SCHEMA);
-entity_crud!(business_units, "/business_units", crate::config::entities::BusinessUnit, crate::config::entities::governance::BUSINESS_UNITS_SCHEMA);
-entity_crud!(access_profiles, "/access_profiles", crate::config::entities::AccessProfile, crate::config::entities::governance::ACCESS_PROFILES_SCHEMA);
+entity_crud!(
+    users,
+    "/users",
+    crate::config::entities::User,
+    crate::config::entities::governance::USERS_SCHEMA
+);
+entity_crud!(
+    teams,
+    "/teams",
+    crate::config::entities::Team,
+    crate::config::entities::governance::TEAMS_SCHEMA
+);
+entity_crud!(
+    customers,
+    "/customers",
+    crate::config::entities::Customer,
+    crate::config::entities::governance::CUSTOMERS_SCHEMA
+);
+entity_crud!(
+    business_units,
+    "/business_units",
+    crate::config::entities::BusinessUnit,
+    crate::config::entities::governance::BUSINESS_UNITS_SCHEMA
+);
+entity_crud!(
+    access_profiles,
+    "/access_profiles",
+    crate::config::entities::AccessProfile,
+    crate::config::entities::governance::ACCESS_PROFILES_SCHEMA
+);

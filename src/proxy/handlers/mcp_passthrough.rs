@@ -43,13 +43,14 @@
 
 use std::{convert::Infallible, time::Duration};
 
-use llmrails_core::provider_instance::ProviderInstance;
-use axum::{
-    response::{IntoResponse, Response, sse::{Event as SseEvent, Sse}},
+use axum::response::{
+    IntoResponse, Response,
+    sse::{Event as SseEvent, Sse},
 };
 use fastrace::Span;
 use futures::stream::StreamExt;
 use http::HeaderValue;
+use llmrails_core::provider_instance::ProviderInstance;
 use log::warn;
 use tokio::sync::{mpsc, oneshot};
 
@@ -325,4 +326,3 @@ async fn finalize(
 ) {
     plugins.post_upstream(request_ctx, usage, true).await;
 }
-

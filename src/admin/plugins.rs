@@ -37,7 +37,11 @@ pub const OPENAPI_TAG: &str = "Plugins";
     responses((status = 200, description = "list", body = ListResponse<ItemResponse<Plugin>>))
 )]
 pub async fn list(State(state): State<AppState>) -> Response {
-    let data = match state.config_provider.get_all::<serde_json::Value>("/plugins").await {
+    let data = match state
+        .config_provider
+        .get_all::<serde_json::Value>("/plugins")
+        .await
+    {
         Ok(d) => d,
         Err(err) => return APIError::from_config_error(err).into_response(),
     };
@@ -163,7 +167,9 @@ pub async fn upload(
 
     let mut plugin: Plugin = match serde_json::from_value(existing.value.clone()) {
         Ok(p) => p,
-        Err(e) => return APIError::InternalError(format!("existing entity invalid: {e}")).into_response(),
+        Err(e) => {
+            return APIError::InternalError(format!("existing entity invalid: {e}")).into_response();
+        }
     };
     let size = bytes.len();
     let sha = sha256_hex(&bytes);
@@ -251,13 +257,19 @@ pub async fn events(State(state): State<AppState>, Path(id): Path<String>) -> Re
     };
     let plugin: Plugin = match serde_json::from_value(existing.value) {
         Ok(p) => p,
-        Err(e) => return APIError::InternalError(format!("existing entity invalid: {e}")).into_response(),
+        Err(e) => {
+            return APIError::InternalError(format!("existing entity invalid: {e}")).into_response();
+        }
     };
     let Some(pipeline) = state.wasm_pipeline() else {
         return APIError::InternalError("wasm pipeline not initialized".into()).into_response();
     };
     let events = pipeline.events(&plugin.name);
-    (StatusCode::OK, Json(serde_json::json!({ "events": events }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "events": events })),
+    )
+        .into_response()
 }
 
 #[cfg(not(feature = "wasm-plugins"))]

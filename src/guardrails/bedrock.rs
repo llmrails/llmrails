@@ -150,9 +150,7 @@ impl BedrockRule {
         let signable = SignableRequest::new(
             Method::POST.as_str(),
             url.as_str(),
-            header_pairs
-                .iter()
-                .map(|(n, v)| (n.as_str(), v.as_str())),
+            header_pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())),
             SignableBody::Bytes(body),
         )
         .map_err(|e| e.to_string())?;

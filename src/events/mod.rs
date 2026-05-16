@@ -395,8 +395,7 @@ impl RingSink {
             total_errors: self.lifetime.total_errors.load(Relaxed),
             total_input_tokens: self.lifetime.total_input_tokens.load(Relaxed),
             total_output_tokens: self.lifetime.total_output_tokens.load(Relaxed),
-            total_cost_usd: (self.lifetime.total_cost_usd_micro.load(Relaxed) as f64)
-                / 1_000_000.0,
+            total_cost_usd: (self.lifetime.total_cost_usd_micro.load(Relaxed) as f64) / 1_000_000.0,
         }
     }
 
@@ -424,9 +423,7 @@ impl EventSink for RingSink {
                 .fetch_add(e.output_tokens as u64, Relaxed);
             if let Some(cost) = e.cost_usd {
                 let micro = (cost * 1_000_000.0).max(0.0) as u64;
-                self.lifetime
-                    .total_cost_usd_micro
-                    .fetch_add(micro, Relaxed);
+                self.lifetime.total_cost_usd_micro.fetch_add(micro, Relaxed);
             }
         }
         // Re-read the capacity ceiling on each batch so a shrink via
@@ -607,10 +604,7 @@ impl EventBus {
     /// Build a bus with an explicit capacity. Returns the bus plus the
     /// background task handle so callers can await orderly shutdown in
     /// tests; production callers can ignore the handle.
-    pub fn with_capacity(
-        sink: Arc<dyn EventSink>,
-        capacity: usize,
-    ) -> (Self, JoinHandle<()>) {
+    pub fn with_capacity(sink: Arc<dyn EventSink>, capacity: usize) -> (Self, JoinHandle<()>) {
         let capacity = capacity.max(1);
         let (tx, mut rx) = mpsc::channel::<Event>(capacity);
 
@@ -695,9 +689,7 @@ impl EventBus {
                             // replay once on the next boot. That's
                             // at-least-once, the explicit semantic of
                             // this design.
-                            log::warn!(
-                                "outbox delete failed: {err}; replay will redeliver",
-                            );
+                            log::warn!("outbox delete failed: {err}; replay will redeliver",);
                         }
                     }
                     Err(err) => {
@@ -705,9 +697,7 @@ impl EventBus {
                         // without crash-safety than drop the events
                         // outright.
                         counter!(OUTBOX_PUSH_METRIC, "result" => "error").increment(n);
-                        log::error!(
-                            "outbox push failed: {err}; emitting batch without durability",
-                        );
+                        log::error!("outbox push failed: {err}; emitting batch without durability",);
                         sink.emit_batch(&batch).await;
                     }
                 }
@@ -914,11 +904,8 @@ mod tests {
     async fn with_outbox_persists_and_clears_each_batch() {
         let sink = Arc::new(CapturingSink::new());
         let outbox = outbox::Outbox::open_memory().unwrap();
-        let (bus, _handle) = EventBus::with_outbox(
-            sink.clone() as Arc<dyn EventSink>,
-            16,
-            outbox.clone(),
-        );
+        let (bus, _handle) =
+            EventBus::with_outbox(sink.clone() as Arc<dyn EventSink>, 16, outbox.clone());
 
         bus.emit(sample_event("a"));
         bus.emit(sample_event("b"));
@@ -968,10 +955,9 @@ mod tests {
 
         let outbox = outbox::Outbox::open(&path).unwrap();
         let sink = Arc::new(CapturingSink::new());
-        let replayed =
-            EventBus::replay_pending(&outbox, &*(sink.clone() as Arc<dyn EventSink>))
-                .await
-                .unwrap();
+        let replayed = EventBus::replay_pending(&outbox, &*(sink.clone() as Arc<dyn EventSink>))
+            .await
+            .unwrap();
         assert_eq!(replayed, 3);
 
         let snap = sink.snapshot();
@@ -983,10 +969,9 @@ mod tests {
         assert_eq!(outbox.len().await.unwrap(), 0);
 
         // A second replay on the same (now-empty) outbox is a no-op.
-        let again =
-            EventBus::replay_pending(&outbox, &*(sink.clone() as Arc<dyn EventSink>))
-                .await
-                .unwrap();
+        let again = EventBus::replay_pending(&outbox, &*(sink.clone() as Arc<dyn EventSink>))
+            .await
+            .unwrap();
         assert_eq!(again, 0);
         assert_eq!(sink.len(), 3);
     }
@@ -1061,12 +1046,8 @@ mod tests {
     #[tokio::test]
     async fn ring_sink_preserves_order_within_batch() {
         let sink = RingSink::new(10);
-        sink.emit_batch(&[
-            sample_event("a"),
-            sample_event("b"),
-            sample_event("c"),
-        ])
-        .await;
+        sink.emit_batch(&[sample_event("a"), sample_event("b"), sample_event("c")])
+            .await;
         let snap = sink.snapshot();
         assert_eq!(snap[0].request_id, "a");
         assert_eq!(snap[1].request_id, "b");

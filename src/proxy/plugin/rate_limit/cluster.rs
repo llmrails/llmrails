@@ -218,10 +218,7 @@ pub fn set_global(registry: Arc<ClusterRegistry>) {
 /// down at start).
 #[inline]
 pub fn pod_count() -> u64 {
-    REGISTRY
-        .get()
-        .map(|r| r.pod_count())
-        .unwrap_or(1)
+    REGISTRY.get().map(|r| r.pod_count()).unwrap_or(1)
 }
 
 /// This pod's id when the cluster registry is running, otherwise

@@ -3,13 +3,13 @@ mod types;
 
 use std::time::Duration;
 
-use llmrails_core::error::ProviderErrorClass;
 use axum::{
     Json,
     extract::State,
     response::{IntoResponse, Response},
 };
 use fastrace::prelude::*;
+use llmrails_core::error::ProviderErrorClass;
 use log::error;
 use span_attributes::{request_span_properties, response_span_properties};
 pub use types::EmbeddingError;
@@ -18,9 +18,7 @@ use uuid::Uuid;
 use crate::{
     cache::{CacheKeyConfig, CacheKeyScope, CachedResponse, build_cache_key},
     config::entities::{ApiKey, CacheScope, Model, ResourceEntry, RouteRetryPolicy},
-    events::{
-        CapturedRequestBody, CapturedResponseBody, LogCaptureConfig, LogSampleFlag,
-    },
+    events::{CapturedRequestBody, CapturedResponseBody, LogCaptureConfig, LogSampleFlag},
     gateway::{
         error::GatewayError,
         types::{
@@ -117,8 +115,7 @@ pub async fn embeddings(
         ext.get::<ResourceEntry<ApiKey>>().map(|k| k.id.clone())
     };
     let cache_key = if cache_active {
-        let body =
-            serde_json::to_value(&request_data).unwrap_or(serde_json::Value::Null);
+        let body = serde_json::to_value(&request_data).unwrap_or(serde_json::Value::Null);
         let cache_cfg = resolved.route.as_ref().and_then(|r| r.cache.as_ref());
         let ignore = cache_cfg
             .map(|c| c.ignore_fields.clone())
@@ -188,10 +185,9 @@ pub async fn embeddings(
         let provider = match model_entry.provider(resources.as_ref()) {
             Some(p) => p,
             None => {
-                return Err(EmbeddingError::GatewayError(GatewayError::Internal(format!(
-                    "provider {} not found",
-                    model_entry.provider_id
-                ))));
+                return Err(EmbeddingError::GatewayError(GatewayError::Internal(
+                    format!("provider {} not found", model_entry.provider_id),
+                )));
             }
         };
         let provider_instance = match create_provider_instance(gateway.as_ref(), &provider) {
@@ -224,14 +220,12 @@ pub async fn embeddings(
         match response {
             Ok(Ok(response)) => {
                 let usage = embedding_usage(&response);
-                span.add_properties(|| response_span_properties(&response, &usage, telemetry_policy));
+                span.add_properties(|| {
+                    response_span_properties(&response, &usage, telemetry_policy)
+                });
                 if let Some(reason) = run_output_guardrails(&response, &output_rules).await {
                     plugins
-                        .on_error(
-                            &mut request_ctx,
-                            ProviderErrorClass::Validation,
-                            None,
-                        )
+                        .on_error(&mut request_ctx, ProviderErrorClass::Validation, None)
                         .await;
                     return Err(PluginRejection::Guardrail(reason).into());
                 }

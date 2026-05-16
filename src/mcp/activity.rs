@@ -186,10 +186,7 @@ impl McpEventBus {
 
     /// Build with explicit capacity; returns the bus + the dispatcher
     /// task handle for orderly-shutdown tests.
-    pub fn with_capacity(
-        sink: Arc<dyn McpEventSink>,
-        capacity: usize,
-    ) -> (Self, JoinHandle<()>) {
+    pub fn with_capacity(sink: Arc<dyn McpEventSink>, capacity: usize) -> (Self, JoinHandle<()>) {
         let capacity = capacity.max(1);
         let (tx, mut rx) = mpsc::channel::<McpActivityEvent>(capacity);
 

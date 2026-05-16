@@ -27,13 +27,12 @@ use std::sync::Arc;
 
 use openidconnect::core::{
     CoreAuthDisplay, CoreAuthPrompt, CoreClient, CoreErrorResponseType, CoreGenderClaim,
-    CoreJsonWebKey, CoreJweContentEncryptionAlgorithm, CoreProviderMetadata,
-    CoreRevocableToken, CoreRevocationErrorResponse, CoreTokenIntrospectionResponse,
-    CoreTokenResponse,
+    CoreJsonWebKey, CoreJweContentEncryptionAlgorithm, CoreProviderMetadata, CoreRevocableToken,
+    CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenResponse,
 };
 use openidconnect::{
-    ClientId, ClientSecret, EmptyAdditionalClaims, EndpointMaybeSet, EndpointNotSet,
-    EndpointSet, IssuerUrl, RedirectUrl, StandardErrorResponse,
+    ClientId, ClientSecret, EmptyAdditionalClaims, EndpointMaybeSet, EndpointNotSet, EndpointSet,
+    IssuerUrl, RedirectUrl, StandardErrorResponse,
 };
 use tokio::sync::OnceCell;
 
@@ -122,8 +121,7 @@ impl OidcState {
         self.client
             .get_or_try_init(|| async {
                 let issuer = IssuerUrl::new(self.config.issuer.clone())?;
-                let metadata =
-                    CoreProviderMetadata::discover_async(issuer, &self.http).await?;
+                let metadata = CoreProviderMetadata::discover_async(issuer, &self.http).await?;
                 let client = CoreClient::from_provider_metadata(
                     metadata,
                     ClientId::new(self.config.client_id.clone()),
@@ -145,10 +143,7 @@ impl OidcState {
 /// Called by the OIDC callback handler after id-token verification;
 /// the result is stored on the session cookie and surfaced via
 /// `Principal::groups` for downstream policy.
-pub fn extract_groups(
-    claims: &serde_json::Value,
-    override_claim: Option<&str>,
-) -> Vec<String> {
+pub fn extract_groups(claims: &serde_json::Value, override_claim: Option<&str>) -> Vec<String> {
     let candidates: Vec<&str> = match override_claim {
         Some(name) => vec![name],
         None => vec!["groups", "cognito:groups", "roles"],

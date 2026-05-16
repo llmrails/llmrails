@@ -174,16 +174,12 @@ impl RuntimeStore {
             Ok(Some(entry)) => match serde_json::from_slice::<RuntimeSettings>(&entry.value) {
                 Ok(v) => v,
                 Err(err) => {
-                    warn!(
-                        "Discarded malformed runtime settings on boot ({err}); using defaults"
-                    );
+                    warn!("Discarded malformed runtime settings on boot ({err}); using defaults");
                     RuntimeSettings::default()
                 }
             },
             Ok(None) => {
-                info!(
-                    "Runtime settings not found at {RUNTIME_KEY}; using defaults"
-                );
+                info!("Runtime settings not found at {RUNTIME_KEY}; using defaults");
                 RuntimeSettings::default()
             }
             Err(err) => {
@@ -248,8 +244,7 @@ async fn run_watch(
             }
             ConfigEvent::Resync => {
                 if let Ok(Some(entry)) = provider.get_raw(RUNTIME_KEY).await
-                    && let Ok(parsed) =
-                        serde_json::from_slice::<RuntimeSettings>(&entry.value)
+                    && let Ok(parsed) = serde_json::from_slice::<RuntimeSettings>(&entry.value)
                 {
                     snapshot.store(Arc::new(parsed));
                 }
@@ -270,8 +265,8 @@ mod tests {
 
     #[test]
     fn defaults_round_trip() {
-        let v: RuntimeSettings = serde_json::from_value(serde_json::json!({}))
-            .expect("empty object accepted");
+        let v: RuntimeSettings =
+            serde_json::from_value(serde_json::json!({})).expect("empty object accepted");
         assert_eq!(v.logging.ring_capacity, 10_000);
         assert_eq!(v.logging.sample_rate, 0.0);
         assert_eq!(v.operations.webhook_max_retries, 3);
@@ -303,8 +298,8 @@ mod tests {
 
     #[test]
     fn observability_capture_defaults_to_false() {
-        let v: RuntimeSettings = serde_json::from_value(serde_json::json!({}))
-            .expect("empty object accepted");
+        let v: RuntimeSettings =
+            serde_json::from_value(serde_json::json!({})).expect("empty object accepted");
         assert!(!v.observability.capture.prompts_to_traces);
         assert!(!v.observability.capture.user_id_to_traces);
     }

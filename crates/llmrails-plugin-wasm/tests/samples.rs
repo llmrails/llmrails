@@ -80,7 +80,11 @@ async fn header_injector_stamps_tenant_class() {
         config: &serde_json::Value::Null,
     };
     let r = p.on_request_received(&env).await;
-    assert!(r.rejection.is_none(), "expected continue/mutate, got {:?}", r.rejection);
+    assert!(
+        r.rejection.is_none(),
+        "expected continue/mutate, got {:?}",
+        r.rejection
+    );
     assert_eq!(
         r.headers_to_set,
         vec![("x-tenant-class".to_string(), "enterprise".to_string())]

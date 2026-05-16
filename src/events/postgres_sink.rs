@@ -66,7 +66,7 @@ impl Default for PostgresSinkConfig {
             max_connections: 4,
             batch_size: 256,
             channel_capacity: 16_384,
-            retention_secs: 30 * 24 * 60 * 60, // 30 days
+            retention_secs: 30 * 24 * 60 * 60,            // 30 days
             prune_interval: Duration::from_secs(60 * 60), // hourly
         }
     }
@@ -107,9 +107,7 @@ impl PostgresEventSink {
     /// Connect to Postgres, ensure the schema exists, and spawn the
     /// writer task. Returns the sink plus a handle that completes
     /// when the writer task exits — drop it to drain in tests.
-    pub async fn spawn(
-        config: PostgresSinkConfig,
-    ) -> Result<(Self, tokio::task::JoinHandle<()>)> {
+    pub async fn spawn(config: PostgresSinkConfig) -> Result<(Self, tokio::task::JoinHandle<()>)> {
         let pool = PgPoolOptions::new()
             .max_connections(config.max_connections)
             .connect(&config.url)
@@ -134,13 +132,7 @@ impl PostgresEventSink {
             run_writer(writer_pool, writer_cfg, rx, writer_dropped).await;
         });
 
-        Ok((
-            Self {
-                tx,
-                dropped,
-            },
-            handle,
-        ))
+        Ok((Self { tx, dropped }, handle))
     }
 
     /// Total events the sink had to drop because the writer channel
@@ -357,8 +349,7 @@ async fn insert_batch(pool: &Pool<Postgres>, events: &[Event]) -> Result<()> {
 }
 
 async fn prune_old(pool: &Pool<Postgres>, retention_secs: u64) -> Result<()> {
-    let cutoff = OffsetDateTime::now_utc()
-        - std::time::Duration::from_secs(retention_secs);
+    let cutoff = OffsetDateTime::now_utc() - std::time::Duration::from_secs(retention_secs);
     let result = sqlx::query("DELETE FROM llmrails_events WHERE ts < $1")
         .bind(cutoff)
         .execute(pool)
@@ -423,8 +414,12 @@ mod tests {
     fn system_time_unix_epoch_round_trips() {
         let now = std::time::SystemTime::now();
         let odt = system_time_to_offset_datetime(now);
-        let back = std::time::UNIX_EPOCH + std::time::Duration::from_secs(odt.unix_timestamp() as u64);
-        let diff = back.duration_since(now).or_else(|e| Ok::<_, std::time::SystemTimeError>(e.duration())).unwrap();
+        let back =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(odt.unix_timestamp() as u64);
+        let diff = back
+            .duration_since(now)
+            .or_else(|e| Ok::<_, std::time::SystemTimeError>(e.duration()))
+            .unwrap();
         assert!(diff.as_secs() <= 1, "round-trip diff too large: {:?}", diff);
     }
 }

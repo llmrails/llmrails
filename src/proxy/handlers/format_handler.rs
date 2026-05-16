@@ -1,6 +1,5 @@
 use std::{convert::Infallible, time::Duration};
 
-use llmrails_core::error::ProviderErrorClass;
 use axum::{
     Json,
     extract::State,
@@ -10,6 +9,7 @@ use axum::{
     },
 };
 use fastrace::prelude::{Event as TraceEvent, Span};
+use llmrails_core::error::ProviderErrorClass;
 use log::error;
 use reqwest::Url;
 use serde::Serialize;
@@ -26,12 +26,9 @@ use crate::{
         CacheKeyConfig, CacheKeyScope, CachedResponse, ResponseCache, build_cache_key,
         singleflight::{Acquired, LeaderGuard},
     },
-    config::entities::{
-        ApiKey, CacheScope, Model, ResourceEntry, Route, RouteRetryPolicy,
-    },
+    config::entities::{ApiKey, CacheScope, Model, ResourceEntry, Route, RouteRetryPolicy},
     events::{
-        CapturedRequestBody, CapturedResponseBody, IdempotencyKey, LogCaptureConfig,
-        LogSampleFlag,
+        CapturedRequestBody, CapturedResponseBody, IdempotencyKey, LogCaptureConfig, LogSampleFlag,
     },
     gateway::{
         error::GatewayError,
@@ -283,8 +280,7 @@ where
     // when sampling said yes on this request.
     capture_request_body_if_sampled(&mut request_ctx, &request_data).await;
 
-    let identifier =
-        <AdapterFormat<A> as ChatFormat>::extract_model(&request_data).to_owned();
+    let identifier = <AdapterFormat<A> as ChatFormat>::extract_model(&request_data).to_owned();
     plugins.on_authorize(&mut request_ctx, &identifier).await?;
 
     // Stable per-request seed for weighted route selection. The seed is
@@ -430,11 +426,8 @@ where
     // snapshot lookups.
     let mcp_resolved: Vec<crate::mcp::ResolvedTool> = match resolved.route.as_ref() {
         Some(route_entry) if !route_entry.mcp_tool_groups.is_empty() => {
-            let tools = crate::mcp::resolve_tools(
-                &resources,
-                state.mcp(),
-                &route_entry.mcp_tool_groups,
-            );
+            let tools =
+                crate::mcp::resolve_tools(&resources, state.mcp(), &route_entry.mcp_tool_groups);
             if !tools.is_empty() {
                 A::inject_mcp_tools(&mut request_data, &tools);
             }
@@ -457,8 +450,7 @@ where
         && !mcp_resolved.is_empty()
         && route_wants_passthrough
         && A::streaming_passthrough_supported();
-    let mcp_downgrade_stream =
-        streaming && !mcp_resolved.is_empty() && !mcp_streaming_passthrough;
+    let mcp_downgrade_stream = streaming && !mcp_resolved.is_empty() && !mcp_streaming_passthrough;
     if mcp_downgrade_stream {
         A::set_streaming(&mut request_data, false);
     }
@@ -574,14 +566,12 @@ where
                     &mcp_resolved,
                 )
                 .await?;
-                span.add_properties(|| A::response_span_properties(&response, &usage, telemetry_policy));
+                span.add_properties(|| {
+                    A::response_span_properties(&response, &usage, telemetry_policy)
+                });
                 if let Some(reason) = run_output_guardrails(&response, &output_rules).await {
                     plugins
-                        .on_error(
-                            &mut request_ctx,
-                            ProviderErrorClass::Validation,
-                            None,
-                        )
+                        .on_error(&mut request_ctx, ProviderErrorClass::Validation, None)
                         .await;
                     return Err(PluginRejection::Guardrail(reason).into());
                 }
@@ -787,10 +777,7 @@ async fn estimate_prompt_tokens<A: FormatHandlerAdapter>(
 /// [`CapturedRequestBody`], but only when the observability plugin
 /// flagged the request as sampled. Capture failures are silent —
 /// telemetry must never break the request path.
-async fn capture_request_body_if_sampled<T: Serialize>(
-    ctx: &mut RequestContext,
-    request: &T,
-) {
+async fn capture_request_body_if_sampled<T: Serialize>(ctx: &mut RequestContext, request: &T) {
     let (sampled, capture) = {
         let ext = ctx.extensions().await;
         let s = ext.get::<LogSampleFlag>().is_some_and(|s| s.0);
@@ -821,7 +808,9 @@ fn compute_cache_key<A: FormatHandlerAdapter>(
 ) -> String {
     let body = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
     let cache_cfg = route.as_ref().and_then(|r| r.cache.as_ref());
-    let ignore = cache_cfg.map(|c| c.ignore_fields.clone()).unwrap_or_default();
+    let ignore = cache_cfg
+        .map(|c| c.ignore_fields.clone())
+        .unwrap_or_default();
     let scope = cache_cfg
         .map(|c| route_scope_to_cache_scope(c.scope))
         .unwrap_or_default();
@@ -944,9 +933,7 @@ async fn handle_downgraded_stream_response<A: FormatHandlerAdapter>(
     prepare_attempt_context(request_ctx, model_entry).await;
     plugins.post_upstream(request_ctx, &usage, false).await;
 
-    let stream = futures::stream::iter(
-        events.into_iter().map(Ok::<SseEvent, Infallible>),
-    );
+    let stream = futures::stream::iter(events.into_iter().map(Ok::<SseEvent, Infallible>));
     let mut response = Sse::new(stream).into_response();
     response
         .headers_mut()
@@ -1042,11 +1029,7 @@ async fn cache_hit_stream_response<A: FormatHandlerAdapter>(
     prepare_attempt_context(request_ctx, primary).await;
     plugins.post_upstream(request_ctx, &usage, true).await;
 
-    let stream = futures::stream::iter(
-        events
-            .into_iter()
-            .map(Ok::<SseEvent, Infallible>),
-    );
+    let stream = futures::stream::iter(events.into_iter().map(Ok::<SseEvent, Infallible>));
     let mut response = Sse::new(stream).into_response();
     response
         .headers_mut()
@@ -1077,9 +1060,7 @@ async fn cache_hit_response<A: FormatHandlerAdapter>(
         return Err(PluginRejection::Guardrail(reason).into());
     }
 
-    plugins
-        .post_upstream(request_ctx, &hit.usage, false)
-        .await;
+    plugins.post_upstream(request_ctx, &hit.usage, false).await;
 
     let mut response = Json(hit.body).into_response();
     response
@@ -1095,10 +1076,7 @@ async fn cache_hit_response<A: FormatHandlerAdapter>(
 /// successful response payload. Currently only called from the
 /// non-streaming path; streaming response capture requires a
 /// per-adapter assembler hook and lands in a follow-up.
-async fn capture_response_body_if_sampled<T: Serialize>(
-    ctx: &mut RequestContext,
-    response: &T,
-) {
+async fn capture_response_body_if_sampled<T: Serialize>(ctx: &mut RequestContext, response: &T) {
     let (sampled, capture) = {
         let ext = ctx.extensions().await;
         let s = ext.get::<LogSampleFlag>().is_some_and(|s| s.0);
@@ -1299,9 +1277,8 @@ where
                     // allocation on uncached routes (the common case
                     // today).
                     if cache_spec.is_some() {
-                        let data = <AdapterFormat<A> as ChatFormat>::serialize_chunk_payload(
-                            &chunk,
-                        );
+                        let data =
+                            <AdapterFormat<A> as ChatFormat>::serialize_chunk_payload(&chunk);
                         let event = <AdapterFormat<A> as ChatFormat>::sse_event_type(&chunk)
                             .map(|e| e.to_string());
                         captured_frames.push(crate::cache::CachedSseFrame { data, event });
@@ -1335,9 +1312,7 @@ where
                     } else {
                         None
                     };
-                    plugins
-                        .on_error(&mut request_ctx, class, http_status)
-                        .await;
+                    plugins.on_error(&mut request_ctx, class, http_status).await;
                     finalize_stream_usage(
                         &mut request_ctx,
                         &plugins,
@@ -1512,7 +1487,10 @@ where
                     }
                 }
                 None => (
-                    format!("tool '{}' is not available in the route's tool groups", call.name),
+                    format!(
+                        "tool '{}' is not available in the route's tool groups",
+                        call.name
+                    ),
                     true,
                 ),
             };
@@ -1588,8 +1566,14 @@ pub(crate) fn merge_usage(acc: &mut Usage, leg: &Usage) {
     add_opt(&mut acc.input_tokens, leg.input_tokens);
     add_opt(&mut acc.output_tokens, leg.output_tokens);
     add_opt(&mut acc.total_tokens, leg.total_tokens);
-    add_opt(&mut acc.cache_creation_input_tokens, leg.cache_creation_input_tokens);
-    add_opt(&mut acc.cache_read_input_tokens, leg.cache_read_input_tokens);
+    add_opt(
+        &mut acc.cache_creation_input_tokens,
+        leg.cache_creation_input_tokens,
+    );
+    add_opt(
+        &mut acc.cache_read_input_tokens,
+        leg.cache_read_input_tokens,
+    );
 }
 
 fn add_opt(acc: &mut Option<u32>, leg: Option<u32>) {
@@ -1597,4 +1581,3 @@ fn add_opt(acc: &mut Option<u32>, leg: Option<u32>) {
         *acc = Some(acc.unwrap_or(0) + v);
     }
 }
-

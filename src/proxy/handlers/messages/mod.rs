@@ -16,8 +16,9 @@ use crate::{
         traits::{ChatFormat, ProviderCapabilities},
         types::{
             anthropic::{
-                AnthropicContent, AnthropicContentBlock, AnthropicMessage, AnthropicMessagesRequest,
-                AnthropicMessagesResponse, AnthropicStreamEvent, AnthropicTool,
+                AnthropicContent, AnthropicContentBlock, AnthropicMessage,
+                AnthropicMessagesRequest, AnthropicMessagesResponse, AnthropicStreamEvent,
+                AnthropicTool,
             },
             common::Usage,
         },
@@ -123,13 +124,13 @@ impl FormatHandlerAdapter for MessagesAdapter {
             .content
             .iter()
             .filter_map(|block| match block {
-                AnthropicContentBlock::ToolUse { id, name, input, .. } => {
-                    Some(PendingToolCall {
-                        id: id.clone(),
-                        name: name.clone(),
-                        arguments: input.clone(),
-                    })
-                }
+                AnthropicContentBlock::ToolUse {
+                    id, name, input, ..
+                } => Some(PendingToolCall {
+                    id: id.clone(),
+                    name: name.clone(),
+                    arguments: input.clone(),
+                }),
                 _ => None,
             })
             .collect();
@@ -240,13 +241,12 @@ impl FormatHandlerAdapter for MessagesAdapter {
 /// returns the typed events. Kept separate so the sequence shape is
 /// testable without round-tripping through SseEvent. Visibility is
 /// crate-local; outside callers should go through `replay_cached_chunks`.
-fn build_messages_replay_events(
-    response: &AnthropicMessagesResponse,
-) -> Vec<AnthropicStreamEvent> {
-    use crate::gateway::types::anthropic::{DeltaUsage, MessageDelta, MessageStartPayload, MessageStartUsage};
+fn build_messages_replay_events(response: &AnthropicMessagesResponse) -> Vec<AnthropicStreamEvent> {
+    use crate::gateway::types::anthropic::{
+        DeltaUsage, MessageDelta, MessageStartPayload, MessageStartUsage,
+    };
 
-    let mut events: Vec<AnthropicStreamEvent> =
-        Vec::with_capacity(3 + response.content.len() * 3);
+    let mut events: Vec<AnthropicStreamEvent> = Vec::with_capacity(3 + response.content.len() * 3);
 
     let cache_creation = if response.usage.cache_creation_input_tokens > 0 {
         Some(response.usage.cache_creation_input_tokens)
@@ -309,7 +309,10 @@ fn push_block_replay(
     use crate::gateway::types::anthropic::ContentDelta;
 
     match block {
-        AnthropicContentBlock::Text { text, cache_control } => {
+        AnthropicContentBlock::Text {
+            text,
+            cache_control,
+        } => {
             // Start with an empty text shell so the delta is the only
             // place text shows up — same shape upstreams use.
             events.push(AnthropicStreamEvent::ContentBlockStart {
@@ -321,9 +324,7 @@ fn push_block_replay(
             });
             events.push(AnthropicStreamEvent::ContentBlockDelta {
                 index: idx,
-                delta: ContentDelta::TextDelta {
-                    text: text.clone(),
-                },
+                delta: ContentDelta::TextDelta { text: text.clone() },
             });
             events.push(AnthropicStreamEvent::ContentBlockStop { index: idx });
         }
@@ -366,13 +367,10 @@ fn push_block_replay(
     }
 }
 
-
 #[cfg(test)]
 mod replay_tests {
     use super::*;
-    use crate::gateway::types::anthropic::{
-        AnthropicCacheCreation, AnthropicUsage, ContentDelta,
-    };
+    use crate::gateway::types::anthropic::{AnthropicCacheCreation, AnthropicUsage, ContentDelta};
 
     fn base_response() -> AnthropicMessagesResponse {
         AnthropicMessagesResponse {
@@ -402,7 +400,10 @@ mod replay_tests {
         }];
         let events = build_messages_replay_events(&resp);
         assert_eq!(events.len(), 6, "start + start/delta/stop + delta + stop");
-        assert!(matches!(events[0], AnthropicStreamEvent::MessageStart { .. }));
+        assert!(matches!(
+            events[0],
+            AnthropicStreamEvent::MessageStart { .. }
+        ));
         assert!(matches!(
             events[1],
             AnthropicStreamEvent::ContentBlockStart { index: 0, .. }
@@ -418,7 +419,10 @@ mod replay_tests {
             events[3],
             AnthropicStreamEvent::ContentBlockStop { index: 0 }
         ));
-        assert!(matches!(events[4], AnthropicStreamEvent::MessageDelta { .. }));
+        assert!(matches!(
+            events[4],
+            AnthropicStreamEvent::MessageDelta { .. }
+        ));
         assert!(matches!(events[5], AnthropicStreamEvent::MessageStop));
     }
 
@@ -454,7 +458,10 @@ mod replay_tests {
         match &events[1] {
             AnthropicStreamEvent::ContentBlockStart {
                 index: 0,
-                content_block: AnthropicContentBlock::ToolUse { id, name, input, .. },
+                content_block:
+                    AnthropicContentBlock::ToolUse {
+                        id, name, input, ..
+                    },
             } => {
                 assert_eq!(id, "tu_1");
                 assert_eq!(name, "get_weather");

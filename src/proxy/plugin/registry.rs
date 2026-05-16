@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use llmrails_core::error::ProviderErrorClass;
 use http::HeaderMap;
+use llmrails_core::error::ProviderErrorClass;
 
 use crate::{
     gateway::types::common::Usage,
@@ -67,12 +67,7 @@ impl PluginRegistry {
         }
     }
 
-    pub async fn post_upstream(
-        &self,
-        ctx: &mut RequestContext,
-        usage: &Usage,
-        streamed: bool,
-    ) {
+    pub async fn post_upstream(&self, ctx: &mut RequestContext, usage: &Usage, streamed: bool) {
         for plugin in self.plugins.iter() {
             plugin.post_upstream(ctx, usage, streamed).await;
         }
@@ -89,11 +84,7 @@ impl PluginRegistry {
         }
     }
 
-    pub async fn inject_response_headers(
-        &self,
-        ctx: &mut RequestContext,
-        headers: &mut HeaderMap,
-    ) {
+    pub async fn inject_response_headers(&self, ctx: &mut RequestContext, headers: &mut HeaderMap) {
         for plugin in self.plugins.iter() {
             plugin.inject_response_headers(ctx, headers).await;
         }

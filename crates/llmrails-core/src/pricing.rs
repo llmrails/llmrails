@@ -21,10 +21,7 @@
 //!
 //! A miss returns `None` so callers can distinguish "unknown" from "$0.00".
 
-use std::{
-    collections::HashMap,
-    sync::OnceLock,
-};
+use std::{collections::HashMap, sync::OnceLock};
 
 use serde::Deserialize;
 
@@ -119,10 +116,7 @@ impl Pricing {
             rows.sort_by_key(|row| std::cmp::Reverse(row.0.len()));
         }
 
-        Ok(Self {
-            exact,
-            by_provider,
-        })
+        Ok(Self { exact, by_provider })
     }
 
     /// The vendored pricing table that ships with the binary.
@@ -144,10 +138,7 @@ impl Pricing {
                 return Some(row);
             }
             let prefixed = format!("{litellm_provider}/{model}");
-            if let Some(row) = self
-                .exact
-                .get(&(litellm_provider.to_string(), prefixed))
-            {
+            if let Some(row) = self.exact.get(&(litellm_provider.to_string(), prefixed)) {
                 return Some(row);
             }
 
@@ -164,12 +155,7 @@ impl Pricing {
 
     /// Compute the USD cost of a request, returning `None` when the model
     /// can't be resolved.
-    pub fn compute_cost(
-        &self,
-        llmrails_provider: &str,
-        model: &str,
-        usage: &Usage,
-    ) -> Option<f64> {
+    pub fn compute_cost(&self, llmrails_provider: &str, model: &str, usage: &Usage) -> Option<f64> {
         let row = self.lookup(llmrails_provider, model)?;
         Some(compute_cost_for(row, usage))
     }
@@ -197,8 +183,8 @@ fn litellm_providers_for(llmrails_provider: &str) -> &'static [&'static str] {
         // Providers without a LiteLLM mapping today. Cost telemetry is
         // simply absent for these until either LiteLLM adds them or we
         // ship our own rows.
-        "modelscope" | "modelscope-cn" | "siliconflow" | "siliconflow-cn"
-        | "stepfun" | "zhipuai" => &[],
+        "modelscope" | "modelscope-cn" | "siliconflow" | "siliconflow-cn" | "stepfun"
+        | "zhipuai" => &[],
         _ => &[],
     }
 }
@@ -216,9 +202,7 @@ fn compute_cost_for(row: &ModelPricing, usage: &Usage) -> f64 {
     // read rate. Fall back to the input rate where the row lacks a
     // dedicated rate so unknown caching tiers don't yield $0.
     let cached_read_rate = row.cache_read_input_token_cost.unwrap_or(input_rate);
-    let cache_write_rate = row
-        .cache_creation_input_token_cost
-        .unwrap_or(input_rate);
+    let cache_write_rate = row.cache_creation_input_token_cost.unwrap_or(input_rate);
 
     // `input_tokens` from most providers is inclusive of cached reads
     // and (for Anthropic) cache writes; subtract those to avoid
@@ -298,7 +282,10 @@ mod tests {
         let row = p.lookup("openai", "gpt-4o").unwrap();
         let expected = 1_000.0 * row.input_cost_per_token.unwrap_or(0.0)
             + 1_000.0 * row.output_cost_per_token.unwrap_or(0.0);
-        assert!((cost - expected).abs() < 1e-12, "cost was {cost}, expected {expected}");
+        assert!(
+            (cost - expected).abs() < 1e-12,
+            "cost was {cost}, expected {expected}"
+        );
     }
 
     #[test]
@@ -314,7 +301,10 @@ mod tests {
 
         let cost = p.compute_cost("openai", "gpt-4o", &u).unwrap();
         let expected = 500.0 * input_rate + 1_500.0 * cached_rate + 500.0 * output_rate;
-        assert!((cost - expected).abs() < 1e-12, "cost was {cost}, expected {expected}");
+        assert!(
+            (cost - expected).abs() < 1e-12,
+            "cost was {cost}, expected {expected}"
+        );
     }
 
     #[test]
@@ -335,10 +325,8 @@ mod tests {
         let cost = p
             .compute_cost("anthropic", "claude-opus-4-20250514", &u)
             .unwrap();
-        let expected = 1_500.0 * input_rate
-            + 1_000.0 * write_rate
-            + 500.0 * read_rate
-            + 100.0 * output_rate;
+        let expected =
+            1_500.0 * input_rate + 1_000.0 * write_rate + 500.0 * read_rate + 100.0 * output_rate;
         assert!(
             (cost - expected).abs() < 1e-12,
             "cost was {cost}, expected {expected}",

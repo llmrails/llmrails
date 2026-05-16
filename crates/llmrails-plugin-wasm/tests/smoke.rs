@@ -4,8 +4,7 @@
 use std::time::Duration;
 
 use llmrails_plugin_wasm::{
-    Decision, PipelineConfig, PluginPipeline, PluginSource, PluginSpec, Rejection,
-    RequestEnvelope,
+    Decision, PipelineConfig, PluginPipeline, PluginSource, PluginSpec, Rejection, RequestEnvelope,
 };
 use serde_json::json;
 
@@ -179,7 +178,10 @@ async fn fail_open_masks_trap() {
 
     let env = empty_envelope();
     let r = p.on_request_received(&env).await;
-    assert!(r.rejection.is_none(), "fail_open=true should mask plugin errors");
+    assert!(
+        r.rejection.is_none(),
+        "fail_open=true should mask plugin errors"
+    );
 
     let events = p.events("bad");
     assert_eq!(events.len(), 1);

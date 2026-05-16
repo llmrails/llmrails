@@ -56,10 +56,7 @@ pub async fn info(State(state): State<AppState>) -> Response {
     let local = local_pod_id();
     let mut peers = Vec::new();
     if cluster_enabled
-        && let Ok(entries) = state
-            .config_provider
-            .get_all_raw(Some(PODS_PREFIX))
-            .await
+        && let Ok(entries) = state.config_provider.get_all_raw(Some(PODS_PREFIX)).await
     {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

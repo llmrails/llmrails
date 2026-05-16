@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 use super::{
     StreamOutputCollector, chunk_span_properties, request_span_properties, response_span_properties,
 };
-use crate::proxy::utils::trace::policy::TelemetryPolicy;
 use crate::gateway::{
     providers::openai::OpenAIDef,
     types::{
@@ -16,6 +15,7 @@ use crate::gateway::{
         },
     },
 };
+use crate::proxy::utils::trace::policy::TelemetryPolicy;
 
 fn property_value<'a>(properties: &'a [(String, String)], key: &str) -> Option<&'a str> {
     properties
@@ -85,7 +85,8 @@ fn request_span_properties_include_messages_tools_and_session_fields() {
     };
     let provider = OpenAIDef;
 
-    let properties = request_span_properties(&request, &provider, None, TelemetryPolicy::capture_all());
+    let properties =
+        request_span_properties(&request, &provider, None, TelemetryPolicy::capture_all());
 
     assert_eq!(property_value(&properties, "user.id"), Some("user-123"));
     assert_eq!(
@@ -176,7 +177,8 @@ fn response_span_properties_include_output_messages_and_usage() {
         previous_response_id: Some("resp_prev".into()),
     };
 
-    let properties = response_span_properties(&response, &Usage::default(), TelemetryPolicy::capture_all());
+    let properties =
+        response_span_properties(&response, &Usage::default(), TelemetryPolicy::capture_all());
 
     assert_eq!(
         property_value(&properties, "llm.output_messages.0.message.role"),
