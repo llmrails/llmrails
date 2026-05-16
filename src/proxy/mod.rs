@@ -38,7 +38,7 @@ use axum::{
 use crate::{
     cache::ResponseCache,
     config::{
-        Config,
+        Config, ConfigProvider,
         entities::{ResourceRegistry, RuntimeStore},
     },
     events::EventBus,
@@ -50,6 +50,7 @@ use crate::{
 pub struct AppState {
     #[allow(dead_code)]
     config: Arc<Config>,
+    config_provider: Arc<dyn ConfigProvider>,
     resources: Arc<ResourceRegistry>,
     gateway: Arc<Gateway>,
     events: EventBus,
@@ -63,6 +64,7 @@ impl AppState {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Arc<Config>,
+        config_provider: Arc<dyn ConfigProvider>,
         resources: Arc<ResourceRegistry>,
         gateway: Arc<Gateway>,
         events: EventBus,
@@ -73,6 +75,7 @@ impl AppState {
     ) -> Self {
         Self {
             config,
+            config_provider,
             resources,
             gateway,
             events,
@@ -81,6 +84,10 @@ impl AppState {
             mcp,
             runtime,
         }
+    }
+
+    pub fn config_provider(&self) -> &Arc<dyn ConfigProvider> {
+        &self.config_provider
     }
 
     pub fn resources(&self) -> Arc<ResourceRegistry> {
@@ -136,6 +143,16 @@ pub fn create_router(state: AppState) -> Result<Router> {
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(from_fn_with_state(state.clone(), middlewares::auth))
         .layer(from_fn(middlewares::trace));
+
+    // Health probe routes — added AFTER the auth + trace layers so
+    // they bypass both. Probes run at high frequency from kubelet and
+    // carry no credentials; tracing them would only add per-second
+    // span noise, and auth-checking them would deadlock readiness
+    // during a startup window where the auth-config provider is still
+    // booting.
+    router = router
+        .route("/healthz", get(handlers::health::healthz))
+        .route("/readyz", get(handlers::health::readyz));
 
     let cors = &state.config.server.proxy.cors;
     if cors.enabled {

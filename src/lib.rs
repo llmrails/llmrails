@@ -273,6 +273,7 @@ pub async fn run_with_provider(
 
     let proxy_router = proxy::create_router(proxy::AppState::new(
         config.clone(),
+        config_provider.clone(),
         resources.clone(),
         gateway,
         event_bus,
