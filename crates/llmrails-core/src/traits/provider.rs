@@ -13,6 +13,7 @@ use crate::{
         native::{NativeAnthropicMessagesSupport, NativeOpenAIResponsesSupport},
     },
     types::{
+        audio::{AudioSpeechRequest, AudioTranscriptionRequest},
         embed::{EmbedRequestBody, EmbedResponseBody, EmbeddingRequest, EmbeddingResponse},
         image::{
             ImageGenerationRequest, ImageGenerationResponse, ImageRequestBody, ImageResponseBody,
@@ -211,13 +212,7 @@ pub trait ProviderCapabilities: ChatTransform {
         None
     }
 
-    #[allow(dead_code)]
-    fn as_tts_transform(&self) -> Option<&dyn TtsTransform> {
-        None
-    }
-
-    #[allow(dead_code)]
-    fn as_stt_transform(&self) -> Option<&dyn SttTransform> {
+    fn as_audio_transform(&self) -> Option<&dyn AudioTransform> {
         None
     }
 
@@ -307,13 +302,64 @@ pub trait EmbedTransform: Send + Sync + 'static {
     }
 }
 
-/// Placeholder trait for text-to-speech until multimodal traits arrive.
-#[allow(dead_code)]
-pub trait TtsTransform: Send + Sync + 'static {}
+/// Provider-specific transforms for the three audio endpoints. One
+/// trait, three endpoints — transcription / translation / speech all
+/// route through the same provider definition (`whisper-1`, `tts-1`,
+/// etc. are all OpenAI models, all behind the same auth and base
+/// URL).
+pub trait AudioTransform: Send + Sync + 'static {
+    /// Endpoint path for `POST /v1/audio/transcriptions`.
+    fn audio_transcriptions_endpoint_path(&self, _model: &str) -> Cow<'static, str> {
+        Cow::Borrowed("/v1/audio/transcriptions")
+    }
+    /// Endpoint path for `POST /v1/audio/translations`.
+    fn audio_translations_endpoint_path(&self, _model: &str) -> Cow<'static, str> {
+        Cow::Borrowed("/v1/audio/translations")
+    }
+    /// Endpoint path for `POST /v1/audio/speech`.
+    fn audio_speech_endpoint_path(&self, _model: &str) -> Cow<'static, str> {
+        Cow::Borrowed("/v1/audio/speech")
+    }
 
-/// Placeholder trait for speech-to-text until multimodal traits arrive.
-#[allow(dead_code)]
-pub trait SttTransform: Send + Sync + 'static {}
+    /// Hook to map the parsed transcription/translation request onto
+    /// any provider-specific field renames. Default pass-through.
+    fn transform_audio_transcription_fields(
+        &self,
+        request: &AudioTranscriptionRequest,
+    ) -> Result<Vec<(String, String)>> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        out.push(("model".into(), request.model.clone()));
+        if let Some(v) = &request.language {
+            out.push(("language".into(), v.clone()));
+        }
+        if let Some(v) = &request.prompt {
+            out.push(("prompt".into(), v.clone()));
+        }
+        if let Some(v) = &request.response_format {
+            out.push(("response_format".into(), v.clone()));
+        }
+        if let Some(v) = request.temperature {
+            out.push(("temperature".into(), v.to_string()));
+        }
+        if let Some(values) = &request.timestamp_granularities {
+            for v in values {
+                out.push(("timestamp_granularities[]".into(), v.clone()));
+            }
+        }
+        if let Some(values) = &request.include {
+            for v in values {
+                out.push(("include[]".into(), v.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Hook to map the parsed speech request onto a provider-specific
+    /// JSON body. Default: serialize the struct verbatim.
+    fn transform_audio_speech_request(&self, request: &AudioSpeechRequest) -> Result<Value> {
+        serde_json::to_value(request).map_err(|error| GatewayError::Transform(error.to_string()))
+    }
+}
 
 /// Provider-specific image-generation request and response conversion.
 ///

@@ -8,8 +8,9 @@ use crate::{
     error::{GatewayError, Result},
     provider_instance::ProviderAuth,
     traits::{
-        ChatTransform, CompatQuirks, EmbedTransform, ImageGenTransform, ProviderCapabilities,
-        ProviderMeta, ProviderSemanticConventions, provider::encode_path_segment,
+        AudioTransform, ChatTransform, CompatQuirks, EmbedTransform, ImageGenTransform,
+        ProviderCapabilities, ProviderMeta, ProviderSemanticConventions,
+        provider::encode_path_segment,
     },
     types::{
         embed::{EmbedRequestBody, EmbeddingRequest},
@@ -136,11 +137,35 @@ impl ImageGenTransform for AzureDef {
     }
 }
 
+impl AudioTransform for AzureDef {
+    fn audio_transcriptions_endpoint_path(&self, model: &str) -> Cow<'static, str> {
+        Cow::Owned(format!(
+            "/openai/deployments/{}/audio/transcriptions",
+            encode_path_segment(model)
+        ))
+    }
+    fn audio_translations_endpoint_path(&self, model: &str) -> Cow<'static, str> {
+        Cow::Owned(format!(
+            "/openai/deployments/{}/audio/translations",
+            encode_path_segment(model)
+        ))
+    }
+    fn audio_speech_endpoint_path(&self, model: &str) -> Cow<'static, str> {
+        Cow::Owned(format!(
+            "/openai/deployments/{}/audio/speech",
+            encode_path_segment(model)
+        ))
+    }
+}
+
 impl ProviderCapabilities for AzureDef {
     fn as_embed_transform(&self) -> Option<&dyn EmbedTransform> {
         Some(self)
     }
     fn as_image_gen_transform(&self) -> Option<&dyn ImageGenTransform> {
+        Some(self)
+    }
+    fn as_audio_transform(&self) -> Option<&dyn AudioTransform> {
         Some(self)
     }
 }

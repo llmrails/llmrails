@@ -12,5 +12,4 @@ pub use provider::{
     ChatTransform, CompatQuirks, EmbedTransform, PreparedRequest, ProviderCapabilities,
     ProviderMeta, ProviderSemanticConventions, StreamReaderKind,
 };
-#[allow(unused_imports)]
-pub use provider::{ImageGenTransform, SttTransform, TtsTransform};
+pub use provider::{AudioTransform, ImageGenTransform};

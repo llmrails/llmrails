@@ -5,8 +5,8 @@ use crate::{
     error::{GatewayError, Result},
     provider_instance::ProviderAuth,
     traits::{
-        ChatTransform, CompatQuirks, EmbedTransform, ImageGenTransform, ProviderCapabilities,
-        ProviderMeta,
+        AudioTransform, ChatTransform, CompatQuirks, EmbedTransform, ImageGenTransform,
+        ProviderCapabilities, ProviderMeta,
     },
 };
 
@@ -53,11 +53,16 @@ impl EmbedTransform for OpenAIDef {}
 
 impl ImageGenTransform for OpenAIDef {}
 
+impl AudioTransform for OpenAIDef {}
+
 impl ProviderCapabilities for OpenAIDef {
     fn as_embed_transform(&self) -> Option<&dyn EmbedTransform> {
         Some(self)
     }
     fn as_image_gen_transform(&self) -> Option<&dyn ImageGenTransform> {
+        Some(self)
+    }
+    fn as_audio_transform(&self) -> Option<&dyn AudioTransform> {
         Some(self)
     }
 }

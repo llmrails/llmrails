@@ -1,0 +1,465 @@
+//! `/v1/audio/{transcriptions,translations,speech}` handlers.
+//!
+//! Three endpoints with two distinct shapes:
+//! * transcriptions + translations — multipart in, JSON out
+//! * speech — JSON in, binary audio out
+//!
+//! All three share the same provider auth + base URL + plugin
+//! pipeline. The handler parses what it needs out of the request body
+//! shape, hands a model-keyed identifier to plugins, and forwards.
+//!
+//! Caching is intentionally not wired for any audio endpoint in v1:
+//! transcription bodies are too large to hash cheaply and rarely
+//! reposted, and the cache layer doesn't yet store binary payloads
+//! (which speech needs). Add a separate audio-cache plugin once a
+//! customer asks.
+
+mod types;
+
+use std::time::Duration;
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{Multipart, State},
+    http::header::CONTENT_TYPE,
+    response::{IntoResponse, Response},
+};
+use bytes::Bytes;
+use fastrace::prelude::*;
+use llmrails_core::{
+    error::ProviderErrorClass,
+    types::{
+        audio::{
+            AudioFileBlob, AudioMultipartRequest, AudioSpeechRequest, AudioTranscriptionRequest,
+        },
+        common::Usage,
+    },
+};
+use log::error;
+pub use types::AudioError;
+use uuid::Uuid;
+
+use crate::{
+    config::entities::{Model, ResourceEntry, RouteRetryPolicy},
+    gateway::error::GatewayError,
+    proxy::{AppState, RequestContext, provider::create_provider_instance},
+    utils::future::{WithSpan, maybe_timeout},
+};
+
+pub async fn transcriptions(
+    state: State<AppState>,
+    request_ctx: RequestContext,
+    multipart: Multipart,
+) -> Result<Response, AudioError> {
+    audio_multipart_inner(state, request_ctx, multipart, false).await
+}
+
+pub async fn translations(
+    state: State<AppState>,
+    request_ctx: RequestContext,
+    multipart: Multipart,
+) -> Result<Response, AudioError> {
+    audio_multipart_inner(state, request_ctx, multipart, true).await
+}
+
+async fn parse_multipart(
+    mut multipart: Multipart,
+) -> Result<AudioMultipartRequest, AudioError> {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let mut file: Option<AudioFileBlob> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AudioError::MultipartParse(e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "file" {
+            let filename = field.file_name().unwrap_or("audio").to_string();
+            let content_type = field
+                .content_type()
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| AudioError::MultipartParse(e.to_string()))?;
+            file = Some(AudioFileBlob {
+                filename,
+                content_type,
+                bytes,
+            });
+        } else {
+            let value = field
+                .text()
+                .await
+                .map_err(|e| AudioError::MultipartParse(e.to_string()))?;
+            fields.push((name, value));
+        }
+    }
+    let file = file.ok_or_else(|| AudioError::MissingField("file".into()))?;
+    Ok(AudioMultipartRequest { fields, file })
+}
+
+// `AudioError` is large (carries an axum `Response` via the
+// `RateLimitError::Raw` variant) so clippy flags the `Err` size on
+// any fallible helper. This function is called once per request on
+// a multipart-only path; the size cost is acceptable.
+#[allow(clippy::result_large_err)]
+fn build_transcription_request(parsed: &AudioMultipartRequest) -> Result<AudioTranscriptionRequest, AudioError> {
+    let mut model: Option<String> = None;
+    let mut language: Option<String> = None;
+    let mut prompt: Option<String> = None;
+    let mut response_format: Option<String> = None;
+    let mut temperature: Option<f32> = None;
+    let mut timestamp_granularities: Vec<String> = Vec::new();
+    let mut include: Vec<String> = Vec::new();
+    for (k, v) in &parsed.fields {
+        match k.as_str() {
+            "model" => model = Some(v.clone()),
+            "language" => language = Some(v.clone()),
+            "prompt" => prompt = Some(v.clone()),
+            "response_format" => response_format = Some(v.clone()),
+            "temperature" => temperature = v.parse().ok(),
+            "timestamp_granularities[]" => timestamp_granularities.push(v.clone()),
+            "include[]" => include.push(v.clone()),
+            _ => {}
+        }
+    }
+    let model = model.ok_or_else(|| AudioError::MissingField("model".into()))?;
+    Ok(AudioTranscriptionRequest {
+        model,
+        language,
+        prompt,
+        response_format,
+        temperature,
+        timestamp_granularities: if timestamp_granularities.is_empty() {
+            None
+        } else {
+            Some(timestamp_granularities)
+        },
+        include: if include.is_empty() { None } else { Some(include) },
+    })
+}
+
+async fn audio_multipart_inner(
+    State(state): State<AppState>,
+    mut request_ctx: RequestContext,
+    multipart: Multipart,
+    translate: bool,
+) -> Result<Response, AudioError> {
+    let plugins = state.plugins().clone();
+    plugins.on_request_received(&mut request_ctx).await?;
+
+    let parsed = parse_multipart(multipart).await?;
+    let mut request_data = build_transcription_request(&parsed)?;
+
+    let identifier = request_data.model.clone();
+    plugins.on_authorize(&mut request_ctx, &identifier).await?;
+
+    let route_seed = Uuid::new_v4().to_string();
+    let resources = state.resources();
+    let resolved = resources
+        .resolve_attempts(&identifier, &route_seed)
+        .ok_or(AudioError::MissingModelInContext)?;
+
+    let retry_on: Vec<String> = resolved
+        .route
+        .as_ref()
+        .and_then(|r| r.retry_policy.as_ref())
+        .map(|p| p.effective_retry_on())
+        .unwrap_or_else(|| {
+            RouteRetryPolicy::default_retry_on()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        });
+    let max_attempts = resolved
+        .route
+        .as_ref()
+        .and_then(|r| r.retry_policy.as_ref())
+        .and_then(|p| p.max_attempts.map(|m| m as usize))
+        .unwrap_or(resolved.attempts.len())
+        .min(resolved.attempts.len())
+        .max(1);
+
+    let gateway = state.gateway();
+    let mut last_error: Option<AudioError> = None;
+
+    for (idx, model_entry) in resolved.attempts.iter().take(max_attempts).enumerate() {
+        prepare_attempt_context(&mut request_ctx, model_entry).await;
+        request_data.model = model_entry.model.clone();
+
+        let has_next_attempt = idx + 1 < resolved.attempts.len() && idx + 1 < max_attempts;
+
+        if let Err(rej) = plugins.pre_upstream(&mut request_ctx).await {
+            if rej.is_attempt_local() && has_next_attempt {
+                last_error = Some(rej.into());
+                continue;
+            }
+            return Err(rej.into());
+        }
+
+        let timeout = model_entry.timeout.map(Duration::from_millis);
+        let provider = match model_entry.provider(resources.as_ref()) {
+            Some(p) => p,
+            None => {
+                return Err(AudioError::GatewayError(GatewayError::Internal(format!(
+                    "provider {} not found",
+                    model_entry.provider_id
+                ))));
+            }
+        };
+        let provider_instance = match create_provider_instance(gateway.as_ref(), &provider) {
+            Ok(p) => p,
+            Err(err) => return Err(err.into()),
+        };
+
+        let span_name = if translate {
+            "llmrails.audio.translations"
+        } else {
+            "llmrails.audio.transcriptions"
+        };
+        let span = Span::enter_with_local_parent(span_name);
+        span.add_property(|| ("llmrails.route.attempt_idx", idx.to_string()));
+        if let Some(route) = resolved.route.as_ref() {
+            span.add_property(|| ("llmrails.route.name", route.name.clone()));
+        }
+        span.add_property(|| ("llmrails.model", model_entry.model.clone()));
+        span.add_property(|| {
+            (
+                "llmrails.provider",
+                provider_instance.def.name().to_string(),
+            )
+        });
+
+        let upstream_call_start = std::time::Instant::now();
+        let (response, span) = (WithSpan {
+            inner: maybe_timeout(
+                timeout,
+                gateway.audio_transcription(
+                    &request_data,
+                    &parsed.file,
+                    translate,
+                    &provider_instance,
+                ),
+            ),
+            span: Some(span),
+        })
+        .await;
+        let upstream_elapsed = upstream_call_start.elapsed();
+        request_ctx
+            .extensions_mut()
+            .await
+            .insert(crate::proxy::UpstreamCallElapsed(upstream_elapsed));
+
+        crate::utils::metrics::record_upstream_attempt(
+            &model_entry.provider_id,
+            &model_entry.model,
+            match &response {
+                Ok(Ok(_)) => crate::utils::metrics::OUTCOME_SUCCESS,
+                Ok(Err(err)) => err.error_class().as_str(),
+                Err(_) => crate::utils::metrics::OUTCOME_TIMEOUT,
+            },
+            idx,
+        );
+
+        match response {
+            Ok(Ok(value)) => {
+                let usage = Usage::default();
+                let mut resp = Json(value).into_response();
+                plugins.post_upstream(&mut request_ctx, &usage, false).await;
+                plugins
+                    .inject_response_headers(&mut request_ctx, resp.headers_mut())
+                    .await;
+                return Ok(resp);
+            }
+            Ok(Err(err)) => {
+                span.add_property(|| ("error.type", "gateway_error"));
+                error!("Audio upstream error: {err}");
+                let class = err.error_class();
+                let http_status = if let GatewayError::Provider { status, .. } = &err {
+                    Some(status.as_u16())
+                } else {
+                    None
+                };
+                plugins.on_error(&mut request_ctx, class, http_status).await;
+                if has_next_attempt && retry_on.iter().any(|s| s == class.as_str()) {
+                    last_error = Some(AudioError::GatewayError(err));
+                    continue;
+                }
+                return Err(AudioError::GatewayError(err));
+            }
+            Err(elapsed) => {
+                span.add_property(|| ("error.type", "timeout"));
+                plugins
+                    .on_error(&mut request_ctx, ProviderErrorClass::Timeout, None)
+                    .await;
+                if has_next_attempt && retry_on.iter().any(|s| s == "timeout") {
+                    last_error = Some(AudioError::Timeout(elapsed));
+                    continue;
+                }
+                return Err(AudioError::Timeout(elapsed));
+            }
+        }
+    }
+
+    Err(last_error.unwrap_or(AudioError::MissingModelInContext))
+}
+
+pub async fn speech(
+    State(state): State<AppState>,
+    mut request_ctx: RequestContext,
+    Json(mut request_data): Json<AudioSpeechRequest>,
+) -> Result<Response, AudioError> {
+    let plugins = state.plugins().clone();
+    plugins.on_request_received(&mut request_ctx).await?;
+
+    let identifier = request_data.model.clone();
+    plugins.on_authorize(&mut request_ctx, &identifier).await?;
+
+    let route_seed = Uuid::new_v4().to_string();
+    let resources = state.resources();
+    let resolved = resources
+        .resolve_attempts(&identifier, &route_seed)
+        .ok_or(AudioError::MissingModelInContext)?;
+
+    let retry_on: Vec<String> = resolved
+        .route
+        .as_ref()
+        .and_then(|r| r.retry_policy.as_ref())
+        .map(|p| p.effective_retry_on())
+        .unwrap_or_else(|| {
+            RouteRetryPolicy::default_retry_on()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        });
+    let max_attempts = resolved
+        .route
+        .as_ref()
+        .and_then(|r| r.retry_policy.as_ref())
+        .and_then(|p| p.max_attempts.map(|m| m as usize))
+        .unwrap_or(resolved.attempts.len())
+        .min(resolved.attempts.len())
+        .max(1);
+
+    let gateway = state.gateway();
+    let mut last_error: Option<AudioError> = None;
+
+    for (idx, model_entry) in resolved.attempts.iter().take(max_attempts).enumerate() {
+        prepare_attempt_context(&mut request_ctx, model_entry).await;
+        request_data.model = model_entry.model.clone();
+
+        let has_next_attempt = idx + 1 < resolved.attempts.len() && idx + 1 < max_attempts;
+
+        if let Err(rej) = plugins.pre_upstream(&mut request_ctx).await {
+            if rej.is_attempt_local() && has_next_attempt {
+                last_error = Some(rej.into());
+                continue;
+            }
+            return Err(rej.into());
+        }
+
+        let timeout = model_entry.timeout.map(Duration::from_millis);
+        let provider = match model_entry.provider(resources.as_ref()) {
+            Some(p) => p,
+            None => {
+                return Err(AudioError::GatewayError(GatewayError::Internal(format!(
+                    "provider {} not found",
+                    model_entry.provider_id
+                ))));
+            }
+        };
+        let provider_instance = match create_provider_instance(gateway.as_ref(), &provider) {
+            Ok(p) => p,
+            Err(err) => return Err(err.into()),
+        };
+
+        let span = Span::enter_with_local_parent("llmrails.audio.speech");
+        span.add_property(|| ("llmrails.route.attempt_idx", idx.to_string()));
+        if let Some(route) = resolved.route.as_ref() {
+            span.add_property(|| ("llmrails.route.name", route.name.clone()));
+        }
+        span.add_property(|| ("llmrails.model", model_entry.model.clone()));
+
+        let upstream_call_start = std::time::Instant::now();
+        let (response, span) = (WithSpan {
+            inner: maybe_timeout(timeout, gateway.audio_speech(&request_data, &provider_instance)),
+            span: Some(span),
+        })
+        .await;
+        let upstream_elapsed = upstream_call_start.elapsed();
+        request_ctx
+            .extensions_mut()
+            .await
+            .insert(crate::proxy::UpstreamCallElapsed(upstream_elapsed));
+
+        crate::utils::metrics::record_upstream_attempt(
+            &model_entry.provider_id,
+            &model_entry.model,
+            match &response {
+                Ok(Ok(_)) => crate::utils::metrics::OUTCOME_SUCCESS,
+                Ok(Err(err)) => err.error_class().as_str(),
+                Err(_) => crate::utils::metrics::OUTCOME_TIMEOUT,
+            },
+            idx,
+        );
+
+        match response {
+            Ok(Ok(audio)) => {
+                let usage = Usage::default();
+                let body_bytes: Bytes = audio.bytes;
+                let mut resp = Response::builder()
+                    .status(200)
+                    .header(CONTENT_TYPE, audio.content_type)
+                    .body(Body::from(body_bytes))
+                    .map_err(|e| {
+                        AudioError::GatewayError(GatewayError::Internal(format!(
+                            "build audio response: {e}"
+                        )))
+                    })?;
+                plugins.post_upstream(&mut request_ctx, &usage, false).await;
+                plugins
+                    .inject_response_headers(&mut request_ctx, resp.headers_mut())
+                    .await;
+                return Ok(resp);
+            }
+            Ok(Err(err)) => {
+                span.add_property(|| ("error.type", "gateway_error"));
+                error!("Audio upstream error: {err}");
+                let class = err.error_class();
+                let http_status = if let GatewayError::Provider { status, .. } = &err {
+                    Some(status.as_u16())
+                } else {
+                    None
+                };
+                plugins.on_error(&mut request_ctx, class, http_status).await;
+                if has_next_attempt && retry_on.iter().any(|s| s == class.as_str()) {
+                    last_error = Some(AudioError::GatewayError(err));
+                    continue;
+                }
+                return Err(AudioError::GatewayError(err));
+            }
+            Err(elapsed) => {
+                span.add_property(|| ("error.type", "timeout"));
+                plugins
+                    .on_error(&mut request_ctx, ProviderErrorClass::Timeout, None)
+                    .await;
+                if has_next_attempt && retry_on.iter().any(|s| s == "timeout") {
+                    last_error = Some(AudioError::Timeout(elapsed));
+                    continue;
+                }
+                return Err(AudioError::Timeout(elapsed));
+            }
+        }
+    }
+
+    Err(last_error.unwrap_or(AudioError::MissingModelInContext))
+}
+
+async fn prepare_attempt_context(ctx: &mut RequestContext, model: &ResourceEntry<Model>) {
+    let mut ext = ctx.extensions_mut().await;
+    ext.insert(model.clone());
+    crate::proxy::plugin::rate_limit::drop_attempt_state(&mut ext);
+}

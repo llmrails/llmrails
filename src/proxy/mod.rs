@@ -144,6 +144,21 @@ pub fn create_router(state: AppState) -> Result<Router> {
             "/v1/images/generations",
             post(handlers::images::image_generations),
         )
+        // Audio endpoints. OpenAI caps audio uploads at 25 MB on
+        // Whisper / gpt-4o-transcribe — match that ceiling so we
+        // bounce oversize requests at the gateway instead of letting
+        // them traverse the upstream connection only to fail.
+        .route(
+            "/v1/audio/transcriptions",
+            post(handlers::audio::transcriptions)
+                .layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/audio/translations",
+            post(handlers::audio::translations)
+                .layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
+        .route("/v1/audio/speech", post(handlers::audio::speech))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(from_fn_with_state(state.clone(), middlewares::auth))
         .layer(from_fn(middlewares::trace));

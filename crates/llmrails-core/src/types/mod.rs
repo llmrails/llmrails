@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod audio;
 pub mod bedrock;
 pub mod common;
 pub mod embed;

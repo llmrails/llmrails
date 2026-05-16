@@ -38,6 +38,11 @@ pub enum GatewayError {
     #[error("image generation not supported by provider {provider}")]
     ImageGenerationNotSupported { provider: String },
 
+    /// The provider does not implement an audio endpoint
+    /// (transcription, translation, or speech).
+    #[error("audio not supported by provider {provider}")]
+    AudioNotSupported { provider: String },
+
     /// Internal gateway or server-side configuration error.
     #[error("internal: {0}")]
     Internal(String),
@@ -90,7 +95,8 @@ impl GatewayError {
             Self::Http(_) | Self::Stream(_) => StatusCode::BAD_GATEWAY,
             Self::NativeNotSupported { .. }
             | Self::EmbeddingsNotSupported { .. }
-            | Self::ImageGenerationNotSupported { .. } => {
+            | Self::ImageGenerationNotSupported { .. }
+            | Self::AudioNotSupported { .. } => {
                 StatusCode::NOT_IMPLEMENTED
             }
         }
@@ -166,7 +172,8 @@ impl GatewayError {
             Self::Transform(_) => ProviderErrorClass::Serialization,
             Self::NativeNotSupported { .. }
             | Self::EmbeddingsNotSupported { .. }
-            | Self::ImageGenerationNotSupported { .. } => {
+            | Self::ImageGenerationNotSupported { .. }
+            | Self::AudioNotSupported { .. } => {
                 ProviderErrorClass::NotImplemented
             }
             Self::Internal(_) => ProviderErrorClass::Internal,

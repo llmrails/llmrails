@@ -369,6 +369,134 @@ impl Gateway {
         transform.transform_image_generation_response(response_body)
     }
 
+    /// Audio transcription / translation entry point. Streams the
+    /// multipart body to the upstream untouched aside from the
+    /// field-rename hook on the provider transform. Returns the JSON
+    /// response body verbatim — caller wraps in
+    /// [`crate::types::audio::AudioTranscriptionResponse`].
+    ///
+    /// `translate=false` hits `/v1/audio/transcriptions`,
+    /// `translate=true` hits `/v1/audio/translations`.
+    #[fastrace::trace]
+    pub async fn audio_transcription(
+        &self,
+        request: &crate::types::audio::AudioTranscriptionRequest,
+        file: &crate::types::audio::AudioFileBlob,
+        translate: bool,
+        instance: &ProviderInstance,
+    ) -> Result<Value> {
+        let transform = instance.def.as_audio_transform().ok_or_else(|| {
+            GatewayError::AudioNotSupported {
+                provider: instance.def.name().to_string(),
+            }
+        })?;
+
+        let endpoint_path = if translate {
+            transform.audio_translations_endpoint_path(&request.model)
+        } else {
+            transform.audio_transcriptions_endpoint_path(&request.model)
+        };
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path.as_ref());
+        let headers = instance.build_headers()?;
+
+        let fields = transform.transform_audio_transcription_fields(request)?;
+
+        let mut form = reqwest::multipart::Form::new();
+        for (k, v) in fields {
+            form = form.text(k, v);
+        }
+        let file_part = reqwest::multipart::Part::bytes(file.bytes.to_vec())
+            .file_name(file.filename.clone())
+            .mime_str(&file.content_type)
+            .map_err(|e| GatewayError::Validation(format!("invalid upload mime type: {e}")))?;
+        form = form.part("file", file_part);
+
+        let client = self.client_for(instance);
+        let req = client
+            .request(Method::POST, reqwest::Url::parse(&url).map_err(|e| {
+                GatewayError::Validation(format!(
+                    "provider {} produced invalid request url {}: {}",
+                    instance.def.name(),
+                    url,
+                    e
+                ))
+            })?)
+            .headers(headers)
+            .headers(fastrace_reqwest::traceparent_headers())
+            .multipart(form)
+            .timeout(self.config.complete_request_timeout);
+
+        let response = req.send().await.map_err(GatewayError::Http)?;
+        if !response.status().is_success() {
+            return Err(provider_error(response, instance.def.name()).await);
+        }
+        // Upstreams emit `application/json` for json/verbose_json
+        // response_format, `text/plain` for text/srt/vtt. We
+        // normalise both into a JSON Value so the handler can shape
+        // the wire response consistently — text responses become
+        // `{"text": "..."}`.
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        if content_type.starts_with("application/json") {
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| GatewayError::Transform(e.to_string()))
+        } else {
+            let s = String::from_utf8_lossy(&bytes).into_owned();
+            Ok(serde_json::json!({ "text": s }))
+        }
+    }
+
+    /// Text-to-speech entry point. JSON in, binary audio out. Returns
+    /// the raw bytes + Content-Type so the handler can forward them
+    /// verbatim to the client.
+    #[fastrace::trace]
+    pub async fn audio_speech(
+        &self,
+        request: &crate::types::audio::AudioSpeechRequest,
+        instance: &ProviderInstance,
+    ) -> Result<crate::types::audio::AudioSpeechResponse> {
+        let transform = instance.def.as_audio_transform().ok_or_else(|| {
+            GatewayError::AudioNotSupported {
+                provider: instance.def.name().to_string(),
+            }
+        })?;
+
+        let endpoint_path = transform.audio_speech_endpoint_path(&request.model);
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path.as_ref());
+        let headers = instance.build_headers()?;
+        let body = transform.transform_audio_speech_request(request)?;
+
+        let prepared =
+            self.prepare_json_request(instance, Method::POST, url, headers, &body, false)?;
+        let response = self.send_request(instance, prepared).await?;
+
+        if !response.status().is_success() {
+            return Err(provider_error(response, instance.def.name()).await);
+        }
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        Ok(crate::types::audio::AudioSpeechResponse {
+            bytes,
+            content_type,
+        })
+    }
+
     async fn resolve_session(
         &self,
         hub_request: &mut ChatCompletionRequest,
