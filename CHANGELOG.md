@@ -7,7 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [0.2.0] — 2026-05-16
+
+Major OSS-readiness pass. Three parallel streams shipped in one day:
+correctness close-the-loop, infrastructure expansion, observability
+polish. 13 new endpoint slices on the public surface; gateway-owned
+file storage; per-provider connection isolation; full OpenTelemetry
+trace stitching with W3C `traceparent` forwarding; Kubernetes-native
+deployment via the new Helm chart.
+
+### Added — Multimodal endpoints
+
+- **`POST /v1/images/generations`** (OpenAI + Azure OpenAI). New
+  `ImageGenTransform` trait with default OpenAI pass-through;
+  Azure overrides the path to `/openai/deployments/{model}/images/
+  generations` and strips the inferred model field.
+- **`POST /v1/images/edits`** + **`POST /v1/images/variations`**
+  (OpenAI only). Multipart in (image PNG + optional mask + form
+  fields), JSON out. Azure overrides both path methods to `None` so
+  the handler responds 501 cleanly.
+- **`POST /v1/audio/transcriptions`** + **`POST /v1/audio/translations`**
+  + **`POST /v1/audio/speech`** (OpenAI + Azure OpenAI). New
+  `AudioTransform` trait. Multipart in for transcription /
+  translation (25 MB body cap matching Whisper); JSON in / binary
+  out for speech with `Content-Type` propagated from upstream.
+- **`/v1/files`** CRUD + `/content` — gateway-owned file storage.
+  New `FileStore` trait + `LocalFileStore` filesystem-backed impl
+  guarded by an `LLMRAILS_FILES_ROOT` env var (unset → endpoints
+  respond 501 cleanly via the `DisabledFileStore` default). Path-
+  traversal protection on every id.
+- **`/v1/batches`** CRUD + `/cancel` — passthrough to the first
+  configured `openai`-typed provider (override with
+  `x-llmrails-provider` request header). New
+  `Gateway::passthrough_json` helper reusable for future passthrough
+  routes.
+
+### Added — Infrastructure
 
 - **Helm chart** (`charts/llmrails/`). Standard chart with values for
   image, replicas / autoscaling (HPA), ingress, NetworkPolicy, PDB,
@@ -27,6 +62,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peers with a live control plane. Both routes bypass the auth and
   trace middleware layers — no credentials required, no span noise at
   kubelet probe cadence.
+- **Per-provider `reqwest::Client` bulkhead.** Each provider
+  definition now gets its own connection pool, lazily built on first
+  use. Slow Bedrock no longer starves OpenAI's connection slots.
+  Keyed by `ProviderCapabilities::name()` so instances of the same
+  provider with different api keys share the pool — reqwest handles
+  per-host isolation internally. New
+  `llmrails_gateway_provider_clients_total{provider}` counter fires
+  on first-build.
+- **Streaming response cache.** Captures the raw SSE frames from a
+  successful streaming upstream and replays them verbatim on the
+  next identical request. Adapter-agnostic — relies only on the
+  existing `serialize_chunk_payload` + `sse_event_type` hooks.
+  Closes the long-standing ~0% hit rate on streaming traffic.
+
+### Added — Reliability
+
+- **Honor upstream `Retry-After` on same-provider retry.** The
+  gateway parses the RFC 9110 delta-seconds form on `429` responses
+  and sleeps before the next attempt (capped at 5 s so a misbehaving
+  upstream returning `Retry-After: 600` can't pin a request open).
+  Cross-provider fallback skips the sleep since the hint is
+  provider-scoped.
+- **Background-task panic supervision.** Long-running tasks
+  (health monitor, MCP manager + per-server refresh loops, webhook
+  dispatcher, etcd watch supervisor) are now wrapped so a panic
+  surfaces as a logged error + counter increment instead of silently
+  killing the subsystem. Health monitor auto-restarts on panic with
+  exponential backoff up to 30 s; the others log + record but don't
+  auto-restart (their owned state — mpsc receivers, watch streams —
+  can't be safely rebuilt mid-flight). New
+  `llmrails_background_task_panics_total{task}` counter.
+- **etcd disk-cache admin surfacing.** Admin writes during degraded
+  mode now return HTTP 503 with
+  `{"code":"control_plane_offline","error_msg":"…"}` so clients can
+  distinguish "control plane offline" from a real 500. The
+  `/admin/observability/summary` endpoint exposes `control_plane.
+  degraded` + `control_plane.snapshot_age_secs` for UI banners.
+
+### Added — Auth
+
+- **OIDC `groups` claim → `Principal.groups`.** The previously
+  parsed-but-unused `LLMRAILS_OIDC_GROUPS_CLAIM` is now wired
+  end-to-end. Group memberships from the IdP flow through the
+  session cookie into the request principal, where the RBAC plugin
+  consults them for `access_profile` resolution.
+
+### Added — Observability (Stream C polish)
+
+- **W3C `traceparent` forwarding** to upstream providers via
+  `fastrace-reqwest`. Distributed traces now stitch through the
+  gateway for any backend that propagates the header (self-hosted
+  vLLM/TGI/Ollama, internal proxies, APM agents on both sides of
+  the HTTP call). Public SaaS providers accept the header but don't
+  currently emit OTel spans, so it's a no-op there — but costless.
+- **`gateway.send_request` fastrace span** carrying
+  `http.request.method`, `server.address`, `http.response.status_code`,
+  and `error.type` on non-2xx (`rate_limited`,
+  `upstream_server_error`, `upstream_client_error`, `timeout`,
+  `network_connect`, `network_request`, `http_other`).
+- **LLM latency histogram bucket overrides** via an OTel SDK view.
+  Replaces the default 10 s top bucket with
+  `[100, 500, 1000, 2000, 5000, 10000, 30000, 60000, 120000, 300000]`
+  ms — coverage for o1 / claude-opus / deepseek-r1 long-thinking
+  flows and batch endpoints.
+- **`llmrails_proxy_overhead{model}` histogram** — request total
+  minus upstream-call wall time. Tells operators how much latency is
+  gateway vs upstream.
+- **`llmrails_core_inter_token_latency{model}` (TTBT)** — gap
+  between consecutive output chunks on streaming responses. Catches
+  upstream throughput regressions that don't move first-token
+  latency.
+- **`llmrails_cache_lookup_total{result=hit|miss|skip}`** —
+  cache hit rate over time.
+- **`llmrails_upstream_attempt_total{provider, model, outcome,
+  attempt_idx}`** — distinguishes "succeeded first try" from
+  "succeeded after fallback"; non-success outcomes by error class
+  expose retry budget consumption.
+- **`llmrails_event_bus_queue_depth` gauge** — sampled on every
+  drain cycle via `Receiver::{max_capacity, capacity}` (not a held
+  Sender — that would block orderly shutdown).
+
+### Added — Resilience
+
+- **Configurable HTTP client tuning** via the new
 - **Configurable HTTP client tuning** via the new
   `llmrails_core::gateway::HttpClientConfig` struct. Exposes
   `connect_timeout`, `complete_request_timeout`, `stream_idle_timeout`,

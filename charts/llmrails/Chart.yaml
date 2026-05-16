@@ -9,11 +9,11 @@ type: application
 # Chart version follows semver of the chart itself. Operators upgrade
 # the chart independently of the gateway binary; bump on every
 # template change.
-version: 0.1.0
+version: 0.2.0
 # appVersion is the upstream llmrails binary version — kept in sync
 # with `version` in /Cargo.toml so `helm install --version` aligns
 # with `docker pull ghcr.io/llmrails/llmrails:<tag>`.
-appVersion: "0.1.0"
+appVersion: "0.2.0"
 kubeVersion: ">=1.24.0-0"
 home: https://github.com/llmrails/llmrails
 sources:

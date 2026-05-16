@@ -23,32 +23,60 @@
 
 ## Features
 
+### 🌐 OpenAI-Compatible Endpoint Surface
+
+| Endpoint | Status | Provider Coverage |
+|---|:---:|---|
+| `POST /v1/chat/completions` | ✅ | All 18 providers |
+| `POST /v1/messages` (Anthropic) | ✅ | Anthropic + bridge from any chat provider |
+| `POST /v1/responses` | ✅ | OpenAI (native) + bridge |
+| `POST /v1/embeddings` | ✅ | OpenAI, Azure, Gemini, … |
+| `POST /v1/images/generations` | ✅ | OpenAI, Azure |
+| `POST /v1/images/edits` | ✅ | OpenAI |
+| `POST /v1/images/variations` | ✅ | OpenAI |
+| `POST /v1/audio/transcriptions` | ✅ | OpenAI, Azure |
+| `POST /v1/audio/translations` | ✅ | OpenAI, Azure |
+| `POST /v1/audio/speech` | ✅ | OpenAI, Azure |
+| `/v1/files` CRUD + `/content` | ✅ | Gateway-owned storage (local FS) |
+| `/v1/batches` CRUD + `/cancel` | ✅ | OpenAI passthrough |
+| `GET /healthz` / `GET /readyz` | ✅ | Kubernetes probe targets |
+
 ### 🌐 Multi-Provider Support
 
-| Provider | Chat Completions | Streaming | Embeddings |
-|---|:---:|:---:|:---:|
-| 🟢 OpenAI | ✅ | ✅ | ✅ |
-| 🟠 Anthropic | ✅ | ✅ | — |
-| 🔵 Gemini | ✅ | ✅ | ✅ |
-| 🐋 DeepSeek | ✅ | ✅ | — |
-| 🔌 OpenAI-Compatible | ✅ | ✅ | ✅ |
+| Provider | Chat | Streaming | Embeddings | Images | Audio |
+|---|:---:|:---:|:---:|:---:|:---:|
+| 🟢 OpenAI | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 🟠 Anthropic | ✅ | ✅ | — | — | — |
+| 🔵 Gemini | ✅ | ✅ | ✅ | — | — |
+| 🟣 Azure OpenAI | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 🟡 Bedrock | ✅ | ✅ | — | — | — |
+| 🐋 DeepSeek | ✅ | ✅ | — | — | — |
+| 🔌 OpenAI-Compatible | ✅ | ✅ | ✅ | — | — |
+
+Plus Cohere, Groq, xAI, Fireworks, Mistral, Moonshot, ModelScope, OpenRouter, SiliconFlow, StepFun, Zhipu (chat-only).
 
 ### 🚦 Traffic Management
 
 - Rate limiting — RPM, RPD, TPM, TPD, and concurrent request limits
 - Per-model and per-key access control
 - Request validation with JSON Schema
+- Per-provider `reqwest::Client` bulkhead — slow upstreams cannot starve fast ones
+- `Retry-After` honored on `429` with capped backoff
+- Streaming response cache via SSE-frame capture + replay
 
 ### 🛡️ Security & Auth
 
 - API key authentication on all proxy requests
 - Per-key model allowlist
 - Admin API key protection
+- Optional OIDC admin auth (Okta / Auth0 / Keycloak / Google) with `groups`-claim → RBAC mapping
 
 ### 📊 Observability
 
-- OpenTelemetry distributed tracing (Jaeger / Zipkin)
-- Prometheus metrics export
+- OpenTelemetry distributed tracing (Jaeger / Tempo / Honeycomb)
+- W3C `traceparent` propagation to upstream providers — distributed traces stitch through the gateway
+- OTel-pushed metrics with custom histogram buckets for LLM latency (covers o1/opus 30s-5min flows)
+- Inter-token (TTBT) histogram, proxy-overhead histogram, cache hit/miss, upstream-attempt counter
 - Structured logging via [`logforth`](https://crates.io/crates/logforth)
 
 ### 🎨 Admin & Management
@@ -57,6 +85,11 @@
 - React-based Admin Dashboard
 - Model CRUD / API Key CRUD / Chat Playground
 - etcd-backed dynamic configuration (no restarts needed)
+- Graceful degraded-mode boot when etcd is unreachable — serves from disk snapshot
+
+### ☸️ Kubernetes
+
+- Production-shaped Helm chart at [`charts/llmrails/`](./charts/llmrails) with autoscaling, ingress, PDB, NetworkPolicy, securityContext (non-root, read-only FS), and OTel exporter env wiring
 
 ---
 
