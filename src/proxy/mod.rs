@@ -42,6 +42,7 @@ use crate::{
         entities::{ResourceRegistry, RuntimeStore},
     },
     events::EventBus,
+    files::FileStore,
     gateway::Gateway,
     mcp::McpManager,
 };
@@ -58,6 +59,7 @@ pub struct AppState {
     cache: Arc<dyn ResponseCache>,
     mcp: Arc<McpManager>,
     runtime: Arc<RuntimeStore>,
+    files: Arc<dyn FileStore>,
 }
 
 impl AppState {
@@ -72,6 +74,7 @@ impl AppState {
         cache: Arc<dyn ResponseCache>,
         mcp: Arc<McpManager>,
         runtime: Arc<RuntimeStore>,
+        files: Arc<dyn FileStore>,
     ) -> Self {
         Self {
             config,
@@ -83,11 +86,16 @@ impl AppState {
             cache,
             mcp,
             runtime,
+            files,
         }
     }
 
     pub fn config_provider(&self) -> &Arc<dyn ConfigProvider> {
         &self.config_provider
+    }
+
+    pub fn files(&self) -> &Arc<dyn FileStore> {
+        &self.files
     }
 
     pub fn resources(&self) -> Arc<ResourceRegistry> {
@@ -172,6 +180,21 @@ pub fn create_router(state: AppState) -> Result<Router> {
                 .layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
         )
         .route("/v1/audio/speech", post(handlers::audio::speech))
+        // Files API — multipart upload allowed up to 512 MB, matching
+        // OpenAI's per-file ceiling. Other routes (list / get /
+        // delete / content) inherit the smaller default body limit
+        // because they don't carry uploads.
+        .route(
+            "/v1/files",
+            post(handlers::files::upload)
+                .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
+                .get(handlers::files::list),
+        )
+        .route(
+            "/v1/files/{id}",
+            get(handlers::files::get).delete(handlers::files::delete),
+        )
+        .route("/v1/files/{id}/content", get(handlers::files::content))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(from_fn_with_state(state.clone(), middlewares::auth))
         .layer(from_fn(middlewares::trace));

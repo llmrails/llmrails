@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod chat_completions;
 pub mod embeddings;
+pub mod files;
 pub mod format_handler;
 pub mod health;
 pub mod images;

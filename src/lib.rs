@@ -3,6 +3,7 @@ pub mod audit;
 pub mod cache;
 pub mod config;
 pub mod events;
+pub mod files;
 pub mod guardrails;
 pub mod mcp;
 mod proxy;
@@ -271,6 +272,33 @@ pub async fn run_with_provider(
         Some(runtime_store.clone()),
     );
 
+    // Files-API backend. Operators opt in via the
+    // `LLMRAILS_FILES_ROOT` env var; when unset the gateway exposes
+    // the /v1/files routes but every operation returns 501, so the
+    // surface is discoverable but inert. Switching backends later
+    // (S3, GCS) is a one-line swap in this block.
+    let files_store: std::sync::Arc<dyn files::FileStore> =
+        match std::env::var("LLMRAILS_FILES_ROOT") {
+            Ok(root) if !root.is_empty() => match files::LocalFileStore::new(root.clone()) {
+                Ok(s) => {
+                    log::info!("files API enabled (local FS backend at {root})");
+                    std::sync::Arc::new(s)
+                }
+                Err(e) => {
+                    log::warn!(
+                        "files API enabled in env but local backend failed to init at {root}: {e}; files API disabled"
+                    );
+                    files::default_store()
+                }
+            },
+            _ => {
+                log::info!(
+                    "files API disabled (set LLMRAILS_FILES_ROOT to enable the local FS backend)"
+                );
+                files::default_store()
+            }
+        };
+
     let proxy_router = proxy::create_router(proxy::AppState::new(
         config.clone(),
         config_provider.clone(),
@@ -281,6 +309,7 @@ pub async fn run_with_provider(
         response_cache.clone(),
         mcp_manager.clone(),
         runtime_store.clone(),
+        files_store,
     ))
     .context("failed to create proxy router")?;
 
