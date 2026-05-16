@@ -444,7 +444,12 @@ impl EtcdConfigProvider {
         txs: Arc<DashMap<String, mpsc::Sender<ConfigEvent>>>,
         shutdown: Arc<Notify>,
     ) -> JoinHandle<()> {
-        tokio::spawn(async move {
+        // Panic-logged: a panic inside the watch supervisor would
+        // freeze config propagation to this gateway instance — every
+        // future admin write would invisibly fail to be observed.
+        // The watch state can't easily be rebuilt mid-flight, so we
+        // surface via the panic counter rather than auto-restart.
+        crate::utils::supervisor::spawn_panic_logged("etcd_watch_supervisor", async move {
             // The revision from which the next watch attempt should start.
             // 0 means "from newest" (first connect or after resync).
             let mut start_revision: i64 = 0;

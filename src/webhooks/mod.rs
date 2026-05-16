@@ -47,7 +47,13 @@ impl WebhookDispatcher {
         runtime: Option<Arc<RuntimeStore>>,
     ) -> (Self, JoinHandle<()>) {
         let (tx, mut rx) = mpsc::channel::<WebhookEvent>(QUEUE_CAPACITY);
-        let handle = tokio::spawn(async move {
+        // Panic-logged (not restart-on-panic): the dispatcher owns the
+        // mpsc Receiver, which a fresh task can't be handed safely. A
+        // panic here would silently drop *every future webhook* so we
+        // at minimum want the operator paged via the
+        // llmrails_background_task_panics_total{task="webhook_dispatcher"}
+        // counter.
+        let handle = crate::utils::supervisor::spawn_panic_logged("webhook_dispatcher", async move {
             // One reqwest::Client for the whole task lifetime — connection
             // pooling makes repeated calls cheap.
             let client = match reqwest::Client::builder().timeout(DELIVERY_TIMEOUT).build() {

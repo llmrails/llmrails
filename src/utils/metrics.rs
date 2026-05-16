@@ -1,4 +1,4 @@
-use metrics::{Unit, describe_counter, describe_gauge, describe_histogram};
+use metrics::{Counter, Unit, counter, describe_counter, describe_gauge, describe_histogram};
 
 #[derive(Clone, Copy)]
 pub struct MetricDef {
@@ -17,13 +17,28 @@ pub const LLM_COST_USD_KEY: &str = "llmrails_core_request_cost_usd";
 pub const RATELIMIT_THROTTLED_KEY: &str = "llmrails_ratelimit_throttled_total";
 pub const RATELIMIT_CONSUMPTION_PCT_KEY: &str = "llmrails_ratelimit_consumption_pct";
 
+pub const BACKGROUND_TASK_PANICS_KEY: &str = "llmrails_background_task_panics_total";
+
+/// Counter incremented every time a supervised background task panics.
+/// Label `task` carries the supervisor-assigned name so dashboards can
+/// alert on per-subsystem failure rate. Cardinality is bounded to the
+/// fixed set of names defined at the call sites — currently 4.
+pub fn background_task_panics_total(task: &'static str) -> Counter {
+    counter!(BACKGROUND_TASK_PANICS_KEY, "task" => task)
+}
+
 pub const GAUGE_METRICS: [MetricDef; 1] = [MetricDef {
     key: RATELIMIT_CONSUMPTION_PCT_KEY,
     description: "Current ratelimit consumption (0-100) per (scope, metric). Sampled when the admin stats endpoint is hit; otherwise stale.",
     unit: Unit::Percent,
 }];
 
-pub const COUNTER_METRICS: [MetricDef; 3] = [
+pub const COUNTER_METRICS: [MetricDef; 4] = [
+    MetricDef {
+        key: BACKGROUND_TASK_PANICS_KEY,
+        description: "Total panics in supervised long-running background tasks, by `task` label. Should normally be 0 — any increase points to a bug worth investigating.",
+        unit: Unit::Count,
+    },
     MetricDef {
         key: REQUEST_COUNT_KEY,
         description: "Total number of requests processed",

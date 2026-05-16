@@ -95,7 +95,11 @@ impl McpManager {
     /// immediately. Safe to call once at startup.
     pub fn spawn(self: &Arc<Self>) {
         let manager = self.clone();
-        tokio::spawn(async move {
+        // Panic-logged: a panic in the boot-probe/loop-spawn step
+        // would leave admin probing dark on the next restart cycle.
+        // The work itself is one-shot so restart-on-panic isn't
+        // needed; surfacing via the panic counter is.
+        crate::utils::supervisor::spawn_panic_logged("mcp_manager", async move {
             // Drive an initial probe so the admin endpoint serves
             // fresh data after a restart instead of empty rows.
             manager.refresh_all_once().await;
@@ -279,7 +283,7 @@ impl McpManager {
             let resources = self.resources.clone();
             let cache = self.clone();
             let starting_interval = entry.refresh_interval_secs.max(5) as u64;
-            tokio::spawn(async move {
+            crate::utils::supervisor::spawn_panic_logged("mcp_refresh_loop", async move {
                 let mut interval = time::interval(Duration::from_secs(starting_interval));
                 interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
                 interval.tick().await; // skip the immediate fire

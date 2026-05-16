@@ -57,56 +57,65 @@ pub fn spawn(
     interval_dur: Duration,
     runtime: Option<Arc<crate::config::entities::RuntimeStore>>,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            let cadence = match &runtime {
-                Some(rs) => {
-                    Duration::from_secs(rs.current().operations.health_probe_interval_secs)
-                }
-                None => interval_dur,
-            };
-            tokio::time::sleep(cadence).await;
-            let snapshot = resources.providers.list();
-            for entry in snapshot.values() {
-                let Some(probe) = prober_for(entry) else {
-                    continue;
+    // Supervised: the probe loop only references `Arc`s, so we can
+    // rebuild a fresh future on panic and keep monitoring instead of
+    // silently going blind to provider health.
+    crate::utils::supervisor::spawn_supervised("health_monitor", move || {
+        let resources = resources.clone();
+        let breaker = breaker.clone();
+        let webhooks = webhooks.clone();
+        let runtime = runtime.clone();
+        async move {
+            loop {
+                let cadence = match &runtime {
+                    Some(rs) => Duration::from_secs(
+                        rs.current().operations.health_probe_interval_secs,
+                    ),
+                    None => interval_dur,
                 };
-                let provider_id = entry.id.clone();
-                let breaker = breaker.clone();
-                let webhooks = webhooks.clone();
-                tokio::spawn(async move {
-                    let prior = breaker.provider_health(&provider_id);
-                    let status = probe.probe().await;
-                    debug!(
-                        "health probe {prober}={status} for provider {provider_id}",
-                        prober = probe.prober_name(),
-                    );
-                    if !status.is_usable() {
-                        warn!(
-                            "provider {provider_id} reported as {status} — opening circuit",
+                tokio::time::sleep(cadence).await;
+                let snapshot = resources.providers.list();
+                for entry in snapshot.values() {
+                    let Some(probe) = prober_for(entry) else {
+                        continue;
+                    };
+                    let provider_id = entry.id.clone();
+                    let breaker = breaker.clone();
+                    let webhooks = webhooks.clone();
+                    tokio::spawn(async move {
+                        let prior = breaker.provider_health(&provider_id);
+                        let status = probe.probe().await;
+                        debug!(
+                            "health probe {prober}={status} for provider {provider_id}",
+                            prober = probe.prober_name(),
                         );
-                    }
-                    // Edge-triggered webhook: fire on transitions only,
-                    // not every tick. Considers `prior` (the previous
-                    // recorded status) to decide direction.
-                    let was_usable = prior.as_ref().is_none_or(|p| p.is_usable());
-                    let now_usable = status.is_usable();
-                    if was_usable && !now_usable {
-                        webhooks.emit(
-                            crate::config::entities::webhooks::events::PROVIDER_DOWN,
-                            &serde_json::json!({
-                                "provider_id": provider_id,
-                                "reason": status.reason(),
-                            }),
-                        );
-                    } else if !was_usable && now_usable {
-                        webhooks.emit(
-                            crate::config::entities::webhooks::events::PROVIDER_RECOVERED,
-                            &serde_json::json!({ "provider_id": provider_id }),
-                        );
-                    }
-                    breaker.report_provider_health(&provider_id, status);
-                });
+                        if !status.is_usable() {
+                            warn!(
+                                "provider {provider_id} reported as {status} — opening circuit",
+                            );
+                        }
+                        // Edge-triggered webhook: fire on transitions only,
+                        // not every tick. Considers `prior` (the previous
+                        // recorded status) to decide direction.
+                        let was_usable = prior.as_ref().is_none_or(|p| p.is_usable());
+                        let now_usable = status.is_usable();
+                        if was_usable && !now_usable {
+                            webhooks.emit(
+                                crate::config::entities::webhooks::events::PROVIDER_DOWN,
+                                &serde_json::json!({
+                                    "provider_id": provider_id,
+                                    "reason": status.reason(),
+                                }),
+                            );
+                        } else if !was_usable && now_usable {
+                            webhooks.emit(
+                                crate::config::entities::webhooks::events::PROVIDER_RECOVERED,
+                                &serde_json::json!({ "provider_id": provider_id }),
+                            );
+                        }
+                        breaker.report_provider_health(&provider_id, status);
+                    });
+                }
             }
         }
     })
