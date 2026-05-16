@@ -99,11 +99,8 @@ jobs:
       # and the ci/test-values.yaml branch (which exercises every
       # gated template path). Catches typos and bad sprig templating
       # at PR time, not on a customer's `helm install`.
-      # TODO: pin azure/setup-helm to a commit SHA when adding a
-      # renovate rule; the rest of the workflow uses SHA pins. For now
-      # we trust the version tag since the action is well-maintained.
       - name: Setup Helm
-        uses: azure/setup-helm@v4.3.0
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
         with:
           version: v3.16.4
       - name: Helm lint + template
@@ -114,6 +111,15 @@ jobs:
             --set secrets.adminKey=ci-default-key > /dev/null
           helm template chart-full charts/llmrails \
             -f charts/llmrails/ci/test-values.yaml > /dev/null
+
+      # Dependency vulnerability scan — fails CI on any advisory
+      # filed against a dep in the resolved Cargo.lock. Runs
+      # against RustSec's curated DB:
+      # https://github.com/rustsec/advisory-db
+      - name: cargo-audit
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # 7.0.1

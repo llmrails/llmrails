@@ -1,0 +1,131 @@
+name: Release
+
+# Fires when a `vN.N.N` tag lands on the repo. Builds release-mode
+# binaries for the two platforms most operators install from
+# (Linux x86_64 musl + macOS aarch64), pushes the Helm chart to the
+# integrated OCI registry at `ghcr.io/llmrails/charts/llmrails`, and
+# attaches the binaries to the GitHub release that the tag points at.
+#
+# The Docker image publish lives in `docker.yaml` — it also triggers
+# on `v*` tags and pushes `ghcr.io/llmrails/llmrails:<version>`. The
+# two workflows are independent so a binary-build failure doesn't
+# block the image release (and vice versa).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # attach binaries to releases
+  packages: write   # push helm chart to ghcr.io
+
+jobs:
+  binaries:
+    name: binary (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            archive: tar.gz
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            archive: tar.gz
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
+
+      - name: System deps (linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt update
+          sudo apt install -y protobuf-compiler
+
+      - name: System deps (macOS)
+        if: runner.os == 'macOS'
+        run: brew install protobuf
+
+      # Reuse the same pinned pnpm version as the build workflow so
+      # admin-ui build matches. release.yaml exercises a different
+      # surface (release-profile, all features, full UI) so a stale
+      # pin here would be a silent regression.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 10.32.1
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # 6.4.0
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: crates/admin-ui/ui/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add ${{ matrix.target }}
+
+      - name: Build (release)
+        run: cargo build --release --target ${{ matrix.target }} --locked
+
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF#refs/tags/}"
+          name="llmrails-${tag}-${{ matrix.target }}"
+          mkdir -p "dist/${name}"
+          cp "target/${{ matrix.target }}/release/llmrails" "dist/${name}/"
+          cp README.md LICENSE NOTICE CHANGELOG.md "dist/${name}/"
+          (cd dist && tar czf "${name}.tar.gz" "${name}")
+          sha256sum "dist/${name}.tar.gz" | awk '{print $1}' > "dist/${name}.tar.gz.sha256"
+          echo "archive=dist/${name}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "checksum=dist/${name}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            ${{ steps.pkg.outputs.archive }}
+            ${{ steps.pkg.outputs.checksum }}
+          fail_on_unmatched_files: true
+
+  helm:
+    name: helm chart oci publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
+
+      - name: Setup Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.16.4
+
+      - name: Login to ghcr.io
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | \
+            helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Package + push chart
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF#refs/tags/}"          # vN.N.N
+          ver="${tag#v}"                          # N.N.N
+          # Chart.yaml's `version` field must equal the release
+          # version. Fail loudly if they ever drift so an operator
+          # `helm install --version` never lies.
+          chart_ver="$(awk '/^version:/{print $2; exit}' charts/llmrails/Chart.yaml)"
+          if [[ "$chart_ver" != "$ver" ]]; then
+            echo "Chart.yaml version ($chart_ver) does not match tag ($ver)" >&2
+            exit 1
+          fi
+          helm package charts/llmrails --destination dist/
+          helm push "dist/llmrails-${ver}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
