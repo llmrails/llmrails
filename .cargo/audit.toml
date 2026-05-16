@@ -23,4 +23,45 @@ ignore = [
   # not the ciphertext stream. We will revisit when the rsa crate
   # publishes a constant-time fix.
   "RUSTSEC-2023-0071",
+
+  # ──────────────────────────────────────────────────────────────────
+  # rustls-webpki 0.101.7 — AWS-SDK-pinned legacy line (3 advisories)
+  # ──────────────────────────────────────────────────────────────────
+  # All three advisories below sit in the same dep edge:
+  #   rustls-webpki 0.101.7
+  #   └── rustls 0.21.12
+  #       └── hyper-rustls 0.24.2
+  #           └── aws-smithy-http-client 1.1.9
+  #               └── aws-{config,sdk-sts,sdk-ssooidc,sdk-sso,sdk-s3}
+  # i.e. the TLS verifier on the wire to AWS API endpoints used by the
+  # `s3-files` feature and credential resolution. llmrails' own request
+  # path to OpenAI/Anthropic/etc. uses reqwest+rustls 0.23+webpki 0.103
+  # (the fixed line) — see the parallel `rustls-webpki v0.103.13` node
+  # in `cargo tree --target all`.
+  #
+  # Common remediation: bumps land when `aws-smithy-http-client` moves
+  # off rustls 0.21. Tracked in smithy-rs; no published release yet.
+  # Re-evaluate on every AWS SDK dependabot tick.
+
+  # RUSTSEC-2026-0104 — Reachable panic in CRL parsing. Trigger is a
+  # crafted CertificateRevocationList passed to the verifier. We don't
+  # enable revocation checking on the AWS path — `grep -r with_crls`
+  # in our tree is empty and aws-smithy-http-client uses rustls's
+  # default `ClientConfig` which does not install a CRL provider — so
+  # the vulnerable parse path is unreachable in practice.
+  "RUSTSEC-2026-0104",
+
+  # RUSTSEC-2026-0098 — nameConstraints incorrectly applied to URI SAN
+  # names. Exploitation requires a trust-chain CA that issues a cert
+  # with a URI SAN spoofing an AWS endpoint, AND whose nameConstraints
+  # the bug lets bypass. Our AWS-bound TLS chains terminate at the
+  # system root store; Amazon Trust Services / DigiCert roots in that
+  # store don't carry the kind of constrained intermediates the bypass
+  # targets. Residual risk is gated on a separate trust-store
+  # compromise, which is a strictly bigger problem than this CVE.
+  "RUSTSEC-2026-0098",
+
+  # RUSTSEC-2026-0099 — same shape as -0098 for wildcard names instead
+  # of URI names. Same chain, same threat model, same mitigation.
+  "RUSTSEC-2026-0099",
 ]
