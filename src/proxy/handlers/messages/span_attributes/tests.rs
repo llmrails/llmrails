@@ -64,6 +64,7 @@ fn request_span_properties_include_system_tool_and_user_attributes() {
             }),
         }]),
         tool_choice: Some(AnthropicToolChoice::Auto),
+        prompt: None,
     };
     let provider = AnthropicDef;
 

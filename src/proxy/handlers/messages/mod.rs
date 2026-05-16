@@ -18,7 +18,7 @@ use crate::{
             anthropic::{
                 AnthropicContent, AnthropicContentBlock, AnthropicMessage,
                 AnthropicMessagesRequest, AnthropicMessagesResponse, AnthropicStreamEvent,
-                AnthropicTool,
+                AnthropicTool, SystemBlock, SystemPrompt,
             },
             common::Usage,
         },
@@ -75,6 +75,54 @@ impl FormatHandlerAdapter for MessagesAdapter {
 
     fn set_model(request: &mut Self::Request, model: String) {
         request.model = model;
+    }
+
+    fn resolve_prompt_ref(
+        request: &mut Self::Request,
+        prompts: &crate::config::entities::prompts::PromptsStore,
+    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection>
+    {
+        // The `prompt` field is gateway-only; strip whether or not
+        // we end up using it so Anthropic's strict schema never
+        // sees it.
+        let Some(raw) = request.prompt.take() else {
+            return Ok(None);
+        };
+        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw)
+            .map_err(|err| {
+                crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                    "invalid `prompt` field: {err}"
+                ))
+            })?;
+        let resolved = crate::prompts::resolve(prompts, &prompt_ref).map_err(|err| {
+            crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+        })?;
+        // Anthropic's `system` lives at the top level (NOT in
+        // `messages`). When the caller already supplied a system,
+        // prepend the resolved template + a blank-line separator so
+        // both signals reach the model with the stored prompt taking
+        // precedence by position. Cache_control on a caller-supplied
+        // SystemBlock chain is preserved; we add the new content as a
+        // plain leading block.
+        request.system = Some(match request.system.take() {
+            None => SystemPrompt::Text(resolved.rendered.clone()),
+            Some(SystemPrompt::Text(existing)) => SystemPrompt::Text(format!(
+                "{}\n\n{}",
+                resolved.rendered, existing
+            )),
+            Some(SystemPrompt::Blocks(mut blocks)) => {
+                blocks.insert(
+                    0,
+                    SystemBlock {
+                        r#type: "text".into(),
+                        text: resolved.rendered.clone(),
+                        cache_control: None,
+                    },
+                );
+                SystemPrompt::Blocks(blocks)
+            }
+        });
+        Ok(Some(resolved))
     }
 
     fn is_streaming(request: &Self::Request) -> bool {
@@ -509,5 +557,201 @@ mod replay_tests {
         let chunks = MessagesAdapter::replay_cached_chunks(&body).expect("Some");
         // 3 events (start + delta + stop) → 3 SSE chunks.
         assert_eq!(chunks.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod prompt_resolution_tests {
+    //! Mirrors the chat-completions adapter coverage. Anthropic
+    //! has a separate `system` top-level field, so the splice
+    //! semantics differ slightly from chat — the resolved
+    //! template populates `system` (or prepends when the caller
+    //! already provided one).
+
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::config::entities::prompts::PromptsStore;
+    use crate::config::{
+        ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry,
+    };
+    use crate::proxy::plugin::PluginRejection;
+
+    struct InMemoryProvider {
+        data: Vec<(String, Vec<u8>)>,
+        watch_rx: Mutex<Option<ConfigEventReceiver>>,
+    }
+
+    impl InMemoryProvider {
+        fn with_prompts(prompts: &[serde_json::Value]) -> Arc<Self> {
+            let (_tx, rx) = mpsc::channel::<ConfigEvent>(8);
+            let data = prompts
+                .iter()
+                .map(|p| {
+                    let key = format!(
+                        "/prompts/{}",
+                        p["name"].as_str().expect("fixture has name")
+                    );
+                    (key, serde_json::to_vec(p).expect("fixture serialises"))
+                })
+                .collect();
+            Arc::new(Self {
+                data,
+                watch_rx: Mutex::new(Some(rx)),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl ConfigProvider for InMemoryProvider {
+        async fn get_all_raw(
+            &self,
+            _prefix: Option<&str>,
+        ) -> Result<Vec<GetEntry<Vec<u8>>>, String> {
+            Ok(self
+                .data
+                .iter()
+                .enumerate()
+                .map(|(i, (k, v))| GetEntry {
+                    key: k.clone(),
+                    value: v.clone(),
+                    create_revision: i as i64 + 1,
+                    mod_revision: i as i64 + 1,
+                })
+                .collect())
+        }
+        async fn get_raw(&self, _: &str) -> Result<Option<GetEntry<Vec<u8>>>, String> {
+            Ok(None)
+        }
+        async fn put_raw(&self, _: &str, _: Vec<u8>) -> Result<PutEntry<Vec<u8>>, String> {
+            Ok(PutEntry::Created)
+        }
+        async fn delete(&self, _: &str) -> Result<i64, String> {
+            Ok(0)
+        }
+        async fn watch(&self, _: Option<&str>) -> anyhow::Result<ConfigEventReceiver> {
+            Ok(self.watch_rx.lock().unwrap().take().expect("watch once"))
+        }
+        async fn shutdown(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn store_with(value: serde_json::Value) -> PromptsStore {
+        let provider = InMemoryProvider::with_prompts(&[value]);
+        PromptsStore::new(provider).await
+    }
+
+    fn empty_request() -> AnthropicMessagesRequest {
+        AnthropicMessagesRequest {
+            model: "claude-3-5-sonnet".into(),
+            messages: Vec::new(),
+            max_tokens: 1024,
+            cache_control: None,
+            system: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
+            stream: None,
+            metadata: None,
+            tools: None,
+            tool_choice: None,
+            prompt: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn populates_system_when_caller_omitted_it() {
+        let store = store_with(json!({
+            "name": "be-precise",
+            "body": "Be precise and quote sources.",
+            "version": 1
+        }))
+        .await;
+        let mut req = empty_request();
+        req.prompt = Some(json!("be-precise"));
+
+        let resolved = MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        assert!(resolved.is_some());
+        assert!(matches!(req.system, Some(SystemPrompt::Text(ref s)) if s == "Be precise and quote sources."));
+        // Gateway-only field stripped before forwarding to Anthropic.
+        assert!(req.prompt.is_none());
+    }
+
+    #[tokio::test]
+    async fn prepends_resolved_prompt_to_existing_text_system() {
+        let store = store_with(json!({
+            "name": "be-precise",
+            "body": "Be precise.",
+            "version": 1
+        }))
+        .await;
+        let mut req = empty_request();
+        req.system = Some(SystemPrompt::Text("Caller-supplied instructions.".into()));
+        req.prompt = Some(json!("be-precise"));
+
+        MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        let Some(SystemPrompt::Text(combined)) = req.system else {
+            panic!("expected Text variant");
+        };
+        // Resolved template goes FIRST (model attends to leading
+        // system text more), then a blank-line separator, then the
+        // caller's own instructions.
+        assert_eq!(combined, "Be precise.\n\nCaller-supplied instructions.");
+    }
+
+    #[tokio::test]
+    async fn prepends_block_into_existing_blocks_system() {
+        let store = store_with(json!({
+            "name": "be-precise",
+            "body": "Be precise.",
+            "version": 1
+        }))
+        .await;
+        let mut req = empty_request();
+        req.system = Some(SystemPrompt::Blocks(vec![SystemBlock {
+            r#type: "text".into(),
+            text: "Original block".into(),
+            cache_control: None,
+        }]));
+        req.prompt = Some(json!("be-precise"));
+
+        MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        let Some(SystemPrompt::Blocks(blocks)) = req.system else {
+            panic!("expected Blocks variant");
+        };
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].text, "Be precise.");
+        assert_eq!(blocks[1].text, "Original block");
+    }
+
+    #[tokio::test]
+    async fn missing_required_variable_returns_bad_request() {
+        let store = store_with(json!({
+            "name": "p",
+            "body": "Hi {{name}}",
+            "variables": [{ "name": "name", "required": true }]
+        }))
+        .await;
+        let mut req = empty_request();
+        req.prompt = Some(json!("p"));
+
+        let err = MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap_err();
+        assert!(matches!(err, PluginRejection::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn no_prompt_field_is_a_noop() {
+        let store = store_with(json!({ "name": "x", "body": "hi" })).await;
+        let mut req = empty_request();
+        let resolved = MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        assert!(resolved.is_none());
+        assert!(req.system.is_none());
     }
 }

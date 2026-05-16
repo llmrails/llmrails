@@ -72,6 +72,7 @@ pub(crate) fn openai_to_anthropic_request(
         }),
         tools,
         tool_choice,
+        prompt: None,
     })
 }
 

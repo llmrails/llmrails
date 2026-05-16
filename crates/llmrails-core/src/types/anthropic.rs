@@ -46,6 +46,14 @@ pub struct AnthropicMessagesRequest {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<AnthropicToolChoice>,
+
+    /// Gateway-only field: opt-in reference to a stored prompt
+    /// template. The proxy resolves and removes it before forwarding
+    /// to Anthropic (whose schema rejects unknown fields). When
+    /// `None`, the field is omitted from the wire payload. Format
+    /// matches the chat-completions `prompt` shorthand-or-object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<serde_json::Value>,
 }
 
 /// System prompt — either a plain string or structured content blocks.
