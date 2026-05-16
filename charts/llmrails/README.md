@@ -46,6 +46,9 @@ operators must populate:
 | `replicaCount` | `2` | Bumped automatically when `autoscaling.enabled=true`. |
 | `secrets.adminKey` | `""` | **Required** unless `secrets.existingAdminKeySecret` is set. |
 | `gateway.config.deployment.etcd.host` | `[http://etcd:2379]` | Point at your etcd Service. |
+| `outbox.enabled` | `false` | Crash-durable event delivery — bus persists each batch to a local SQLite outbox before fan-out, replays on boot. |
+| `outbox.persistence.enabled` | `false` | When true, switches the workload to **StatefulSet** with a PVC per replica so the outbox survives pod reschedule. Without it, the outbox mounts an `emptyDir` and is lost on reschedule. |
+| `outbox.path` | `/var/lib/llmrails/outbox/outbox.sqlite` | File path inside the pod. Chart mounts the parent directory as the outbox volume. |
 
 ## Secret strategies
 
@@ -246,6 +249,15 @@ ConfigMap, so config changes trigger a rolling restart automatically.
 
 Breaking-version upgrades will land in the chart's `CHANGELOG.md`
 (roadmap) with explicit migration notes.
+
+### Maintainer release checklist
+
+After publishing a new chart release (`oci://ghcr.io/llmrails/charts/llmrails`),
+bump `PREV_CHART_VERSION` in `.github/workflows/helm-smoke.yaml`'s
+`upgrade-smoke` job to the just-released version. That job pulls the
+named chart from OCI and exercises `helm upgrade` to HEAD; leaving it
+pinned to the prior-prior release narrows the upgrade gap the test
+covers.
 
 ## Uninstall
 

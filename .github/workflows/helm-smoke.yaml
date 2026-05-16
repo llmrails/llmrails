@@ -189,3 +189,220 @@ jobs:
           kubectl -n llmrails get events --sort-by=.lastTimestamp | tail -50
           echo "=== port-forward log ==="
           cat /tmp/pf.log 2>/dev/null || true
+
+  # Upgrade-scenario smoke: install the chart at the last published
+  # release, then `helm upgrade` to HEAD in place. Catches:
+  #   • values-key renames that break operators who carry their own
+  #     values.yaml across versions
+  #   • template diffs that schedule cleanly but fail rollout (probe
+  #     regressions, env-var changes the binary rejects)
+  #   • OCI publish pipeline regressions (we pull the real artifact
+  #     from ghcr, not a local file)
+  #
+  # PREV_CHART_VERSION must be bumped after every chart release.
+  # See "Releases" in todo.md / chart release checklist.
+  upgrade-smoke:
+    name: Upgrade smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PREV_CHART_VERSION: "0.2.1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # 6.0.2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # 4.0.0
+
+      - name: Build gateway image (HEAD)
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # 7.0.0
+        with:
+          context: .
+          load: true
+          tags: llmrails:head
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pre-pull previous gateway image
+        run: docker pull "ghcr.io/llmrails/llmrails:${PREV_CHART_VERSION}"
+
+      - name: Setup Helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+        with:
+          version: v3.16.4
+
+      - name: Create kind cluster
+        uses: helm/kind-action@99576bfa6ddf9a8e612d83b513da5a75875caced # v1.9.0
+        with:
+          cluster_name: llmrails-upgrade
+          node_image: kindest/node:v1.31.0
+
+      - name: Load images into kind
+        run: |
+          kind load docker-image llmrails:head --name llmrails-upgrade
+          kind load docker-image "ghcr.io/llmrails/llmrails:${PREV_CHART_VERSION}" \
+            --name llmrails-upgrade
+
+      - name: Install etcd (minimal manifest)
+        # Same hand-rolled manifest as the fresh-install smoke. Kept
+        # inlined rather than factored out so each job stays grep-able
+        # as a single self-contained scenario.
+        run: |
+          kubectl create namespace llmrails || true
+          kubectl -n llmrails apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: etcd
+            labels: { app: etcd }
+          spec:
+            replicas: 1
+            selector: { matchLabels: { app: etcd } }
+            template:
+              metadata:
+                labels: { app: etcd }
+              spec:
+                containers:
+                  - name: etcd
+                    image: quay.io/coreos/etcd:v3.5.16
+                    command:
+                      - /usr/local/bin/etcd
+                      - --listen-client-urls=http://0.0.0.0:2379
+                      - --advertise-client-urls=http://etcd.llmrails.svc.cluster.local:2379
+                    ports:
+                      - containerPort: 2379
+                        name: client
+                    readinessProbe:
+                      httpGet:
+                        path: /readyz
+                        port: 2379
+                      periodSeconds: 2
+                    resources:
+                      requests: { cpu: 50m, memory: 64Mi }
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: etcd
+          spec:
+            selector: { app: etcd }
+            ports:
+              - { port: 2379, targetPort: 2379, name: client }
+          YAML
+          kubectl -n llmrails rollout status deployment/etcd --timeout 2m
+
+      - name: Pull previous chart from OCI
+        run: |
+          rm -rf /tmp/prev-chart
+          mkdir -p /tmp/prev-chart
+          helm pull "oci://ghcr.io/llmrails/charts/llmrails" \
+            --version "${PREV_CHART_VERSION}" \
+            --untar --untardir /tmp/prev-chart
+
+      - name: Install previous chart
+        run: |
+          ADMIN_KEY=$(openssl rand -hex 32)
+          echo "::add-mask::$ADMIN_KEY"
+          echo "ADMIN_KEY=$ADMIN_KEY" >> "$GITHUB_ENV"
+
+          helm install llmrails /tmp/prev-chart/llmrails \
+            --namespace llmrails \
+            --set "image.repository=ghcr.io/llmrails/llmrails" \
+            --set "image.tag=${PREV_CHART_VERSION}" \
+            --set "image.pullPolicy=IfNotPresent" \
+            --set "secrets.adminKey=$ADMIN_KEY" \
+            --set "gateway.config.deployment.etcd.host[0]=http://etcd.llmrails:2379" \
+            --wait --timeout 5m
+          kubectl -n llmrails rollout status deployment/llmrails --timeout 2m
+
+      - name: Sanity probe on previous version
+        # Confirm the previous release actually came up healthy before
+        # we test the upgrade. If this fails the upgrade test is
+        # vacuous — the previous release was already broken.
+        run: |
+          set -euo pipefail
+          kubectl -n llmrails port-forward svc/llmrails 13000:3000 \
+            > /tmp/pf-prev.log 2>&1 &
+          PF=$!
+          for _ in $(seq 1 10); do
+            sleep 1
+            curl -sf http://127.0.0.1:13000/healthz > /dev/null && break
+          done
+          curl -sf http://127.0.0.1:13000/healthz
+          kill "$PF" || true
+
+      - name: Upgrade to HEAD chart
+        # In-place upgrade with the chart at HEAD and HEAD's image.
+        # Same admin key, same etcd, same release name → matches the
+        # `helm upgrade llmrails <new-chart>` an operator runs.
+        run: |
+          helm upgrade llmrails ./charts/llmrails \
+            --namespace llmrails \
+            --reuse-values \
+            --set "image.repository=llmrails" \
+            --set "image.tag=head" \
+            --set "image.pullPolicy=IfNotPresent" \
+            --wait --timeout 5m
+          kubectl -n llmrails rollout status deployment/llmrails --timeout 3m
+
+      - name: Smoke probes on upgraded HEAD
+        run: |
+          set -euo pipefail
+          kubectl -n llmrails port-forward svc/llmrails 13000:3000 13001:3001 \
+            > /tmp/pf.log 2>&1 &
+          PF_PID=$!
+          for _ in $(seq 1 10); do
+            sleep 1
+            curl -sf http://127.0.0.1:13000/healthz > /dev/null && break
+          done
+
+          echo "=== /healthz (proxy) ==="
+          curl -sf http://127.0.0.1:13000/healthz
+
+          echo "=== /readyz (proxy) ==="
+          curl -sf http://127.0.0.1:13000/readyz
+
+          echo "=== unauthenticated /v1/models → expect 401 ==="
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' \
+            http://127.0.0.1:13000/v1/models)
+          test "$STATUS" = "401" || {
+            echo "expected 401, got $STATUS"
+            exit 1
+          }
+
+          echo "=== admin GET /llmrails/admin/models with admin key → expect 200 ==="
+          curl -sf -H "Authorization: Bearer $ADMIN_KEY" \
+            http://127.0.0.1:13001/llmrails/admin/models > /dev/null
+
+          # Confirm the rollout actually swapped to HEAD's image, so a
+          # silent values-merge bug can't masquerade as a passing
+          # upgrade. The label is the image reference recorded in the
+          # pod spec.
+          echo "=== pod image must be llmrails:head ==="
+          POD_IMAGE=$(kubectl -n llmrails get pods \
+            -l app.kubernetes.io/instance=llmrails \
+            -o jsonpath='{.items[0].spec.containers[0].image}')
+          test "$POD_IMAGE" = "llmrails:head" || {
+            echo "expected image llmrails:head, got $POD_IMAGE"
+            exit 1
+          }
+
+          kill "$PF_PID" || true
+
+      - name: Pod diagnostics on failure
+        if: failure()
+        run: |
+          set +e
+          echo "=== pods ==="
+          kubectl -n llmrails get pods -o wide
+          echo "=== llmrails describe ==="
+          kubectl -n llmrails describe pod -l app.kubernetes.io/instance=llmrails
+          echo "=== llmrails logs ==="
+          kubectl -n llmrails logs -l app.kubernetes.io/instance=llmrails --tail 300
+          echo "=== events ==="
+          kubectl -n llmrails get events --sort-by=.lastTimestamp | tail -50
+          echo "=== port-forward logs ==="
+          cat /tmp/pf-prev.log 2>/dev/null || true
+          cat /tmp/pf.log 2>/dev/null || true
+          echo "=== helm history ==="
+          helm history llmrails -n llmrails
