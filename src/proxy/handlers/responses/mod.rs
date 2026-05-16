@@ -60,6 +60,38 @@ impl FormatHandlerAdapter for ResponsesAdapter {
         request.model = model;
     }
 
+    fn resolve_prompt_ref(
+        request: &mut Self::Request,
+        prompts: &crate::config::entities::prompts::PromptsStore,
+    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection>
+    {
+        // Read the gateway-only `llmrails_prompt` field. The OpenAI
+        // `prompt` field on this same request shape is reserved for
+        // OpenAI's own server-side hosted-prompts feature — we don't
+        // touch it. Strip our field whether or not we use it.
+        let Some(raw) = request.llmrails_prompt.take() else {
+            return Ok(None);
+        };
+        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw)
+            .map_err(|err| {
+                crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                    "invalid `llmrails_prompt` field: {err}"
+                ))
+            })?;
+        let resolved = crate::prompts::resolve(prompts, &prompt_ref).map_err(|err| {
+            crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+        })?;
+        // Responses API has `instructions: Option<String>` for
+        // system-level guidance. Set when absent; prepend with a
+        // \n\n separator when present so the resolved template
+        // leads (model attends to leading instructions more).
+        request.instructions = Some(match request.instructions.take() {
+            None => resolved.rendered.clone(),
+            Some(existing) => format!("{}\n\n{}", resolved.rendered, existing),
+        });
+        Ok(Some(resolved))
+    }
+
     fn is_streaming(request: &Self::Request) -> bool {
         request.stream.unwrap_or(false)
     }
@@ -544,5 +576,154 @@ mod replay_tests {
         let chunks = ResponsesAdapter::replay_cached_chunks(&body).expect("Some");
         // 3 events (created + in_progress + completed) → 3 SSE chunks.
         assert_eq!(chunks.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod prompt_resolution_tests {
+    //! Same coverage shape as chat-completions and messages,
+    //! adapted for the Responses API's `instructions` system-
+    //! prompt slot. The `llmrails_prompt` field name avoids the
+    //! collision with OpenAI's own `prompt: ResponsePrompt`
+    //! hosted-prompts feature.
+
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::config::entities::prompts::PromptsStore;
+    use crate::config::{
+        ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry,
+    };
+    use crate::proxy::plugin::PluginRejection;
+
+    struct InMemoryProvider {
+        data: Vec<(String, Vec<u8>)>,
+        watch_rx: Mutex<Option<ConfigEventReceiver>>,
+    }
+
+    impl InMemoryProvider {
+        fn with_prompts(prompts: &[serde_json::Value]) -> Arc<Self> {
+            let (_tx, rx) = mpsc::channel::<ConfigEvent>(8);
+            let data = prompts
+                .iter()
+                .map(|p| {
+                    let key = format!(
+                        "/prompts/{}",
+                        p["name"].as_str().expect("fixture has name")
+                    );
+                    (key, serde_json::to_vec(p).expect("fixture serialises"))
+                })
+                .collect();
+            Arc::new(Self {
+                data,
+                watch_rx: Mutex::new(Some(rx)),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl ConfigProvider for InMemoryProvider {
+        async fn get_all_raw(
+            &self,
+            _prefix: Option<&str>,
+        ) -> Result<Vec<GetEntry<Vec<u8>>>, String> {
+            Ok(self
+                .data
+                .iter()
+                .enumerate()
+                .map(|(i, (k, v))| GetEntry {
+                    key: k.clone(),
+                    value: v.clone(),
+                    create_revision: i as i64 + 1,
+                    mod_revision: i as i64 + 1,
+                })
+                .collect())
+        }
+        async fn get_raw(&self, _: &str) -> Result<Option<GetEntry<Vec<u8>>>, String> {
+            Ok(None)
+        }
+        async fn put_raw(&self, _: &str, _: Vec<u8>) -> Result<PutEntry<Vec<u8>>, String> {
+            Ok(PutEntry::Created)
+        }
+        async fn delete(&self, _: &str) -> Result<i64, String> {
+            Ok(0)
+        }
+        async fn watch(&self, _: Option<&str>) -> anyhow::Result<ConfigEventReceiver> {
+            Ok(self.watch_rx.lock().unwrap().take().expect("watch once"))
+        }
+        async fn shutdown(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn store_with(value: serde_json::Value) -> PromptsStore {
+        let provider = InMemoryProvider::with_prompts(&[value]);
+        PromptsStore::new(provider).await
+    }
+
+    fn empty_request() -> ResponsesApiRequest {
+        // Spread from a minimal value; field defaults match the
+        // shape used by real callers (every Option = None).
+        serde_json::from_value(json!({
+            "model": "gpt-4.1",
+            "input": "ignored"
+        }))
+        .expect("base request fixture")
+    }
+
+    #[tokio::test]
+    async fn populates_instructions_when_caller_omitted_them() {
+        let store = store_with(json!({
+            "name": "be-concise",
+            "body": "Be concise.",
+            "version": 1
+        }))
+        .await;
+        let mut req = empty_request();
+        req.llmrails_prompt = Some(json!("be-concise"));
+
+        let resolved = ResponsesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        assert!(resolved.is_some());
+        assert_eq!(req.instructions.as_deref(), Some("Be concise."));
+        assert!(req.llmrails_prompt.is_none(), "gateway field must be stripped");
+    }
+
+    #[tokio::test]
+    async fn prepends_resolved_prompt_to_existing_instructions() {
+        let store = store_with(json!({
+            "name": "be-concise",
+            "body": "Be concise.",
+            "version": 1
+        }))
+        .await;
+        let mut req = empty_request();
+        req.instructions = Some("Existing operator guidance.".into());
+        req.llmrails_prompt = Some(json!("be-concise"));
+
+        ResponsesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        assert_eq!(
+            req.instructions.as_deref(),
+            Some("Be concise.\n\nExisting operator guidance.")
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_required_variable_returns_bad_request() {
+        let store = store_with(json!({
+            "name": "p",
+            "body": "Hi {{n}}",
+            "variables": [{ "name": "n", "required": true }]
+        }))
+        .await;
+        let mut req = empty_request();
+        req.llmrails_prompt = Some(json!("p"));
+
+        let err = ResponsesAdapter::resolve_prompt_ref(&mut req, &store).unwrap_err();
+        assert!(matches!(err, PluginRejection::BadRequest(_)));
     }
 }

@@ -100,6 +100,16 @@ pub struct ResponsesApiRequest {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncation: Option<Truncation>,
+
+    /// Gateway-only field: reference to a prompt stored in
+    /// llmrails's own prompt repository. Distinct from OpenAI's
+    /// `prompt: ResponsePrompt` above (which targets OpenAI's
+    /// server-side hosted-prompts feature). The proxy resolves
+    /// this and removes it before forwarding so OpenAI never sees
+    /// an unknown field. When `None`, the field is omitted from
+    /// the wire payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llmrails_prompt: Option<Value>,
 }
 
 /// Context management configuration for Responses requests.
