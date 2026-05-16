@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use wasmtime::{Config, Engine, OptLevel};
 
 /// Wraps a [`wasmtime::Engine`] and the background task that drives
@@ -37,7 +37,11 @@ impl EngineHandle {
             .parallel_compilation(true)
             .cranelift_opt_level(OptLevel::Speed)
             .max_wasm_stack(512 * 1024);
-        let engine = Engine::new(&cfg).context("create wasmtime engine")?;
+        // wasmtime 43 stopped re-exporting anyhow's `Error`; its own
+        // `wasmtime::Error` doesn't satisfy `anyhow::Context` directly.
+        // Map → anyhow first, then add the context note.
+        let engine = Engine::new(&cfg)
+            .map_err(|e| anyhow::anyhow!("create wasmtime engine: {e}"))?;
         let ticker_engine = engine.clone();
         let ticker = tokio::spawn(async move {
             let mut iv = tokio::time::interval(tick);

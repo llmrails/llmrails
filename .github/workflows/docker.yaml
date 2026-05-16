@@ -50,6 +50,25 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
 
+      # Generate CycloneDX SBOM. Non-gating — emitted as an artifact
+      # so downstream consumers (procurement, vendor questionnaires)
+      # can pull it without rebuilding. Trivy reads .trivyignore the
+      # same way the scan step above does, so suppressed CVEs are
+      # noted in the SBOM via its `vulnerabilities` section.
+      - name: Trivy SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@1f0aa582c8c8f5f7639610d6d38baddfea4fdcee # 0.9.2
+        with:
+          image-ref: llmrails:smoke-test
+          format: cyclonedx
+          output: trivy-sbom.cdx.json
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # 7.0.1
+        with:
+          name: trivy-sbom-cyclonedx
+          path: trivy-sbom.cdx.json
+          if-no-files-found: error
+
   build:
     needs: [smoke-test]
     uses: docker/github-builder/.github/workflows/build.yml@70313223e2665c3211b454b3fea6534624e78d64 # 1.4.0
