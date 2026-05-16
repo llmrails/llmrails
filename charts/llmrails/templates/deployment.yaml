@@ -1,3 +1,9 @@
+{{- /*
+  When `outbox.persistence.enabled` is true the workload is rendered
+  as a StatefulSet (see statefulset.yaml) so each replica owns a
+  PVC. Skip the Deployment in that mode.
+*/ -}}
+{{- if not .Values.outbox.persistence.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -106,6 +112,10 @@ spec:
               value: {{ .Values.files.s3.endpointUrl | quote }}
             {{- end }}
             {{- end }}
+            {{- if .Values.outbox.enabled }}
+            - name: LLMRAILS_OUTBOX_PATH
+              value: {{ .Values.outbox.path | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -134,12 +144,27 @@ spec:
             # `readOnlyRootFilesystem: true` is set.
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.outbox.enabled }}
+            - name: outbox
+              # Mount the parent directory so the binary can create
+              # the SQLite file (and its WAL/SHM siblings) at the
+              # configured path.
+              mountPath: {{ .Values.outbox.path | dir | quote }}
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "llmrails.fullname" . }}
         - name: tmp
           emptyDir: {}
+        {{- if .Values.outbox.enabled }}
+        # emptyDir tier: crash-safe across container restarts within
+        # the pod, lost on pod reschedule. For reschedule durability
+        # set `outbox.persistence.enabled=true` (switches workload
+        # to StatefulSet with a PVC).
+        - name: outbox
+          emptyDir: {}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -152,3 +177,4 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}

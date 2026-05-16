@@ -272,6 +272,47 @@ files:
     # both automatically.
     credentialsSecretName: ""
 
+# -----------------------------------------------------------------------------
+# Crash-durable event outbox
+# -----------------------------------------------------------------------------
+# The event bus can persist every batch of request events to a local
+# SQLite file *before* fan-out to sinks (admin ring, structured log,
+# optional Postgres terminal sink). On boot the gateway replays
+# anything the previous run didn't get to flush — so a process crash
+# between hand-off and sink emit no longer drops events.
+#
+# The outbox is local-per-pod. Cross-pod analytics still require the
+# Postgres terminal sink. Two persistence tiers:
+#
+#   • `outbox.enabled=true` + `persistence.enabled=false`
+#       Mounts an `emptyDir`. Crash-recovery works across container
+#       restarts within the same pod, but a pod reschedule drops the
+#       outbox file with the node. Useful for dev / single-replica
+#       deployments that don't tolerate the operational cost of a PVC.
+#
+#   • `outbox.enabled=true` + `persistence.enabled=true`
+#       Switches the workload from Deployment to StatefulSet and
+#       attaches a PersistentVolumeClaim via `volumeClaimTemplates`.
+#       Survives pod reschedule; each replica owns its own outbox.
+#       NOTE: switching `persistence.enabled` on an existing release
+#       leaves the previous workload type behind — delete it manually
+#       (`kubectl delete deploy <release>` or `kubectl delete sts
+#       <release>`) before/after `helm upgrade`.
+outbox:
+  enabled: false
+  # Path inside the pod. The container mounts the outbox volume here
+  # and the binary opens `<path>` directly.
+  path: /var/lib/llmrails/outbox/outbox.sqlite
+  persistence:
+    enabled: false
+    # Per-replica volume size. Sized for ~7 days of 100rps backlog at
+    # the default 8 KiB body capture; tune for your workload.
+    size: 5Gi
+    # Leave empty to use the cluster default StorageClass.
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+
 # Free-form env passthrough. Use for OTEL_EXPORTER_OTLP_ENDPOINT and
 # friends, or any binary-recognized LLMRAILS_* flag.
 extraEnv: []

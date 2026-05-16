@@ -1,0 +1,183 @@
+{{- /*
+  Rendered only when `outbox.persistence.enabled=true`. Mirrors the
+  Deployment template but switches the workload to a StatefulSet so
+  each replica owns a PersistentVolumeClaim for the local outbox.
+  When this template renders, templates/deployment.yaml suppresses
+  itself.
+
+  Switching `outbox.persistence.enabled` on an existing release does
+  NOT auto-migrate the prior workload — operators must delete the
+  obsolete Deployment / StatefulSet by hand.
+*/ -}}
+{{- if .Values.outbox.persistence.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "llmrails.fullname" . }}
+  labels:
+    {{- include "llmrails.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  # Headless Service binding is optional for the gateway (it serves
+  # via the standard ClusterIP service), but a serviceName is
+  # required by the StatefulSet spec.
+  serviceName: {{ include "llmrails.fullname" . }}
+  podManagementPolicy: Parallel
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "llmrails.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "llmrails.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "llmrails.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: llmrails
+          image: {{ include "llmrails.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          args: ["--config", "/etc/llmrails/config.yaml"]
+          ports:
+            - name: proxy
+              containerPort: {{ .Values.service.proxyPort }}
+              protocol: TCP
+            - name: admin
+              containerPort: {{ .Values.service.adminPort }}
+              protocol: TCP
+          env:
+            - name: LLMRAILS_ADMIN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "llmrails.adminKeySecretName" . }}
+                  key: LLMRAILS_ADMIN_KEY
+            {{- if .Values.oidc.enabled }}
+            - name: LLMRAILS_OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: LLMRAILS_OIDC_REDIRECT_URL
+              value: {{ .Values.oidc.redirectUrl | quote }}
+            {{- if .Values.oidc.groupsClaim }}
+            - name: LLMRAILS_OIDC_GROUPS_CLAIM
+              value: {{ .Values.oidc.groupsClaim | quote }}
+            {{- end }}
+            - name: LLMRAILS_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ if .Values.secrets.existingOidcSecret }}{{ .Values.secrets.existingOidcSecret }}{{ else }}{{ include "llmrails.fullname" . }}-oidc{{ end }}
+                  key: LLMRAILS_OIDC_CLIENT_ID
+            - name: LLMRAILS_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ if .Values.secrets.existingOidcSecret }}{{ .Values.secrets.existingOidcSecret }}{{ else }}{{ include "llmrails.fullname" . }}-oidc{{ end }}
+                  key: LLMRAILS_OIDC_CLIENT_SECRET
+            - name: LLMRAILS_SESSION_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ if .Values.secrets.existingSessionHmacSecret }}{{ .Values.secrets.existingSessionHmacSecret }}{{ else }}{{ include "llmrails.fullname" . }}-session{{ end }}
+                  key: LLMRAILS_SESSION_HMAC_KEY
+            {{- end }}
+            {{- if eq .Values.files.backend "local" }}
+            - name: LLMRAILS_FILES_ROOT
+              value: {{ .Values.files.local.root | quote }}
+            {{- else if eq .Values.files.backend "s3" }}
+            - name: LLMRAILS_FILES_BACKEND
+              value: "s3"
+            - name: LLMRAILS_FILES_S3_BUCKET
+              value: {{ required "files.s3.bucket is required when files.backend=s3" .Values.files.s3.bucket | quote }}
+            - name: LLMRAILS_FILES_S3_PREFIX
+              value: {{ .Values.files.s3.prefix | quote }}
+            {{- if .Values.files.s3.region }}
+            - name: LLMRAILS_FILES_S3_REGION
+              value: {{ .Values.files.s3.region | quote }}
+            {{- end }}
+            {{- if .Values.files.s3.endpointUrl }}
+            - name: LLMRAILS_FILES_S3_ENDPOINT_URL
+              value: {{ .Values.files.s3.endpointUrl | quote }}
+            {{- end }}
+            {{- end }}
+            - name: LLMRAILS_OUTBOX_PATH
+              value: {{ .Values.outbox.path | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- $s3Secret := (and (eq .Values.files.backend "s3") .Values.files.s3.credentialsSecretName) }}
+          {{- if or .Values.extraEnvFrom $s3Secret }}
+          envFrom:
+            {{- if $s3Secret }}
+            - secretRef:
+                name: {{ .Values.files.s3.credentialsSecretName }}
+            {{- end }}
+            {{- with .Values.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/llmrails
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: outbox
+              # Mount the parent directory so the binary can create
+              # the SQLite file (and its WAL/SHM siblings) at the
+              # configured path.
+              mountPath: {{ .Values.outbox.path | dir | quote }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "llmrails.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: outbox
+      spec:
+        accessModes:
+          {{- toYaml .Values.outbox.persistence.accessModes | nindent 10 }}
+        {{- if .Values.outbox.persistence.storageClass }}
+        storageClassName: {{ .Values.outbox.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.outbox.persistence.size | quote }}
+{{- end }}

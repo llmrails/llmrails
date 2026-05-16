@@ -26,7 +26,7 @@ use std::{sync::Arc, time::SystemTime};
 
 use async_trait::async_trait;
 use metrics::{counter, gauge};
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use tokio::{
     sync::mpsc::{self, error::TrySendError},
     task::JoinHandle,
@@ -37,6 +37,8 @@ use crate::utils::{api_key_hash::hash_api_key_id, redact::redact_secrets};
 
 #[cfg(feature = "persistent-events-postgres")]
 pub mod postgres_sink;
+
+pub mod outbox;
 
 /// Marker stashed in `RequestContext::extensions` by
 /// [`ObservabilityPlugin::on_request_received`] to communicate the
@@ -64,7 +66,7 @@ pub struct CapturedRequestBody(pub String);
 pub struct CapturedResponseBody(pub String);
 
 /// Top-level outcome of a request, for use in dashboards and audit views.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EventStatus {
     /// Upstream responded successfully and tokens were billed.
@@ -80,7 +82,7 @@ pub enum EventStatus {
 /// value today (e.g. an `error` reason on `Ok`, or pricing for an
 /// uncovered provider). All token counts default to zero rather than
 /// `None` because zero is the natural value for missing usage rows.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Event {
     /// UUID assigned at the start of the request. Stable for the lifetime
     /// of the request, propagates through the span.
@@ -88,7 +90,10 @@ pub struct Event {
 
     /// Wall clock instant at which the event was assembled (i.e. just
     /// after the upstream call completed).
-    #[serde(serialize_with = "serialize_system_time")]
+    #[serde(
+        serialize_with = "serialize_system_time",
+        deserialize_with = "deserialize_system_time"
+    )]
     #[schema(value_type = f64)]
     pub ts: SystemTime,
 
@@ -240,6 +245,18 @@ where
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     ser.serialize_f64(secs)
+}
+
+fn deserialize_system_time<'de, D>(de: D) -> Result<SystemTime, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let secs = f64::deserialize(de)?;
+    if secs.is_finite() && secs >= 0.0 {
+        Ok(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs_f64(secs))
+    } else {
+        Ok(SystemTime::UNIX_EPOCH)
+    }
 }
 
 /// Consumer side of the event stream. Implementations should be quick to
@@ -557,8 +574,14 @@ impl Serialize for SystemTimeSecs {
 
 const DEFAULT_CHANNEL_CAPACITY: usize = 16_384;
 const DRAIN_BATCH_LIMIT: usize = 256;
+/// Replay reads the outbox in chunks of this size before invoking the
+/// sink. Larger values amortise the round-trip cost of `pending`;
+/// smaller values bound peak memory while a deep backlog clears.
+const REPLAY_BATCH_LIMIT: usize = 256;
 const DROPPED_METRIC: &str = "llmrails_event_bus_dropped_total";
 const QUEUE_DEPTH_METRIC: &str = "llmrails_event_bus_queue_depth";
+const OUTBOX_PUSH_METRIC: &str = "llmrails_outbox_push_total";
+const OUTBOX_REPLAY_METRIC: &str = "llmrails_outbox_replay_total";
 
 fn emit_queue_depth_gauge_rx(rx: &mpsc::Receiver<Event>) {
     // `max_capacity - capacity` = currently occupied slots. Both are
@@ -622,6 +645,111 @@ impl EventBus {
         });
 
         (Self { tx }, handle)
+    }
+
+    /// Like [`with_capacity`], but every batch is durably persisted to
+    /// `outbox` *before* fan-out and deleted after the sink returns.
+    /// A process crash between push and delete leaves the row in the
+    /// outbox; the next boot must call [`replay_pending`] to drain it.
+    ///
+    /// On outbox push failure we still emit to the sink (events
+    /// shouldn't be dropped just because the local DB is unhappy) and
+    /// bump `llmrails_outbox_push_total{result="error"}`.
+    ///
+    /// [`with_capacity`]: Self::with_capacity
+    /// [`replay_pending`]: Self::replay_pending
+    pub fn with_outbox(
+        sink: Arc<dyn EventSink>,
+        capacity: usize,
+        outbox: outbox::Outbox,
+    ) -> (Self, JoinHandle<()>) {
+        let capacity = capacity.max(1);
+        let (tx, mut rx) = mpsc::channel::<Event>(capacity);
+
+        let handle = tokio::spawn(async move {
+            let mut batch: Vec<Event> = Vec::with_capacity(DRAIN_BATCH_LIMIT);
+            loop {
+                emit_queue_depth_gauge_rx(&rx);
+                let Some(first) = rx.recv().await else {
+                    return;
+                };
+                batch.push(first);
+                while batch.len() < DRAIN_BATCH_LIMIT {
+                    match rx.try_recv() {
+                        Ok(ev) => batch.push(ev),
+                        Err(_) => break,
+                    }
+                }
+
+                // Durable write before fan-out. The clone is unavoidable
+                // because the sink still needs to read the batch after
+                // we hand owned events to the outbox writer thread.
+                let snapshot = batch.clone();
+                let n = snapshot.len() as u64;
+                match outbox.push(snapshot).await {
+                    Ok(ids) => {
+                        counter!(OUTBOX_PUSH_METRIC, "result" => "ok").increment(n);
+                        sink.emit_batch(&batch).await;
+                        if let Err(err) = outbox.delete(ids).await {
+                            // Sink already saw the batch; the row will
+                            // replay once on the next boot. That's
+                            // at-least-once, the explicit semantic of
+                            // this design.
+                            log::warn!(
+                                "outbox delete failed: {err}; replay will redeliver",
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        // Durable write failed. We'd rather emit
+                        // without crash-safety than drop the events
+                        // outright.
+                        counter!(OUTBOX_PUSH_METRIC, "result" => "error").increment(n);
+                        log::error!(
+                            "outbox push failed: {err}; emitting batch without durability",
+                        );
+                        sink.emit_batch(&batch).await;
+                    }
+                }
+
+                batch.clear();
+                emit_queue_depth_gauge_rx(&rx);
+            }
+        });
+
+        (Self { tx }, handle)
+    }
+
+    /// Drain everything currently in the outbox through `sink`, in id
+    /// order, in chunks of [`REPLAY_BATCH_LIMIT`]. Call this once on
+    /// startup, before constructing the bus with [`with_outbox`].
+    ///
+    /// Returns the number of events replayed. A row is deleted only
+    /// after the sink call returns — if the sink is itself broken,
+    /// rows stay put for the next boot to retry.
+    pub async fn replay_pending(
+        outbox: &outbox::Outbox,
+        sink: &dyn EventSink,
+    ) -> anyhow::Result<u64> {
+        let mut total: u64 = 0;
+        loop {
+            let pending = outbox.pending(REPLAY_BATCH_LIMIT).await?;
+            if pending.is_empty() {
+                break;
+            }
+            let mut events = Vec::with_capacity(pending.len());
+            let mut ids = Vec::with_capacity(pending.len());
+            for entry in pending {
+                ids.push(entry.id);
+                events.push(entry.event);
+            }
+            sink.emit_batch(&events).await;
+            let n = ids.len() as u64;
+            outbox.delete(ids).await?;
+            counter!(OUTBOX_REPLAY_METRIC).increment(n);
+            total = total.saturating_add(n);
+        }
+        Ok(total)
     }
 
     /// Hand off an event to the background sink. Never blocks. When the
@@ -780,6 +908,120 @@ mod tests {
             "emit blocked for {:?}; should be O(1)",
             started.elapsed(),
         );
+    }
+
+    #[tokio::test]
+    async fn with_outbox_persists_and_clears_each_batch() {
+        let sink = Arc::new(CapturingSink::new());
+        let outbox = outbox::Outbox::open_memory().unwrap();
+        let (bus, _handle) = EventBus::with_outbox(
+            sink.clone() as Arc<dyn EventSink>,
+            16,
+            outbox.clone(),
+        );
+
+        bus.emit(sample_event("a"));
+        bus.emit(sample_event("b"));
+        bus.emit(sample_event("c"));
+
+        drain_until(|| sink.len() == 3, Duration::from_secs(1)).await;
+        let snap = sink.snapshot();
+        assert_eq!(snap[0].request_id, "a");
+        assert_eq!(snap[2].request_id, "c");
+
+        // Steady state: every batch the drain task processed must
+        // have been deleted from the outbox. Poll: the delete fires
+        // after the sink call returns, so it can land a beat after
+        // the sink length stabilises.
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if outbox.len().await.unwrap() == 0 {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("outbox not drained after 1s");
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn replay_pending_drains_outbox_through_sink_in_id_order() {
+        // Simulate a crash: events sit in the outbox file, the sink
+        // never saw them. On boot, replay_pending must flush them
+        // exactly once and leave the outbox empty.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("outbox.sqlite");
+
+        // Pre-populate.
+        {
+            let outbox = outbox::Outbox::open(&path).unwrap();
+            outbox
+                .push(vec![
+                    sample_event("a"),
+                    sample_event("b"),
+                    sample_event("c"),
+                ])
+                .await
+                .unwrap();
+        }
+
+        let outbox = outbox::Outbox::open(&path).unwrap();
+        let sink = Arc::new(CapturingSink::new());
+        let replayed =
+            EventBus::replay_pending(&outbox, &*(sink.clone() as Arc<dyn EventSink>))
+                .await
+                .unwrap();
+        assert_eq!(replayed, 3);
+
+        let snap = sink.snapshot();
+        assert_eq!(snap.len(), 3);
+        assert_eq!(snap[0].request_id, "a");
+        assert_eq!(snap[1].request_id, "b");
+        assert_eq!(snap[2].request_id, "c");
+
+        assert_eq!(outbox.len().await.unwrap(), 0);
+
+        // A second replay on the same (now-empty) outbox is a no-op.
+        let again =
+            EventBus::replay_pending(&outbox, &*(sink.clone() as Arc<dyn EventSink>))
+                .await
+                .unwrap();
+        assert_eq!(again, 0);
+        assert_eq!(sink.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn replay_then_emit_does_not_lose_or_reorder_events() {
+        // Full boot-time flow: replay first, then construct the bus
+        // with the same outbox and emit new events. Both buckets of
+        // events must reach the sink, replayed first.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("outbox.sqlite");
+        {
+            let outbox = outbox::Outbox::open(&path).unwrap();
+            outbox
+                .push(vec![sample_event("replay-1"), sample_event("replay-2")])
+                .await
+                .unwrap();
+        }
+
+        let outbox = outbox::Outbox::open(&path).unwrap();
+        let sink = Arc::new(CapturingSink::new());
+        let sink_dyn: Arc<dyn EventSink> = sink.clone();
+        let replayed = EventBus::replay_pending(&outbox, &*sink_dyn).await.unwrap();
+        assert_eq!(replayed, 2);
+
+        let (bus, _handle) = EventBus::with_outbox(sink_dyn, 16, outbox);
+        bus.emit(sample_event("live-1"));
+        bus.emit(sample_event("live-2"));
+
+        drain_until(|| sink.len() == 4, Duration::from_secs(1)).await;
+        let snap = sink.snapshot();
+        assert_eq!(snap[0].request_id, "replay-1");
+        assert_eq!(snap[1].request_id, "replay-2");
+        assert_eq!(snap[2].request_id, "live-1");
+        assert_eq!(snap[3].request_id, "live-2");
     }
 
     #[tokio::test]
