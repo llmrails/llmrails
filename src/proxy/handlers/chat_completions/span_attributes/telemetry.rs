@@ -269,10 +269,10 @@ fn request_invocation_parameters(request: &ChatCompletionRequest) -> Option<Stri
     if let Some(value) = request.seed {
         params.insert("seed".into(), Value::from(value));
     }
-    if let Some(value) = stop_sequences_json(request.stop.as_ref()) {
-        if let Ok(parsed) = serde_json::from_str(&value) {
-            params.insert("stop".into(), parsed);
-        }
+    if let Some(value) = stop_sequences_json(request.stop.as_ref())
+        && let Ok(parsed) = serde_json::from_str(&value)
+    {
+        params.insert("stop".into(), parsed);
     }
     if let Some(value) = request.stream {
         params.insert("stream".into(), Value::from(value));
@@ -286,20 +286,20 @@ fn request_invocation_parameters(request: &ChatCompletionRequest) -> Option<Stri
     if let Some(value) = request.parallel_tool_calls {
         params.insert("parallel_tool_calls".into(), Value::from(value));
     }
-    if let Some(value) = request.response_format.as_ref() {
-        if let Ok(value) = serde_json::to_value(value) {
-            params.insert("response_format".into(), value);
-        }
+    if let Some(value) = request.response_format.as_ref()
+        && let Ok(value) = serde_json::to_value(value)
+    {
+        params.insert("response_format".into(), value);
     }
-    if let Some(value) = request.stream_options.as_ref() {
-        if let Ok(value) = serde_json::to_value(value) {
-            params.insert("stream_options".into(), value);
-        }
+    if let Some(value) = request.stream_options.as_ref()
+        && let Ok(value) = serde_json::to_value(value)
+    {
+        params.insert("stream_options".into(), value);
     }
-    if let Some(value) = request.tool_choice.as_ref() {
-        if let Ok(value) = serde_json::to_value(value) {
-            params.insert("tool_choice".into(), value);
-        }
+    if let Some(value) = request.tool_choice.as_ref()
+        && let Ok(value) = serde_json::to_value(value)
+    {
+        params.insert("tool_choice".into(), value);
     }
 
     if params.is_empty() {
@@ -339,35 +339,33 @@ fn append_response_usage_properties(
         ));
     }
 
-    if usage.cache_read_input_tokens.is_none() {
-        if let Some(cached_tokens) = raw_usage
+    if usage.cache_read_input_tokens.is_none()
+        && let Some(cached_tokens) = raw_usage
             .prompt_tokens_details
             .as_ref()
             .and_then(|details| details.cached_tokens)
-        {
-            let cached_tokens = cached_tokens.to_string();
-            properties.push((
-                "gen_ai.usage.cache_read.input_tokens".into(),
-                cached_tokens.clone(),
-            ));
-            properties.push((
-                "llm.token_count.prompt_details.cache_read".into(),
-                cached_tokens,
-            ));
-        }
+    {
+        let cached_tokens = cached_tokens.to_string();
+        properties.push((
+            "gen_ai.usage.cache_read.input_tokens".into(),
+            cached_tokens.clone(),
+        ));
+        properties.push((
+            "llm.token_count.prompt_details.cache_read".into(),
+            cached_tokens,
+        ));
     }
 
-    if usage.input_audio_tokens.is_none() {
-        if let Some(audio_tokens) = raw_usage
+    if usage.input_audio_tokens.is_none()
+        && let Some(audio_tokens) = raw_usage
             .prompt_tokens_details
             .as_ref()
             .and_then(|details| details.audio_tokens)
-        {
-            properties.push((
-                "llm.token_count.prompt_details.audio".into(),
-                audio_tokens.to_string(),
-            ));
-        }
+    {
+        properties.push((
+            "llm.token_count.prompt_details.audio".into(),
+            audio_tokens.to_string(),
+        ));
     }
 
     if let Some(reasoning_tokens) = raw_usage
@@ -381,17 +379,16 @@ fn append_response_usage_properties(
         ));
     }
 
-    if usage.output_audio_tokens.is_none() {
-        if let Some(audio_tokens) = raw_usage
+    if usage.output_audio_tokens.is_none()
+        && let Some(audio_tokens) = raw_usage
             .completion_tokens_details
             .as_ref()
             .and_then(|details| details.audio_tokens)
-        {
-            properties.push((
-                "llm.token_count.completion_details.audio".into(),
-                audio_tokens.to_string(),
-            ));
-        }
+    {
+        properties.push((
+            "llm.token_count.completion_details.audio".into(),
+            audio_tokens.to_string(),
+        ));
     }
 }
 

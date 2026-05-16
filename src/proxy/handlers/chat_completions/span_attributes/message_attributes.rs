@@ -87,10 +87,10 @@ pub(super) fn append_openinference_tool_properties(
             properties.push((format!("{prefix}.description"), description.clone()));
         }
 
-        if let Some(parameters) = &tool.function.parameters {
-            if let Some(value) = serialize_to_json_string(parameters) {
-                properties.push((format!("{prefix}.parameters"), value));
-            }
+        if let Some(parameters) = &tool.function.parameters
+            && let Some(value) = serialize_to_json_string(parameters)
+        {
+            properties.push((format!("{prefix}.parameters"), value));
         }
 
         if let Some(value) = serialize_to_json_string(tool) {

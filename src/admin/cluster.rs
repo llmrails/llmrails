@@ -55,25 +55,24 @@ pub async fn info(State(state): State<AppState>) -> Response {
     let cluster_enabled = state.config.deployment.cluster.enabled;
     let local = local_pod_id();
     let mut peers = Vec::new();
-    if cluster_enabled {
-        if let Ok(entries) = state
+    if cluster_enabled
+        && let Ok(entries) = state
             .config_provider
             .get_all_raw(Some(PODS_PREFIX))
             .await
-        {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            for raw in entries {
-                if let Ok(parsed) = serde_json::from_slice::<PodEntry>(&raw.value) {
-                    peers.push(PeerEntry {
-                        is_self: local.as_deref() == Some(parsed.pod_id.as_str()),
-                        age_secs: now.saturating_sub(parsed.heartbeat_unix),
-                        pod_id: parsed.pod_id,
-                        heartbeat_unix: parsed.heartbeat_unix,
-                    });
-                }
+    {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        for raw in entries {
+            if let Ok(parsed) = serde_json::from_slice::<PodEntry>(&raw.value) {
+                peers.push(PeerEntry {
+                    is_self: local.as_deref() == Some(parsed.pod_id.as_str()),
+                    age_secs: now.saturating_sub(parsed.heartbeat_unix),
+                    pod_id: parsed.pod_id,
+                    heartbeat_unix: parsed.heartbeat_unix,
+                });
             }
         }
     }

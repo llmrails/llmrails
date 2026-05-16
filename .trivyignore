@@ -1,0 +1,23 @@
+# Trivy ignore list. Each entry is a CVE ID we have explicitly triaged.
+#
+# Trivy scans the distroless base layer alongside any binaries we ship
+# in our Dockerfile. Some advisories arrive in the upstream base image
+# before its periodic rebuild propagates the fix. We track them here
+# with rationale + remediation note so CI doesn't gate the build
+# while we wait for the upstream rebuild.
+#
+# Process for adding a CVE here:
+# 1. Confirm the CVE is in a *base layer* dep we don't ship code from.
+# 2. Confirm a clean fix exists upstream (so the entry is temporary).
+# 3. Capture the upstream tracking link.
+
+# CVE-2026-0861 — Integer overflow in glibc's `memalign` leads to
+# heap corruption. Fix available in glibc 2.36-9+deb12u14 upstream;
+# distroless cc-debian12 base will pick it up on its next periodic
+# rebuild. llmrails does not call `memalign` from any first-party
+# code path — exposure is via whatever Rust runtime allocator paths
+# delegate to libc, which is the standard surface. Remove this entry
+# once the distroless image rebuilds (typically within 7–14 days of
+# the upstream Debian release).
+# https://security-tracker.debian.org/tracker/CVE-2026-0861
+CVE-2026-0861

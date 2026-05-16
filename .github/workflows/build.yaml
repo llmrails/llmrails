@@ -113,13 +113,21 @@ jobs:
             -f charts/llmrails/ci/test-values.yaml > /dev/null
 
       # Dependency vulnerability scan — fails CI on any advisory
-      # filed against a dep in the resolved Cargo.lock. Runs
-      # against RustSec's curated DB:
-      # https://github.com/rustsec/advisory-db
+      # filed against a dep in the resolved Cargo.lock that *isn't*
+      # in the workspace `audit.toml` ignore list. Triaged advisories
+      # (e.g. wasmtime CVEs that only affect the optional
+      # `wasm-plugins` feature) have rationale + remediation notes
+      # in that file.
+      #
+      # Direct CLI invocation rather than rustsec/audit-check@v2
+      # because the action requires `checks: write` to post
+      # annotations, and adding that permission widens the workflow's
+      # token surface. cargo-audit's exit code is sufficient — the
+      # failure log already names the advisories.
       - name: cargo-audit
-        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cargo install --quiet --locked cargo-audit
+          cargo audit
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # 7.0.1

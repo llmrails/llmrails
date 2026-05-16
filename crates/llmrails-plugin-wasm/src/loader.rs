@@ -83,13 +83,13 @@ impl Loader {
             PluginSource::Url { url, .. } => self.fetch(url).await?,
         };
         let actual = sha256(&bytes);
-        if let PluginSource::Url { sha256: Some(expected), .. } = &spec.source {
-            if &actual != expected {
-                return Err(LoadError::Sha256Mismatch {
-                    expected: hex(expected),
-                    actual: hex(&actual),
-                });
-            }
+        if let PluginSource::Url { sha256: Some(expected), .. } = &spec.source
+            && &actual != expected
+        {
+            return Err(LoadError::Sha256Mismatch {
+                expected: hex(expected),
+                actual: hex(&actual),
+            });
         }
         let source_size = bytes.len();
         let engine = engine.clone();

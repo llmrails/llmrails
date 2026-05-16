@@ -75,16 +75,16 @@ fn read_id_file(path: &Path) -> Result<Option<String>> {
 }
 
 fn write_id_file(path: &Path, id: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            debug!(
-                "agent: cannot create instance_id parent dir {:?}: {e}",
-                parent
-            );
-            return Err(anyhow!(
-                "failed to create instance_id parent dir {parent:?}: {e}"
-            ));
-        }
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        debug!(
+            "agent: cannot create instance_id parent dir {:?}: {e}",
+            parent
+        );
+        return Err(anyhow!(
+            "failed to create instance_id parent dir {parent:?}: {e}"
+        ));
     }
 
     if let Err(e) = std::fs::write(path, id) {
