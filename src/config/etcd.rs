@@ -1,11 +1,15 @@
-use std::{fmt::Debug, sync::Arc, time::Duration};
+use std::{
+    fmt::Debug,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use backon::{ExponentialBuilder, Retryable};
 use dashmap::{DashMap, Entry};
 use etcd_client::{GetOptions, PutOptions, WatchOptions};
-use log::{debug, error, warn};
+use log::{debug, error, info, warn};
 use openssl::{
     pkey::{self, PKey},
     x509::X509,
@@ -254,7 +258,14 @@ pub struct EtcdConfigProvider {
     /// Active etcd client. `None` in degraded mode (boot fallback
     /// from disk cache); reads route through the on-disk snapshot
     /// and writes return [`DEGRADED_WRITE_ERROR_PREFIX`].
-    client: Option<etcd_client::Client>,
+    ///
+    /// Wrapped in `Arc<RwLock<...>>` so the reconnect task can
+    /// atomically swap `None` → `Some(client)` once etcd becomes
+    /// reachable. Read sites snapshot the `Option<Client>` out of
+    /// the guard (the etcd_client `Client` is itself a cheap clone)
+    /// and drop the guard before awaiting, so reconnect's brief
+    /// write-lock never contends with in-flight requests.
+    client: Arc<RwLock<Option<etcd_client::Client>>>,
     prefix: String,
     /// Per-call deadline applied to admin-driven gets / puts /
     /// deletes. Mirrors `config.timeout`; defended against etcd
@@ -266,11 +277,28 @@ pub struct EtcdConfigProvider {
     /// `None` when the operator hasn't opted in.
     disk_cache_dir: Option<std::path::PathBuf>,
     txs: Arc<DashMap<String, mpsc::Sender<ConfigEvent>>>,
-    /// Signals the supervisor loop to stop.
+    /// Signals the watch supervisor loop to stop. `notify_one()` is
+    /// race-free for a single waiter (the supervisor) — see the
+    /// supervisor's `tokio::select!` on `.notified()`. The reconnect
+    /// loop has its own [`shutdown_reconnect`] signal so the two
+    /// long-running tasks never compete for the same permit.
     shutdown: Arc<Notify>,
     /// Handle to the watch supervisor task; taken on shutdown.
-    /// `None` in degraded mode — without a client we never spawn it.
-    supervisor_handle: Mutex<Option<JoinHandle<()>>>,
+    /// `None` in degraded mode until the reconnect loop succeeds
+    /// and spawns the supervisor — this field is the slot the
+    /// reconnect task writes into on transition to live mode.
+    supervisor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Dedicated shutdown signal for the reconnect loop (only
+    /// alive in degraded mode). Separated from [`shutdown`] so a
+    /// single `notify_one` can't be consumed by the wrong waiter
+    /// during the brief window where both tasks coexist on the
+    /// degraded→live transition.
+    shutdown_reconnect: Arc<Notify>,
+    /// Handle to the reconnect task. `Some` while we're degraded
+    /// and the loop is retrying; the task exits (and clears its
+    /// stored handle is left as-is for shutdown to join) once
+    /// connectivity is restored.
+    reconnect_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 /// Maximum backoff delay between reconnect attempts.
@@ -304,6 +332,13 @@ impl EtcdConfigProvider {
 
         let txs = Arc::new(DashMap::<String, mpsc::Sender<ConfigEvent>>::new());
         let shutdown = Arc::new(Notify::new());
+        let shutdown_reconnect = Arc::new(Notify::new());
+        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> =
+            Arc::new(RwLock::new(None));
+        let supervisor_handle: Arc<Mutex<Option<JoinHandle<()>>>> =
+            Arc::new(Mutex::new(None));
+        let reconnect_handle: Arc<Mutex<Option<JoinHandle<()>>>> =
+            Arc::new(Mutex::new(None));
 
         match connect_result {
             Ok(client) => {
@@ -313,24 +348,30 @@ impl EtcdConfigProvider {
                     txs.clone(),
                     shutdown.clone(),
                 );
+                *client_slot.write().expect("client lock poisoned") = Some(client);
+                *supervisor_handle.lock().await = Some(handle);
 
                 Ok(Self {
-                    client: Some(client),
+                    client: client_slot,
                     prefix: config.prefix.clone(),
                     request_timeout: Duration::from_secs(config.timeout.max(1) as u64),
                     disk_cache_dir: config.disk_cache_dir.clone(),
                     txs,
                     shutdown,
-                    supervisor_handle: Mutex::new(Some(handle)),
+                    supervisor_handle,
+                    shutdown_reconnect,
+                    reconnect_handle,
                 })
             }
             Err(err) => {
                 // Etcd is unreachable. If the operator has opted in
                 // to the disk cache and a usable snapshot exists,
-                // boot in degraded read-only mode instead of
-                // exiting. The proxy hot path can keep serving
-                // traffic against the last-known-good config until
-                // etcd comes back AND the operator restarts.
+                // boot in degraded read-only mode AND spawn the
+                // background reconnect loop. The proxy hot path can
+                // keep serving traffic against the last-known-good
+                // config; when etcd comes back the reconnect loop
+                // lifts the degraded mode without a process
+                // restart.
                 let Some(cache_dir) = config.disk_cache_dir.clone() else {
                     return Err(err);
                 };
@@ -339,11 +380,20 @@ impl EtcdConfigProvider {
                     Ok(Some(_)) => {
                         log::warn!(
                             "etcd unreachable at boot; entering DEGRADED mode and serving config from disk cache at {:?}. \
-                             Admin writes will be rejected until etcd is restored and the gateway is restarted.",
+                             A background reconnect loop will keep retrying — the gateway lifts degraded mode automatically once etcd is reachable.",
                             cache_dir
                         );
+                        let reconnect = Self::spawn_reconnect_loop(
+                            client_slot.clone(),
+                            supervisor_handle.clone(),
+                            txs.clone(),
+                            shutdown.clone(),
+                            shutdown_reconnect.clone(),
+                            config.clone(),
+                        );
+                        *reconnect_handle.lock().await = Some(reconnect);
                         Ok(Self {
-                            client: None,
+                            client: client_slot,
                             prefix: config.prefix.clone(),
                             request_timeout: Duration::from_secs(
                                 config.timeout.max(1) as u64,
@@ -351,7 +401,9 @@ impl EtcdConfigProvider {
                             disk_cache_dir: Some(cache_dir),
                             txs,
                             shutdown,
-                            supervisor_handle: Mutex::new(None),
+                            supervisor_handle,
+                            shutdown_reconnect,
+                            reconnect_handle,
                         })
                     }
                     Ok(None) => {
@@ -432,6 +484,122 @@ impl EtcdConfigProvider {
 
         client.status().await?;
         Ok(client)
+    }
+
+    /// Snapshot the current client behind the RwLock so callers can
+    /// drop the guard before awaiting on etcd. Returns `None` in
+    /// degraded mode, in which case the caller routes to the disk
+    /// cache (reads) or returns [`DEGRADED_WRITE_ERROR_PREFIX`]
+    /// (writes). The etcd client is internally an `Arc`, so the
+    /// `.cloned()` here is a refcount bump, not a deep copy.
+    fn snapshot_client(&self) -> Option<etcd_client::Client> {
+        self.client
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().cloned())
+    }
+
+    /// Long-running task that retries [`Self::connect_client`] with
+    /// exponential backoff while the provider is in degraded mode.
+    /// On success it atomically swaps the new client into the slot,
+    /// spawns the watch supervisor, logs the transition, and exits.
+    /// On shutdown (via `shutdown_reconnect.notify_one()`) it exits
+    /// immediately regardless of where in the cycle it is.
+    fn spawn_reconnect_loop(
+        client_slot: Arc<RwLock<Option<etcd_client::Client>>>,
+        supervisor_slot: Arc<Mutex<Option<JoinHandle<()>>>>,
+        txs: Arc<DashMap<String, mpsc::Sender<ConfigEvent>>>,
+        shutdown_supervisor: Arc<Notify>,
+        shutdown_reconnect: Arc<Notify>,
+        config: Config,
+    ) -> JoinHandle<()> {
+        crate::utils::supervisor::spawn_panic_logged(
+            "etcd_reconnect_loop",
+            async move {
+                let mut delay = INITIAL_BACKOFF;
+                loop {
+                    // Sleep before the *next* attempt — even on the
+                    // first iteration. The boot path already burned
+                    // its own retry budget via the `backon` chain
+                    // before falling into degraded mode, so an
+                    // immediate retry here would just hit the same
+                    // failure mode without giving etcd time to come
+                    // back. Cancellable: shutdown short-circuits.
+                    tokio::select! {
+                        biased;
+                        _ = shutdown_reconnect.notified() => {
+                            debug!("etcd reconnect loop: shutdown requested before next attempt");
+                            return;
+                        }
+                        _ = sleep(delay) => {}
+                    }
+
+                    // Also race the connect attempt against shutdown
+                    // — `connect_client` honours `config.timeout`,
+                    // but for typical 30s timeouts that's too long
+                    // to make the operator wait if they're tearing
+                    // the provider down mid-attempt.
+                    let connect_result = tokio::select! {
+                        biased;
+                        _ = shutdown_reconnect.notified() => {
+                            debug!("etcd reconnect loop: shutdown requested during connect");
+                            return;
+                        }
+                        r = Self::connect_client(&config) => r,
+                    };
+
+                    match connect_result {
+                        Ok(client) => {
+                            // Install the live client first so any
+                            // request that races in *during* the
+                            // supervisor spawn already hits the new
+                            // client rather than the stale `None`.
+                            match client_slot.write() {
+                                Ok(mut g) => *g = Some(client.clone()),
+                                Err(_) => {
+                                    error!(
+                                        "etcd reconnect: client lock poisoned; aborting reconnect loop"
+                                    );
+                                    return;
+                                }
+                            }
+                            let handle = Self::spawn_supervisor(
+                                client,
+                                config.prefix.clone(),
+                                txs.clone(),
+                                shutdown_supervisor.clone(),
+                            );
+                            *supervisor_slot.lock().await = Some(handle);
+                            // Resync any active watchers so their
+                            // consumers re-load from the now-live
+                            // etcd rather than serving stale state
+                            // captured from the disk cache.
+                            Self::broadcast(&txs, ConfigEvent::Resync).await;
+                            info!(
+                                "etcd connectivity restored; degraded mode lifted (provider live, watchers resynced)"
+                            );
+                            metrics::counter!(
+                                "llmrails_etcd_reconnect_total",
+                                "result" => "success"
+                            )
+                            .increment(1);
+                            return;
+                        }
+                        Err(err) => {
+                            metrics::counter!(
+                                "llmrails_etcd_reconnect_total",
+                                "result" => "failure"
+                            )
+                            .increment(1);
+                            debug!(
+                                "etcd reconnect attempt failed: {err:#}; retry in {delay:?}"
+                            );
+                            delay = (delay * 2).min(MAX_BACKOFF);
+                        }
+                    }
+                }
+            },
+        )
     }
 
     /// Spawn the long-running supervisor task that manages the watch stream
@@ -627,7 +795,7 @@ impl ConfigProvider for EtcdConfigProvider {
         // snapshot is keyed by the bound `self.prefix` (the root
         // etcd prefix, not the per-request sub-prefix), which is
         // what `save_snapshot` writes during live operation.
-        let Some(mut client) = self.client.clone() else {
+        let Some(mut client) = self.snapshot_client() else {
             let Some(cache_dir) = self.disk_cache_dir.as_ref() else {
                 return Err(
                     "etcd unreachable and no disk cache configured".to_string(),
@@ -708,7 +876,7 @@ impl ConfigProvider for EtcdConfigProvider {
     async fn get_raw(&self, key: &str) -> Result<Option<GetEntry<Vec<u8>>>, String> {
         let full_key = format!("{}{}", self.prefix, key);
 
-        let Some(mut client) = self.client.clone() else {
+        let Some(mut client) = self.snapshot_client() else {
             // Degraded: scan the on-disk snapshot for an exact key
             // match. The snapshot was written with full (prefixed)
             // keys, so compare against `full_key`.
@@ -758,7 +926,7 @@ impl ConfigProvider for EtcdConfigProvider {
     }
 
     async fn put_raw(&self, key: &str, value: Vec<u8>) -> Result<PutEntry<Vec<u8>>, String> {
-        let Some(mut client) = self.client.clone() else {
+        let Some(mut client) = self.snapshot_client() else {
             return Err(format!(
                 "{DEGRADED_WRITE_ERROR_PREFIX}; cannot write {key}"
             ));
@@ -785,7 +953,7 @@ impl ConfigProvider for EtcdConfigProvider {
     }
 
     async fn delete(&self, key: &str) -> Result<i64, String> {
-        let Some(mut client) = self.client.clone() else {
+        let Some(mut client) = self.snapshot_client() else {
             return Err(format!(
                 "{DEGRADED_WRITE_ERROR_PREFIX}; cannot delete {key}"
             ));
@@ -817,8 +985,13 @@ impl ConfigProvider for EtcdConfigProvider {
     }
 
     async fn shutdown(&self) -> Result<()> {
-        // Signal the supervisor to stop.
+        // Signal both background tasks to stop. The supervisor and
+        // the reconnect loop each observe their own Notify, so a
+        // single notify_one on either won't be consumed by the
+        // wrong waiter during the brief degraded→live transition
+        // window where both tasks coexist.
         self.shutdown.notify_one();
+        self.shutdown_reconnect.notify_one();
 
         // Close all dispatch channels so consumers see channel-closed.
         self.txs.clear();
@@ -834,11 +1007,28 @@ impl ConfigProvider for EtcdConfigProvider {
                 }
             }
         }
+
+        let reconnect = self.reconnect_handle.lock().await.take();
+        if let Some(mut h) = reconnect {
+            match tokio::time::timeout(Duration::from_secs(10), &mut h).await {
+                Ok(joined) => joined.context("failed to shutdown reconnect loop")?,
+                Err(_) => {
+                    return Err(anyhow!(
+                        "timed out waiting for etcd reconnect loop to shutdown"
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
     fn is_degraded(&self) -> bool {
-        self.client.is_none()
+        // Poisoned lock → treat as degraded so callers fall through
+        // to the disk-cache path rather than panicking.
+        self.client
+            .read()
+            .map(|g| g.is_none())
+            .unwrap_or(true)
     }
 
     fn snapshot_age_secs(&self) -> Option<u64> {
@@ -1193,5 +1383,103 @@ mod tests {
         assert_cert_chain_matches(client_cert.certs(), CLIENT_CERT_PEM);
         let key = client_cert.key();
         assert_key_matches(key, CLIENT_KEY_PEM);
+    }
+
+    // ── reconnect-loop unit tests ─────────────────────────────────────────────
+    //
+    // Full degraded→live reconnect coverage needs a real etcd server
+    // (covered by helm-smoke / manual ops). These tests exercise the
+    // pieces we *can* prove without one: the task respects the
+    // shutdown signal cleanly, and a connect failure leaves the slot
+    // un-modified so subsequent admin reads still route to the disk
+    // cache instead of dereferencing a partial-init state.
+
+    fn unreachable_config() -> Config {
+        Config {
+            // Port 1 is reserved and never bound on a normal host →
+            // connect_client returns Err quickly, without waiting on
+            // a real network timeout.
+            host: vec!["http://127.0.0.1:1".into()],
+            prefix: "/test".into(),
+            timeout: 1,
+            user: None,
+            password: None,
+            tls: None,
+            disk_cache_dir: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn reconnect_loop_exits_on_shutdown_signal() {
+        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> =
+            Arc::new(RwLock::new(None));
+        let supervisor_slot: Arc<Mutex<Option<JoinHandle<()>>>> =
+            Arc::new(Mutex::new(None));
+        let txs = Arc::new(DashMap::new());
+        let shutdown_supervisor = Arc::new(Notify::new());
+        let shutdown_reconnect = Arc::new(Notify::new());
+
+        let handle = EtcdConfigProvider::spawn_reconnect_loop(
+            client_slot.clone(),
+            supervisor_slot,
+            txs,
+            shutdown_supervisor,
+            shutdown_reconnect.clone(),
+            unreachable_config(),
+        );
+
+        // Let the loop enter its first sleep so the shutdown lands
+        // while the select is actively polling .notified().
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        shutdown_reconnect.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("reconnect task did not exit within 5s of shutdown")
+            .expect("reconnect task panicked");
+
+        // Loop never connected → client slot stays None.
+        assert!(
+            client_slot.read().unwrap().is_none(),
+            "client slot must remain None after failed reconnect attempts",
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_loop_keeps_slot_none_on_connect_failure() {
+        // Distinct from the shutdown test: confirms that *while* the
+        // loop is running and the underlying connect is failing, the
+        // client slot is never partially populated. Concurrent
+        // admin reads must keep seeing degraded mode (`None`) until
+        // a connect actually succeeds.
+        let client_slot: Arc<RwLock<Option<etcd_client::Client>>> =
+            Arc::new(RwLock::new(None));
+        let supervisor_slot: Arc<Mutex<Option<JoinHandle<()>>>> =
+            Arc::new(Mutex::new(None));
+        let txs = Arc::new(DashMap::new());
+        let shutdown_supervisor = Arc::new(Notify::new());
+        let shutdown_reconnect = Arc::new(Notify::new());
+
+        let handle = EtcdConfigProvider::spawn_reconnect_loop(
+            client_slot.clone(),
+            supervisor_slot,
+            txs,
+            shutdown_supervisor,
+            shutdown_reconnect.clone(),
+            unreachable_config(),
+        );
+
+        // Sample over a window that covers at least one full
+        // sleep+connect cycle on the unreachable endpoint.
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(
+                client_slot.read().unwrap().is_none(),
+                "slot must stay None while connect is failing",
+            );
+        }
+
+        shutdown_reconnect.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
     }
 }
