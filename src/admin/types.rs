@@ -47,7 +47,7 @@ impl IntoResponse for DeleteResponse {
     }
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "error_msg")]
 pub enum APIError {
     BadRequest(String),

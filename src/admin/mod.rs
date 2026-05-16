@@ -165,6 +165,7 @@ pub const PATH_PREFIX: &str = "/llmrails/admin";
         prompts::post,
         prompts::put,
         prompts::delete,
+        prompts::preview,
         pricing::list,
         pricing::get,
         pricing::post,
@@ -485,6 +486,10 @@ pub fn create_router(state: AppState) -> Result<Router> {
                 .route(
                     "/prompts/{id}",
                     get(prompts::get).put(prompts::put).delete(prompts::delete),
+                )
+                .route(
+                    "/prompts/{name}/preview",
+                    post(prompts::preview),
                 ),
         )
         .merge(
