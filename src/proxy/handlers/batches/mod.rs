@@ -8,17 +8,19 @@
 //!    `input_file_id` / `output_file_id` are upstream-managed; gateway
 //!    `/v1/files` blobs are NOT automatically reachable.
 //!
-//! 2. **State-mirroring** (Tier 4 Phase 1, enabled when
-//!    `LLMRAILS_BATCH_PATH` is set and an [`AppState::batches`] is
-//!    plumbed). The handler validates the input file ownership, runs
+//! 2. **State-mirroring** (enabled when `LLMRAILS_BATCH_PATH` is set
+//!    and an [`AppState::batches`] is plumbed). The handler validates
+//!    input file ownership, optionally bridges a gateway-managed file
+//!    to the upstream (reading bytes via the [`FileStore`] and POSTing
+//!    them to the upstream's `/v1/files` with `purpose=batch`), runs
 //!    the operation through a [`BatchAdapter`], and mirrors the result
-//!    into the local SQLite store so a future supervised poller (Phase
-//!    2) can resume work after a restart.
+//!    into the local SQLite store. The supervised poller drives state
+//!    forward and the boot path replays any active rows from a prior
+//!    process incarnation.
 //!
-//! File-bridging (translating gateway-managed file ids into
-//! upstream-managed ones) is deferred to Phase 2 — the state path
-//! today still expects an upstream-managed `input_file_id` and will
-//! reject one that looks gateway-issued.
+//! File-bridging metadata: when a job's `input_file_id` was bridged,
+//! the original gateway id is recorded under
+//! `metadata.llmrails.gateway_input_file_id` for traceability.
 //!
 //! Provider selection: the first provider with
 //! `provider_type() == "openai"` wins. Set provider name with the
@@ -67,10 +69,6 @@ pub enum BatchesError {
     Gateway(#[from] GatewayError),
     #[error("input file {0} belongs to a different api key")]
     InputFileForbidden(String),
-    #[error(
-        "gateway-managed input files are not yet supported; upload directly to the upstream provider for now"
-    )]
-    GatewayFileUnsupported,
     #[error("batch {0} belongs to a different api key")]
     BatchForbidden(String),
     #[error("upstream adapter error: {0}")]
@@ -95,11 +93,6 @@ impl IntoResponse for BatchesError {
             BatchesError::InputFileForbidden(_) => (
                 StatusCode::FORBIDDEN,
                 "forbidden_file_access",
-                self.to_string(),
-            ),
-            BatchesError::GatewayFileUnsupported => (
-                StatusCode::BAD_REQUEST,
-                "gateway_file_unsupported",
                 self.to_string(),
             ),
             BatchesError::BatchForbidden(_) => (
@@ -173,47 +166,53 @@ async fn passthrough(
     Ok(resp)
 }
 
-/// Validate the caller's claim to `file_id`.
+/// Probe the [`FileStore`](crate::files::FileStore) for `file_id` and
+/// classify ownership.
 ///
-/// OpenAI batch input file ids share the `file-` prefix with our
-/// gateway-issued ids, so we can't decide by prefix alone. Instead we
-/// probe the [`FileStore`](crate::files::FileStore):
-///
-/// * Row exists and is owned by `api_key_id` → it's a gateway-managed
-///   reference; Phase 1 doesn't bridge those, so reject with
-///   [`BatchesError::GatewayFileUnsupported`] and a clear message.
-/// * Row exists but is owned by a different api key → forbid the
-///   cross-tenant reference outright.
-/// * No row, or the store is disabled / errors → assume the id is
-///   upstream-managed and let it through.
-async fn validate_input_file(
-    state: &AppState,
+/// Returns:
+/// * `Ok(Some(bytes))` — gateway-managed file owned by `api_key_id`;
+///   bytes are loaded ready for bridging to the upstream.
+/// * `Ok(None)` — id is not gateway-managed (no row, or the store is
+///   disabled / errored on lookup). Caller treats it as
+///   upstream-managed and forwards verbatim.
+/// * `Err(InputFileForbidden)` — row exists but belongs to a
+///   different api key. Hard reject.
+async fn resolve_input_file(
+    files: &dyn crate::files::FileStore,
     api_key_id: &str,
     file_id: &str,
-) -> Result<(), BatchesError> {
-    // Silence the unused-constant warning on builds that compile but
-    // don't grep for the prefix — the constant is documented next to
-    // this function for future Phase 2 use.
+) -> Result<Option<(String, bytes::Bytes)>, BatchesError> {
     let _ = GATEWAY_FILE_ID_PREFIX;
-    match state.files().get(file_id).await {
-        Ok(obj) => {
-            if obj.created_by_api_key_id.as_deref() != Some(api_key_id) {
-                return Err(BatchesError::InputFileForbidden(file_id.to_string()));
-            }
-            Err(BatchesError::GatewayFileUnsupported)
-        }
-        Err(crate::files::FileStoreError::NotFound(_)) => Ok(()),
-        Err(_) => Ok(()),
+    let obj = match files.get(file_id).await {
+        Ok(o) => o,
+        Err(crate::files::FileStoreError::NotFound(_)) => return Ok(None),
+        Err(_) => return Ok(None),
+    };
+    if obj.created_by_api_key_id.as_deref() != Some(api_key_id) {
+        return Err(BatchesError::InputFileForbidden(file_id.to_string()));
     }
+    let bytes = files
+        .content(file_id)
+        .await
+        .map_err(|e| BatchesError::Store(format!("read input file bytes: {e}")))?;
+    Ok(Some((obj.filename, bytes)))
 }
 
 fn now() -> SystemTime {
     SystemTime::now()
 }
 
-fn make_adapter(state: &AppState, instance: ProviderInstance) -> Arc<dyn BatchAdapter> {
+fn make_openai_adapter(state: &AppState, instance: ProviderInstance) -> Arc<OpenAiBatchAdapter> {
     Arc::new(OpenAiBatchAdapter::new(state.gateway(), instance))
 }
+
+fn make_adapter(state: &AppState, instance: ProviderInstance) -> Arc<dyn BatchAdapter> {
+    make_openai_adapter(state, instance) as Arc<dyn BatchAdapter>
+}
+
+/// Metadata key the bridged input's original gateway file id is
+/// stored under, for traceability + future garbage collection.
+const META_GATEWAY_INPUT_FILE_ID: &str = "llmrails.gateway_input_file_id";
 
 pub async fn create(
     State(state): State<AppState>,
@@ -227,7 +226,33 @@ pub async fn create(
     };
     let req: CreateBatchRequest = serde_json::from_value(body.clone())
         .map_err(|e| BatchesError::Adapter(format!("malformed create batch request: {e}")))?;
-    validate_input_file(&state, &api_key.id, &req.input_file_id).await?;
+
+    // Resolve gateway-managed input files BEFORE inserting the row.
+    // If the upstream upload fails, we'd rather not leave an orphan
+    // `validating` row in the store.
+    let bridged_input =
+        resolve_input_file(state.files().as_ref(), &api_key.id, &req.input_file_id).await?;
+    let openai_adapter = make_openai_adapter(&state, instance);
+    let (effective_input_file_id, gateway_input_metadata) =
+        if let Some((filename, bytes)) = bridged_input {
+            let upstream_file_id = openai_adapter
+                .upload_input_file(&filename, bytes)
+                .await
+                .map_err(|e| BatchesError::Adapter(format!("bridge upload failed: {e}")))?;
+            (upstream_file_id, Some(req.input_file_id.clone()))
+        } else {
+            (req.input_file_id.clone(), None)
+        };
+
+    let mut metadata = req.metadata.clone().unwrap_or_default();
+    if let Some(gateway_id) = gateway_input_metadata.as_ref() {
+        metadata.insert(META_GATEWAY_INPUT_FILE_ID.to_string(), gateway_id.clone());
+    }
+    let metadata = if metadata.is_empty() {
+        None
+    } else {
+        Some(metadata)
+    };
 
     let created_at = now();
     let mut job = BatchJob {
@@ -237,12 +262,12 @@ pub async fn create(
         api_key_id: api_key.id.clone(),
         endpoint: req.endpoint.clone(),
         completion_window: req.completion_window.clone(),
-        input_file_id: req.input_file_id.clone(),
+        input_file_id: effective_input_file_id,
         output_file_id: None,
         error_file_id: None,
         status: BatchStatus::Validating,
         request_counts: Default::default(),
-        metadata: req.metadata.clone(),
+        metadata,
         created_at,
         updated_at: created_at,
         in_progress_at: None,
@@ -260,7 +285,7 @@ pub async fn create(
         .await
         .map_err(|e| BatchesError::Store(e.to_string()))?;
 
-    let adapter = make_adapter(&state, instance);
+    let adapter: Arc<dyn BatchAdapter> = openai_adapter;
     let outcome = adapter
         .submit(&job)
         .await
@@ -419,6 +444,7 @@ fn urlencoded(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::batches::{BatchEndpoint, CompletionWindow};
+    use crate::files::FileStore;
 
     #[test]
     fn urlencoded_passes_safe_chars() {
@@ -445,5 +471,58 @@ mod tests {
         // completion_window defaults to "24h" so callers that omit
         // the field don't have to learn the wire shape.
         assert_eq!(req.completion_window, CompletionWindow::default());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_input_file_returns_bytes_when_owned() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::files::LocalFileStore::new(dir.path()).unwrap();
+        let obj = store
+            .put(
+                "input.jsonl".into(),
+                "batch".into(),
+                bytes::Bytes::from_static(b"{\"line\": 1}\n"),
+                Some("api-key-1".into()),
+            )
+            .await
+            .unwrap();
+        let resolved = resolve_input_file(&store, "api-key-1", &obj.id)
+            .await
+            .unwrap();
+        let (filename, bytes) = resolved.expect("gateway-managed file resolves to bytes");
+        assert_eq!(filename, "input.jsonl");
+        assert_eq!(&bytes[..], b"{\"line\": 1}\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_input_file_forbids_cross_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::files::LocalFileStore::new(dir.path()).unwrap();
+        let obj = store
+            .put(
+                "x.jsonl".into(),
+                "batch".into(),
+                bytes::Bytes::from_static(b"x"),
+                Some("owner-key".into()),
+            )
+            .await
+            .unwrap();
+        let err = resolve_input_file(&store, "intruder-key", &obj.id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BatchesError::InputFileForbidden(_)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_input_file_returns_none_for_unknown_id() {
+        // Upstream-managed (or simply unknown) ids fall through —
+        // the handler forwards them verbatim, matching pre-bridging
+        // behaviour.
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::files::LocalFileStore::new(dir.path()).unwrap();
+        let resolved = resolve_input_file(&store, "k", "file-not-in-store")
+            .await
+            .unwrap();
+        assert!(resolved.is_none());
     }
 }

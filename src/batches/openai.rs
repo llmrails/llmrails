@@ -26,6 +26,50 @@ impl OpenAiBatchAdapter {
         Self { gateway, instance }
     }
 
+    /// Upload a JSONL blob to the upstream's `/v1/files` endpoint
+    /// with `purpose=batch`. Used by the batches handler to bridge
+    /// gateway-managed file ids into upstream-managed ones before
+    /// submitting the batch.
+    ///
+    /// Returns the upstream-issued file id (`file-...`). The shape
+    /// matches OpenAI's documented response; we only need the `id`
+    /// field, the rest is upstream-bookkeeping.
+    pub async fn upload_input_file(
+        &self,
+        filename: &str,
+        bytes: bytes::Bytes,
+    ) -> Result<String, BatchAdapterError> {
+        let (status, value) = self
+            .gateway
+            .passthrough_multipart_file(
+                &self.instance,
+                "/v1/files",
+                "file",
+                filename,
+                "application/jsonl",
+                bytes,
+                &[("purpose", "batch")],
+            )
+            .await
+            .map_err(|e| BatchAdapterError::Transient(e.to_string()))?;
+        if !status.is_success() {
+            // 4xx is hard (caller error), 5xx is transient — same
+            // bucketing as the rest of the adapter.
+            return Err(if status.is_server_error() {
+                BatchAdapterError::Transient(format!("file upload {status}: {value}"))
+            } else {
+                BatchAdapterError::Hard(format!("file upload {status}: {value}"))
+            });
+        }
+        value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                BatchAdapterError::Hard(format!("file upload: upstream omitted id: {value}"))
+            })
+    }
+
     async fn call(
         &self,
         method: Method,

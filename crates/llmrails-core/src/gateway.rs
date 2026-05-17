@@ -417,6 +417,67 @@ impl Gateway {
         Ok((status, value))
     }
 
+    /// Multipart passthrough for a single named file blob + free-form
+    /// text fields. Used by the batch runtime to bridge gateway-managed
+    /// `/v1/files` rows up to providers that expect a previously-uploaded
+    /// file id (OpenAI batch input is JSONL referenced via `input_file_id`).
+    ///
+    /// Returns the upstream status + JSON body. The caller picks the
+    /// `field_name` for the file part — OpenAI uses `file`.
+    #[fastrace::trace]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn passthrough_multipart_file(
+        &self,
+        instance: &ProviderInstance,
+        endpoint_path: &str,
+        field_name: &str,
+        filename: &str,
+        content_type: &str,
+        bytes: bytes::Bytes,
+        text_fields: &[(&str, &str)],
+    ) -> Result<(http::StatusCode, Value)> {
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path);
+        let headers = instance.build_headers()?;
+
+        let mut form = reqwest::multipart::Form::new();
+        for (k, v) in text_fields {
+            form = form.text(k.to_string(), v.to_string());
+        }
+        let part = reqwest::multipart::Part::bytes(bytes.to_vec())
+            .file_name(filename.to_string())
+            .mime_str(content_type)
+            .map_err(|e| GatewayError::Validation(format!("invalid multipart mime type: {e}")))?;
+        form = form.part(field_name.to_string(), part);
+
+        let parsed_url = reqwest::Url::parse(&url).map_err(|e| {
+            GatewayError::Validation(format!(
+                "provider {} produced invalid request url {}: {}",
+                instance.def.name(),
+                url,
+                e
+            ))
+        })?;
+        let client = self.client_for(instance);
+        let req = client
+            .request(Method::POST, parsed_url)
+            .headers(headers)
+            .headers(fastrace_reqwest::traceparent_headers())
+            .multipart(form)
+            .timeout(self.config.complete_request_timeout);
+        let response = req.send().await.map_err(GatewayError::Http)?;
+        let status = response.status();
+        let body_bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        if body_bytes.is_empty() {
+            return Ok((status, Value::Null));
+        }
+        let value: Value = serde_json::from_slice(&body_bytes)
+            .map_err(|e| GatewayError::Transform(e.to_string()))?;
+        Ok((status, value))
+    }
+
     /// `POST /v1/images/edits` — multipart in, JSON out. Forwards an
     /// image + optional mask + form fields to the upstream's edit
     /// endpoint. Returns `ImageGenerationNotSupported` if the
