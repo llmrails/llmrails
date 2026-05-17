@@ -238,6 +238,38 @@ impl FormatHandlerAdapter for ResponsesAdapter {
         collector.record_event(chunk);
     }
 
+    fn chunk_text(chunk: &Self::StreamChunk) -> Option<String> {
+        // Responses streams emit text content as
+        // `response.output_text.delta` events with a string
+        // `delta`. Other events (response.created,
+        // response.completed, response.in_progress, tool-call
+        // assembly deltas) are control / non-text frames and the
+        // gating window skips them.
+        match chunk {
+            ResponsesApiStreamEvent::OutputTextDelta { delta, .. } if !delta.is_empty() => {
+                Some(delta.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn guardrail_intercept_event(reason: &str) -> Option<SseEvent> {
+        // OpenAI Responses uses `event: error\ndata: {...}` for
+        // mid-stream failures (the SDK surfaces it as a
+        // structured exception on the streaming iterator). Shape
+        // mirrors what the upstream emits; the message carries
+        // the guardrail reason verbatim.
+        let payload = serde_json::json!({
+            "type": "error",
+            "error": {
+                "message": format!("Guardrail blocked stream: {reason}"),
+                "type": "invalid_request_error",
+                "code": "guardrail_violation",
+            }
+        });
+        Some(SseEvent::default().event("error").data(payload.to_string()))
+    }
+
     fn output_message_span_properties(
         collector: &Self::Collector,
         policy: crate::proxy::utils::trace::policy::TelemetryPolicy,
@@ -734,5 +766,63 @@ mod prompt_resolution_tests {
             .await
             .unwrap_err();
         assert!(matches!(err, PluginRejection::BadRequest(_)));
+    }
+}
+
+#[cfg(test)]
+mod streaming_gating_tests {
+    //! 3.B.3 Phase 2C coverage for the OpenAI Responses adapter
+    //! overrides. Same shape as the messages tests above; checks
+    //! that `OutputTextDelta` events surface their `delta` field
+    //! and non-text frames are skipped.
+
+    use super::*;
+    use crate::proxy::handlers::format_handler::FormatHandlerAdapter;
+
+    #[test]
+    fn chunk_text_extracts_output_text_delta() {
+        let chunk = ResponsesApiStreamEvent::OutputTextDelta {
+            output_index: 0,
+            content_index: 0,
+            delta: "hello".into(),
+        };
+        assert_eq!(
+            ResponsesAdapter::chunk_text(&chunk).as_deref(),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn chunk_text_skips_empty_delta() {
+        let chunk = ResponsesApiStreamEvent::OutputTextDelta {
+            output_index: 0,
+            content_index: 0,
+            delta: "".into(),
+        };
+        assert!(ResponsesAdapter::chunk_text(&chunk).is_none());
+    }
+
+    #[test]
+    fn chunk_text_skips_output_text_done_event() {
+        // `response.output_text.done` carries the fully-assembled
+        // text. We only want incremental deltas for the gating
+        // window — including the done event would double-count the
+        // last chunk.
+        let chunk = ResponsesApiStreamEvent::OutputTextDone {
+            output_index: 0,
+            content_index: 0,
+            text: "complete reply".into(),
+        };
+        assert!(ResponsesAdapter::chunk_text(&chunk).is_none());
+    }
+
+    #[test]
+    fn guardrail_intercept_event_uses_responses_error_shape() {
+        let event = ResponsesAdapter::guardrail_intercept_event("topic blocked")
+            .expect("responses adapter emits an intercept event");
+        let s = format!("{event:?}");
+        assert!(s.contains("error"));
+        assert!(s.contains("topic blocked"));
+        assert!(s.contains("guardrail_violation"));
     }
 }

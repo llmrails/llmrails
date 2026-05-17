@@ -258,4 +258,114 @@ describe('proxy guardrails', () => {
     );
     expect(resp.status).toBe(200);
   });
+
+  test('regex_block output terminates streaming response with guardrail envelope', async () => {
+    // 3.B.3 Phase 2B end-to-end: when output gating is enabled
+    // (stream_window_chars > 0) and the assembled stream window
+    // matches a deny rule, the proxy emits a structured
+    // guardrail_violation SSE error frame and closes the stream
+    // BEFORE [DONE]. Mock upstream slices the forbidden token
+    // across two deltas so we also confirm the sliding window
+    // correctly reassembles chunk-boundary matches.
+    const auth = bearerAuthHeader(ADMIN_KEY);
+    const { routeName } = await setupRoute(auth, upstream!, {
+      output: [
+        {
+          kind: 'regex_block',
+          pattern: 'FORBIDDEN-PHRASE',
+          reason: 'demo stream block',
+        },
+      ],
+      stream_window_chars: 256,
+    });
+    await adminPost(
+      '/apikeys',
+      { key: API_KEY, allowed_models: [routeName] },
+      auth,
+    );
+    upstream!.configure({
+      streamEvents: [
+        {
+          id: 'chatcmpl-stream-gate',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: UPSTREAM_MODEL,
+          choices: [
+            { index: 0, delta: { role: 'assistant' }, finish_reason: null },
+          ],
+        },
+        {
+          id: 'chatcmpl-stream-gate',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: UPSTREAM_MODEL,
+          choices: [
+            { index: 0, delta: { content: 'safe prefix ' }, finish_reason: null },
+          ],
+        },
+        // Split the trigger phrase across two chunks so the test
+        // also exercises the sliding-window assembly path: neither
+        // chunk alone matches, only the concatenated window does.
+        {
+          id: 'chatcmpl-stream-gate',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: UPSTREAM_MODEL,
+          choices: [
+            { index: 0, delta: { content: 'FORB' }, finish_reason: null },
+          ],
+        },
+        {
+          id: 'chatcmpl-stream-gate',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: UPSTREAM_MODEL,
+          choices: [
+            {
+              index: 0,
+              delta: { content: 'IDDEN-PHRASE tail' },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          id: 'chatcmpl-stream-gate',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: UPSTREAM_MODEL,
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        },
+        '[DONE]',
+      ],
+    });
+    await waitConfigPropagation();
+
+    const resp = await proxyPost(
+      '/v1/chat/completions',
+      {
+        model: routeName,
+        stream: true,
+        messages: [{ role: 'user', content: 'stream me' }],
+      },
+      API_KEY,
+      { responseType: 'text' },
+    );
+
+    // Stream was open when the block fired, so the transport
+    // status is 200 (headers had already been flushed).
+    expect(resp.status).toBe(200);
+    const body = String(resp.data);
+
+    // Intercept envelope landed on the wire.
+    expect(body).toContain('guardrail_violation');
+    expect(body).toContain('demo stream block');
+
+    // Stream did NOT reach a clean termination — `[DONE]` is the
+    // chat-completions sentinel emitted only on successful end.
+    expect(body).not.toContain('[DONE]');
+
+    // Upstream was contacted (gating only fires after stream
+    // chunks start arriving).
+    expect(upstream!.recordedRequests().length).toBe(1);
+  });
 });

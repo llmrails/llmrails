@@ -245,6 +245,32 @@ impl FormatHandlerAdapter for MessagesAdapter {
         collector.record_event(chunk);
     }
 
+    fn chunk_text(chunk: &Self::StreamChunk) -> Option<String> {
+        // Anthropic streams emit content as `content_block_delta`
+        // events carrying `ContentDelta::TextDelta { text }`.
+        // `input_json_delta` (tool-call argument assembly) flows
+        // through the post-stream eval path and is excluded so
+        // the gating window only sees user-visible text.
+        use crate::gateway::types::anthropic::ContentDelta;
+        match chunk {
+            AnthropicStreamEvent::ContentBlockDelta {
+                delta: ContentDelta::TextDelta { text },
+                ..
+            } if !text.is_empty() => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    fn guardrail_intercept_event(reason: &str) -> Option<SseEvent> {
+        // Anthropic's mid-stream error frame is `event: error\n
+        // data: {"type": "error", "error": {...}}`. The existing
+        // `anthropic_error_sse_event` helper renders that shape;
+        // we just synthesise the guardrail-block message.
+        Some(anthropic_error_sse_event(format!(
+            "Guardrail blocked stream: {reason}"
+        )))
+    }
+
     fn output_message_span_properties(
         collector: &Self::Collector,
         policy: crate::proxy::utils::trace::policy::TelemetryPolicy,
@@ -762,5 +788,84 @@ mod prompt_resolution_tests {
             .unwrap();
         assert!(resolved.is_none());
         assert!(req.system.is_none());
+    }
+}
+
+#[cfg(test)]
+mod streaming_gating_tests {
+    //! 3.B.3 Phase 2C coverage for the Anthropic Messages adapter
+    //! overrides. The dispatch-loop integration is shared with
+    //! chat completions (lives in format_handler) so we only need
+    //! to confirm chunk_text picks the right variants and the
+    //! intercept event uses the `event: error` Anthropic shape.
+
+    use super::*;
+    use crate::gateway::types::anthropic::{
+        AnthropicStreamEvent, ContentDelta, DeltaUsage, MessageDelta,
+    };
+    use crate::proxy::handlers::format_handler::FormatHandlerAdapter;
+
+    #[test]
+    fn chunk_text_extracts_text_delta() {
+        let chunk = AnthropicStreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: ContentDelta::TextDelta {
+                text: "hello world".into(),
+            },
+        };
+        assert_eq!(
+            MessagesAdapter::chunk_text(&chunk).as_deref(),
+            Some("hello world")
+        );
+    }
+
+    #[test]
+    fn chunk_text_skips_input_json_delta() {
+        // Tool-call argument assembly flows through a separate
+        // eval path; mid-stream gating should not see it (would
+        // double-count tool I/O which the post-stream eval also
+        // covers).
+        let chunk = AnthropicStreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: ContentDelta::InputJsonDelta {
+                partial_json: "{\"city\":".into(),
+            },
+        };
+        assert!(MessagesAdapter::chunk_text(&chunk).is_none());
+    }
+
+    #[test]
+    fn chunk_text_skips_control_frames() {
+        // MessageDelta, content_block_start, ping etc. are not
+        // text-bearing. The dispatch loop must skip them.
+        let chunk = AnthropicStreamEvent::MessageDelta {
+            delta: MessageDelta {
+                stop_reason: Some("end_turn".into()),
+                stop_sequence: None,
+            },
+            usage: DeltaUsage::default(),
+        };
+        assert!(MessagesAdapter::chunk_text(&chunk).is_none());
+    }
+
+    #[test]
+    fn chunk_text_skips_empty_text_delta() {
+        let chunk = AnthropicStreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: ContentDelta::TextDelta { text: "".into() },
+        };
+        assert!(MessagesAdapter::chunk_text(&chunk).is_none());
+    }
+
+    #[test]
+    fn guardrail_intercept_event_uses_anthropic_error_shape() {
+        let event = MessagesAdapter::guardrail_intercept_event("topic blocked")
+            .expect("messages adapter emits an intercept event");
+        // SseEvent debug representation includes both the `event:`
+        // type and the JSON payload — assert both fragments.
+        let s = format!("{event:?}");
+        assert!(s.contains("error"));
+        assert!(s.contains("topic blocked"));
+        assert!(s.contains("api_error"));
     }
 }
