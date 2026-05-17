@@ -36,6 +36,7 @@ use axum::{
 };
 
 use crate::{
+    batches::BatchStore,
     cache::{ResponseCache, singleflight::Singleflight},
     config::{
         Config, ConfigProvider,
@@ -61,6 +62,7 @@ pub struct AppState {
     mcp: Arc<McpManager>,
     runtime: Arc<RuntimeStore>,
     files: Arc<dyn FileStore>,
+    batches: Option<Arc<BatchStore>>,
 }
 
 impl AppState {
@@ -90,7 +92,20 @@ impl AppState {
             mcp,
             runtime,
             files,
+            batches: None,
         }
+    }
+
+    /// Attach a [`BatchStore`] so the `/v1/batches` handlers mirror
+    /// state locally. When absent the handlers stay pure passthroughs —
+    /// behaviour identical to pre-Tier-4 releases.
+    pub fn with_batches(mut self, store: Arc<BatchStore>) -> Self {
+        self.batches = Some(store);
+        self
+    }
+
+    pub fn batches(&self) -> Option<&Arc<BatchStore>> {
+        self.batches.as_ref()
     }
 
     pub fn config_provider(&self) -> &Arc<dyn ConfigProvider> {
