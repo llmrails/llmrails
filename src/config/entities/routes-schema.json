@@ -49,6 +49,10 @@
         "ignore_fields": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["per_api_key", "global"]
         }
       },
       "additionalProperties": false
@@ -63,6 +67,10 @@
         "output": {
           "type": "array",
           "items": { "$ref": "#/$defs/GuardrailRule" }
+        },
+        "stream_window_chars": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -99,7 +107,11 @@
         "access_key_id": { "type": "string", "minLength": 1 },
         "secret_access_key": { "type": "string", "minLength": 1 },
         "session_token": { "type": "string" },
-        "endpoint": { "type": "string" }
+        "endpoint": { "type": "string" },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "prompt_text", "tool_io"]
+        }
       },
       "required": ["kind"],
       "additionalProperties": false,

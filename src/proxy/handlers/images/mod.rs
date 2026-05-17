@@ -124,6 +124,18 @@ pub async fn image_generations(
         return Err(PluginRejection::Guardrail(reason).into());
     }
 
+    // PII redaction in-place. See format_handler for the long-form
+    // rationale; this is the parallel wire-up for /v1/images/*.
+    let input_redactions = guardrails::maybe_redact_request_body(&input_rules, &mut request_data);
+    if input_redactions > 0 {
+        request_ctx
+            .extensions_mut()
+            .await
+            .insert(crate::proxy::context::GuardrailRedactionCount(
+                input_redactions,
+            ));
+    }
+
     let cache_active = resolved
         .route
         .as_ref()
@@ -295,6 +307,11 @@ pub async fn image_generations(
                 plugins
                     .inject_response_headers(&mut request_ctx, resp.headers_mut())
                     .await;
+                crate::proxy::context::inject_redaction_header(
+                    &mut request_ctx,
+                    resp.headers_mut(),
+                )
+                .await;
                 return Ok(resp);
             }
             Ok(Err(err)) => {

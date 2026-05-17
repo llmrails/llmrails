@@ -29,6 +29,7 @@ use crate::{
     guardrails::{self, Action as GuardrailAction, Direction as GuardrailDirection},
     proxy::{
         AppState, RequestContext,
+        context::inject_redaction_header,
         plugin::PluginRejection,
         provider::create_provider_instance,
         utils::trace::{policy::TelemetryPolicy, span_attributes::apply_span_properties},
@@ -103,6 +104,18 @@ pub async fn embeddings(
 
     if let Some(reason) = run_input_guardrails(&request_data, &input_rules).await {
         return Err(PluginRejection::Guardrail(reason).into());
+    }
+
+    // PII redaction in-place. See format_handler for the long-form
+    // rationale; this is the parallel wire-up for /v1/embeddings.
+    let input_redactions = guardrails::maybe_redact_request_body(&input_rules, &mut request_data);
+    if input_redactions > 0 {
+        request_ctx
+            .extensions_mut()
+            .await
+            .insert(crate::proxy::context::GuardrailRedactionCount(
+                input_redactions,
+            ));
     }
 
     let cache_active = resolved
@@ -260,6 +273,7 @@ pub async fn embeddings(
                 plugins
                     .inject_response_headers(&mut request_ctx, resp.headers_mut())
                     .await;
+                inject_redaction_header(&mut request_ctx, resp.headers_mut()).await;
                 return Ok(resp);
             }
             Ok(Err(err)) => {

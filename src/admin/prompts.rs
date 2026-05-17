@@ -234,14 +234,14 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
             .into_response();
     }
     // Immutable past-version snapshot: write the new entity to a
-    // versioned subpath BEFORE updating the canonical pointer.
-    // This keeps an audit trail of every change without changing
-    // the read path — `state.resources.prompts.get_by_name` still
-    // returns the current version. Pin-to-old-version reads land
-    // in a Phase-2B follow-up; this commit unlocks "I need to
-    // know what this prompt looked like last Tuesday" for
-    // operators and `git blame`-style admin tools.
-    let versioned_key = format!("/prompts/{id}/v/{}", prompt.version);
+    // separate-root path BEFORE updating the canonical pointer.
+    // The path lives at `/prompt_versions/{id}/{N}` rather than as
+    // a sub-key under `/prompts/{id}` because etcd's `get_all_raw`
+    // uses string-prefix matching — a `/prompts/{id}/v/...`
+    // sub-path would leak into every list-by-prefix the admin API
+    // does against `/prompts`. Different root keeps the snapshot
+    // trail out of the canonical entity stream entirely.
+    let versioned_key = format!("/prompt_versions/{id}/{}", prompt.version);
     if let Err(err) = state.config_provider.put(&versioned_key, &prompt).await {
         log::warn!(
             "prompts: failed to snapshot version {} at {versioned_key}: {err}; canonical write will still proceed",
@@ -291,7 +291,7 @@ async fn prune_old_versions(
     id: &str,
     current_version: u64,
 ) {
-    let prefix = format!("/prompts/{id}/v/");
+    let prefix = format!("/prompt_versions/{id}/");
     let entries = match provider.get_all::<serde_json::Value>(&prefix).await {
         Ok(e) => e,
         Err(err) => {

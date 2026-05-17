@@ -172,7 +172,12 @@ pub struct RouteCacheConfig {
     /// concerns) can set [`CacheScope::Global`] to recover the
     /// cross-key hit rate at the cost of letting any caller see
     /// another caller's cached response for an identical request.
-    #[serde(default)]
+    /// Wire-format note: omitted when at the default so existing
+    /// routes round-trip through the JSON-schema validator without
+    /// requiring schema migration. The schema explicitly lists
+    /// `scope` as an optional enum, so operators *can* set it
+    /// directly via the admin API.
+    #[serde(default, skip_serializing_if = "CacheScope::is_default")]
     pub scope: CacheScope,
 }
 
@@ -195,6 +200,16 @@ pub enum CacheScope {
     /// gateway fronting a single-tenant product where the api key
     /// is a deployment credential rather than a tenant identity).
     Global,
+}
+
+impl CacheScope {
+    /// Used by serde `skip_serializing_if` so the field is omitted
+    /// when at the default. Keeps existing routes round-tripping
+    /// through the JSON-schema validator without requiring all
+    /// stored entries to be re-saved.
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::PerApiKey)
+    }
 }
 
 fn default_true() -> bool {
@@ -247,7 +262,11 @@ fn is_zero_u32(v: &u32) -> bool {
 /// flattened union of all extractable text.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ScopedGuardrailRule {
-    #[serde(default)]
+    /// Wire-format note: omitted when at the default so existing
+    /// rule entries (which never carried a `scope` field before)
+    /// continue to pass through the JSON-schema validator that
+    /// runs on every etcd watch event.
+    #[serde(default, skip_serializing_if = "GuardrailContentScope::is_default")]
     pub scope: GuardrailContentScope,
     #[serde(flatten)]
     pub rule: GuardrailRule,
@@ -271,6 +290,14 @@ pub enum GuardrailContentScope {
     /// Only tool I/O — assistant `tool_calls` argument JSON plus
     /// `role:"tool"` result content. Prompt text is excluded.
     ToolIo,
+}
+
+impl GuardrailContentScope {
+    /// Used by serde `skip_serializing_if` so the field is omitted
+    /// when at the default.
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::All)
+    }
 }
 
 /// A single guardrail rule. Tagged by `kind`; each kind reads

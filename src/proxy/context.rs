@@ -107,6 +107,38 @@ impl RequestContext {
 #[derive(Debug, Clone, Copy)]
 pub struct UpstreamCallElapsed(pub std::time::Duration);
 
+/// Stamp left in `request_ctx.extensions` when an input-side PII
+/// redactor rewrote one or more strings in the request body.
+/// Read on the way out by each handler's response builder so
+/// callers see a single `x-llmrails-guardrail-redactions: N`
+/// header without having to inspect the (now-masked) prompt.
+#[derive(Debug, Clone, Copy)]
+pub struct GuardrailRedactionCount(pub u32);
+
+/// Stamp `x-llmrails-guardrail-redactions: N` when the input-side
+/// PII redactor rewrote one or more strings in this request body.
+/// Absent when no redaction fired — the bare-zero case isn't worth
+/// the header noise. Shared across handlers so the header shape
+/// stays uniform regardless of endpoint.
+pub async fn inject_redaction_header(
+    request_ctx: &mut RequestContext,
+    headers: &mut http::HeaderMap,
+) {
+    let count = request_ctx
+        .extensions()
+        .await
+        .get::<GuardrailRedactionCount>()
+        .copied()
+        .map(|c| c.0)
+        .unwrap_or(0);
+    if count == 0 {
+        return;
+    }
+    if let Ok(value) = http::HeaderValue::from_str(&count.to_string()) {
+        headers.insert("x-llmrails-guardrail-redactions", value);
+    }
+}
+
 /// Absent when the request format can't be flattened to OpenAI-shaped
 /// messages, when no provider is resolvable, or when tokenization
 /// itself returns 0 — every consumer must treat `None` as "skip this

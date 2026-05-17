@@ -265,6 +265,42 @@ impl StreamWindow {
     }
 }
 
+/// Serialize a typed request to JSON, run `redact_body_in_place`,
+/// and deserialize back. Returns the total redaction count. The
+/// typed `request` is updated in place on the happy path; on
+/// serialize / deserialize failure it's left untouched and zero is
+/// returned — operators never see a partially-redacted body.
+///
+/// The pre-check ("does any rule actually claim to be a redactor?")
+/// avoids the round-trip cost when no PII rule is configured —
+/// `serde_json::to_value` on a deep request body is meaningful
+/// allocation.
+pub fn maybe_redact_request_body<T>(rules: &[BuiltRule], request: &mut T) -> u32
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    if rules.iter().all(|r| r.rule.redact_str("probe").is_none()) {
+        return 0;
+    }
+    let Ok(mut value) = serde_json::to_value(&request) else {
+        return 0;
+    };
+    let count = redact_body_in_place(rules, &mut value);
+    if count == 0 {
+        return 0;
+    }
+    if let Ok(rewritten) = serde_json::from_value::<T>(value) {
+        *request = rewritten;
+        count
+    } else {
+        // Serde shape went out from under us (very unlikely for the
+        // adapter request types, which round-trip cleanly by design).
+        // Treat as if no redaction happened so the caller sends the
+        // original body upstream rather than dropping the request.
+        0
+    }
+}
+
 /// Apply every redactor in `rules` to each string leaf of `body`
 /// in place. Returns the total redaction count summed across all
 /// rules and all string fields. A rule that isn't a redactor
