@@ -111,6 +111,28 @@ struct StreamCacheSpec {
     key: String,
     ttl: Duration,
     source_id: Option<String>,
+    /// Per-route semantic-cache context plumbed through to the
+    /// stream-finish hook. When `Some` AND the captured frames
+    /// flushed successfully, `record_semantic_store` runs against
+    /// `embedding` to keep the route's `SemanticIndex` in sync with
+    /// the new entry. `None` when:
+    /// * Semantic was disabled / failed / recursion-skipped on the
+    ///   lookup side (no embedding to append), or
+    /// * Route didn't opt in (`cache.semantic` is None / disabled).
+    semantic: Option<StreamSemanticSpec>,
+}
+
+/// Stream-store-side semantic context — mirrors the fields the
+/// non-streaming store path threads directly. Boxed so adding it
+/// doesn't bloat `StreamCacheSpec` for the (large) majority of
+/// streaming routes that aren't opted into semantic caching.
+#[derive(Clone)]
+struct StreamSemanticSpec {
+    registry: std::sync::Arc<crate::cache::SemanticRegistry>,
+    route_id: String,
+    cfg: crate::config::entities::routes::SemanticConfig,
+    embedding: Vec<f32>,
+    principal_key_id: Option<String>,
 }
 
 /// Streaming-aware output gating state (3.B.3 Phase 2B). Populated
@@ -830,10 +852,39 @@ where
                         .and_then(|r| r.cache.as_ref())
                         .map(|c| c.ttl_seconds)
                         .unwrap_or(300);
+                    // Capture semantic context once for the
+                    // stream-finish hook. Five gates must align:
+                    // semantic registry attached, route present,
+                    // semantic cfg present + enabled, and the lookup
+                    // side actually produced an embedding (vs.
+                    // disabled / failed / recursion-skipped).
+                    let semantic =
+                        if let (Some(registry), Some(route), Some(cfg), Some(embedding)) = (
+                            state.semantic(),
+                            resolved.route.as_ref(),
+                            resolved
+                                .route
+                                .as_ref()
+                                .and_then(|r| r.cache.as_ref())
+                                .and_then(|c| c.semantic.as_ref())
+                                .filter(|s| s.enabled),
+                            semantic_attempt.embedding.as_ref(),
+                        ) {
+                            Some(StreamSemanticSpec {
+                                registry: registry.clone(),
+                                route_id: route.name.clone(),
+                                cfg: cfg.clone(),
+                                embedding: embedding.clone(),
+                                principal_key_id: principal_key_id.clone(),
+                            })
+                        } else {
+                            None
+                        };
                     StreamCacheSpec {
                         key: k,
                         ttl: Duration::from_secs(ttl_secs),
                         source_id: resolved.route.as_ref().map(|r| r.name.clone()),
+                        semantic,
                     }
                 });
                 // Build the streaming-aware guardrail gater when the
@@ -1808,6 +1859,26 @@ where
                                 },
                             )
                             .await;
+                        // Mirror the non-streaming store: when the
+                        // lookup-side embedding succeeded AND the
+                        // route's semantic config is active, append
+                        // the new entry to the per-route index so
+                        // future paraphrase queries can match.
+                        if let Some(s) = spec.semantic.as_ref() {
+                            let attempt = crate::cache::SemanticAttempt {
+                                embedding: Some(s.embedding.clone()),
+                                matched: None,
+                                top_score: None,
+                            };
+                            crate::cache::record_semantic_store(
+                                &s.registry,
+                                &s.route_id,
+                                &s.cfg,
+                                spec.key.clone(),
+                                &attempt,
+                                s.principal_key_id.clone(),
+                            );
+                        }
                     }
 
                     if let Some(event) = A::end_of_stream_event(saw_item) {

@@ -378,6 +378,20 @@ pub async fn run_with_provider(
         }
         app_state = app_state.with_batch_runtime(batch_runtime);
     }
+
+    // Semantic cache registry — always attached, even when no route
+    // has opted in. Per-route indexes are lazy: a route only
+    // materialises one on its first store. Process-wide embed-vector
+    // SLRU capacity is configurable via env (default 1024 entries).
+    let semantic_capacity = std::env::var("LLMRAILS_SEMANTIC_EMBED_CACHE_CAPACITY")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(cache::DEFAULT_EMBED_CACHE_CAPACITY);
+    let semantic_registry = std::sync::Arc::new(
+        cache::SemanticRegistry::with_embed_cache_capacity(semantic_capacity),
+    );
+    app_state = app_state.with_semantic(semantic_registry);
+
     let proxy_router = proxy::create_router(app_state).context("failed to create proxy router")?;
 
     let admin_state = admin::AppState::new(
