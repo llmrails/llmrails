@@ -426,20 +426,32 @@ impl AdapterFactory for ProviderRegistryFactory {
             .find(|p| p.id == provider || p.name == provider || p.provider_type() == provider)
             .cloned()
             .ok_or_else(|| AdapterFactoryError::NoSuchProvider(provider.to_string()))?;
-        if entry.provider_type() != "openai" {
-            // Phase 1 only ships OpenAI; the cross-provider adapters
-            // land in Phase 3 + 4.
-            return Err(AdapterFactoryError::Unsupported(
-                entry.provider_type().to_string(),
-            ));
-        }
+        let provider_type = entry.provider_type().to_string();
         let instance =
             crate::proxy::provider::create_provider_instance(self.gateway.as_ref(), &entry)
                 .map_err(|e| AdapterFactoryError::Build(provider.to_string(), e.to_string()))?;
-        Ok(Arc::new(super::openai::OpenAiBatchAdapter::new(
-            self.gateway.clone(),
-            instance,
-        )))
+        match provider_type.as_str() {
+            "openai" => Ok(Arc::new(super::openai::OpenAiBatchAdapter::new(
+                self.gateway.clone(),
+                instance,
+            ))),
+            "anthropic" => {
+                // The runtime factory builds a poll/cancel-only
+                // Anthropic adapter — submission needs inline bytes
+                // that the handler reads from the FileStore. The
+                // create handler wires its own bytes-bearing adapter
+                // for the submit call; the poller calls this
+                // factory-built one for status updates where input
+                // isn't needed.
+                Ok(Arc::new(
+                    super::anthropic::AnthropicMessageBatchesAdapter::new(
+                        self.gateway.clone(),
+                        instance,
+                    ),
+                ))
+            }
+            other => Err(AdapterFactoryError::Unsupported(other.to_string())),
+        }
     }
 }
 

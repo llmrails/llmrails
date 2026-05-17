@@ -280,4 +280,285 @@ mod tests {
         assert!(outcome.error_file_id.is_none());
         assert_eq!(outcome.request_counts.total, 5);
     }
+
+    // End-to-end integration: spin up an in-process mock that
+    // imitates OpenAI's batch + files surface, point an
+    // `OpenAiBatchAdapter` at it, and exercise the full
+    // upload → submit → poll → cancel sequence. Verifies the
+    // adapter's HTTP request/response shape against a real-world
+    // OpenAI-compatible server contract rather than just the JSON
+    // parsing helpers.
+    mod e2e {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicU32, Ordering},
+        };
+
+        use axum::{
+            Json, Router,
+            extract::Path as AxumPath,
+            http::HeaderMap,
+            routing::{get, post},
+        };
+        use http::HeaderValue;
+        use llmrails_core::{
+            gateway::Gateway, provider_instance::ProviderAuth, providers::default_provider_registry,
+        };
+        use reqwest::Url;
+        use serde_json::json;
+        use tokio::{net::TcpListener, task::JoinHandle};
+
+        use super::*;
+        use crate::batches::types::{BatchEndpoint, CompletionWindow, RequestCounts};
+
+        struct MockState {
+            uploaded_filename: Mutex<Option<String>>,
+            uploaded_bytes: Mutex<Option<Vec<u8>>>,
+            seen_auth: Mutex<Option<String>>,
+            batch_submitted: Mutex<Option<serde_json::Value>>,
+            poll_calls: AtomicU32,
+        }
+
+        impl MockState {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    uploaded_filename: Mutex::new(None),
+                    uploaded_bytes: Mutex::new(None),
+                    seen_auth: Mutex::new(None),
+                    batch_submitted: Mutex::new(None),
+                    poll_calls: AtomicU32::new(0),
+                })
+            }
+        }
+
+        async fn spawn_mock_openai() -> (Url, JoinHandle<()>, Arc<MockState>) {
+            let state = MockState::new();
+            let s1 = state.clone();
+            let s2 = state.clone();
+            let s3 = state.clone();
+            let s4 = state.clone();
+            let router = Router::new()
+                .route(
+                    "/v1/files",
+                    post(move |headers: HeaderMap, mut multipart: axum::extract::Multipart| {
+                        let st = s1.clone();
+                        async move {
+                            if let Some(v) = headers.get("authorization") {
+                                *st.seen_auth.lock().unwrap() =
+                                    v.to_str().ok().map(|s| s.to_string());
+                            }
+                            while let Some(field) = multipart.next_field().await.unwrap() {
+                                if field.name() == Some("file") {
+                                    *st.uploaded_filename.lock().unwrap() =
+                                        field.file_name().map(|s| s.to_string());
+                                    *st.uploaded_bytes.lock().unwrap() =
+                                        Some(field.bytes().await.unwrap().to_vec());
+                                } else {
+                                    let _ = field.bytes().await;
+                                }
+                            }
+                            Json(json!({
+                                "id": "file-upstream-abc",
+                                "object": "file",
+                                "purpose": "batch",
+                                "filename": "input.jsonl",
+                                "bytes": 0,
+                                "created_at": 0,
+                                "status": "processed"
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/batches",
+                    post(move |Json(body): Json<serde_json::Value>| {
+                        let st = s2.clone();
+                        async move {
+                            *st.batch_submitted.lock().unwrap() = Some(body);
+                            Json(json!({
+                                "id": "batch_xyz",
+                                "object": "batch",
+                                "endpoint": "/v1/chat/completions",
+                                "status": "validating",
+                                "input_file_id": "file-upstream-abc",
+                                "completion_window": "24h",
+                                "created_at": 0,
+                                "expires_at": 0,
+                                "request_counts": { "total": 2, "completed": 0, "failed": 0 }
+                            }))
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/batches/{id}",
+                    get(move |AxumPath(_id): AxumPath<String>| {
+                        let st = s3.clone();
+                        async move {
+                            let n = st.poll_calls.fetch_add(1, Ordering::SeqCst);
+                            // First poll: in_progress. Second: completed.
+                            let (status, output) = if n == 0 {
+                                ("in_progress", None)
+                            } else {
+                                ("completed", Some("file-upstream-out"))
+                            };
+                            let mut resp = json!({
+                                "id": "batch_xyz",
+                                "object": "batch",
+                                "endpoint": "/v1/chat/completions",
+                                "status": status,
+                                "input_file_id": "file-upstream-abc",
+                                "completion_window": "24h",
+                                "created_at": 0,
+                                "expires_at": 0,
+                                "request_counts": { "total": 2, "completed": if n == 0 { 0 } else { 2 }, "failed": 0 }
+                            });
+                            if let Some(out) = output {
+                                resp.as_object_mut()
+                                    .unwrap()
+                                    .insert("output_file_id".into(), json!(out));
+                            }
+                            Json(resp)
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/batches/{id}/cancel",
+                    post(move |AxumPath(_id): AxumPath<String>| {
+                        let _ = s4.clone();
+                        async move {
+                            Json(json!({
+                                "id": "batch_xyz",
+                                "object": "batch",
+                                "endpoint": "/v1/chat/completions",
+                                "status": "cancelling",
+                                "input_file_id": "file-upstream-abc",
+                                "completion_window": "24h",
+                                "created_at": 0,
+                                "expires_at": 0,
+                                "request_counts": { "total": 2, "completed": 0, "failed": 0 }
+                            }))
+                        }
+                    }),
+                );
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let base = Url::parse(&format!("http://{addr}")).unwrap();
+            (base, server, state)
+        }
+
+        fn build_gateway_and_instance(
+            base_url: Url,
+        ) -> (
+            Arc<Gateway>,
+            llmrails_core::provider_instance::ProviderInstance,
+        ) {
+            let gateway = Arc::new(Gateway::new(
+                default_provider_registry().expect("default provider registry"),
+            ));
+            let def = gateway
+                .registry()
+                .get("openai")
+                .expect("openai provider registered")
+                .clone();
+            let instance = llmrails_core::provider_instance::ProviderInstance {
+                def,
+                auth: ProviderAuth::ApiKey("sk-test".into()),
+                base_url_override: Some(base_url),
+                custom_headers: HeaderMap::new(),
+            };
+            (gateway, instance)
+        }
+
+        fn sample_job(input_file_id: &str) -> BatchJob {
+            let now = std::time::SystemTime::UNIX_EPOCH;
+            BatchJob {
+                id: "llmrails-batch-test".into(),
+                upstream_id: None,
+                provider: "openai".into(),
+                api_key_id: "key-1".into(),
+                endpoint: BatchEndpoint::ChatCompletions,
+                completion_window: CompletionWindow::default(),
+                input_file_id: input_file_id.into(),
+                output_file_id: None,
+                error_file_id: None,
+                status: BatchStatus::Validating,
+                request_counts: RequestCounts::default(),
+                metadata: None,
+                created_at: now,
+                updated_at: now,
+                in_progress_at: None,
+                finalizing_at: None,
+                completed_at: None,
+                failed_at: None,
+                cancelling_at: None,
+                cancelled_at: None,
+                expired_at: None,
+                expires_at: now + std::time::Duration::from_secs(86_400),
+                errors: Vec::new(),
+            }
+        }
+
+        #[tokio::test]
+        async fn end_to_end_openai_upload_submit_poll_cancel() {
+            let (base_url, server, mock_state) = spawn_mock_openai().await;
+            let (gateway, instance) = build_gateway_and_instance(base_url);
+            let adapter = OpenAiBatchAdapter::new(gateway, instance);
+
+            // 1. Upload — bridges gateway-managed bytes to upstream.
+            let upstream_file_id = adapter
+                .upload_input_file(
+                    "input.jsonl",
+                    bytes::Bytes::from_static(b"{\"custom_id\":\"a\"}\n"),
+                )
+                .await
+                .expect("upload succeeds");
+            assert_eq!(upstream_file_id, "file-upstream-abc");
+            // Verify the mock saw the right shape.
+            assert_eq!(
+                mock_state.uploaded_filename.lock().unwrap().clone(),
+                Some("input.jsonl".to_string())
+            );
+            assert_eq!(
+                mock_state.uploaded_bytes.lock().unwrap().clone(),
+                Some(b"{\"custom_id\":\"a\"}\n".to_vec())
+            );
+            assert_eq!(
+                mock_state.seen_auth.lock().unwrap().clone(),
+                Some("Bearer sk-test".to_string())
+            );
+
+            // 2. Submit — uses the upstream file id.
+            let mut job = sample_job(&upstream_file_id);
+            let outcome = adapter.submit(&job).await.expect("submit succeeds");
+            assert_eq!(outcome.upstream_id, "batch_xyz");
+            assert_eq!(outcome.status, BatchStatus::Validating);
+            assert_eq!(outcome.request_counts.total, 2);
+            // The mock recorded the gateway's submit payload.
+            let submitted = mock_state.batch_submitted.lock().unwrap().clone().unwrap();
+            assert_eq!(submitted["input_file_id"], "file-upstream-abc");
+            assert_eq!(submitted["endpoint"], "/v1/chat/completions");
+
+            // 3. Poll — first call returns in_progress, second returns
+            //    completed with output_file_id.
+            job.upstream_id = Some(outcome.upstream_id);
+            let p1 = adapter.poll(&job).await.unwrap();
+            assert_eq!(p1.status, BatchStatus::InProgress);
+            assert!(p1.output_file_id.is_none());
+            let p2 = adapter.poll(&job).await.unwrap();
+            assert_eq!(p2.status, BatchStatus::Completed);
+            assert_eq!(p2.output_file_id.as_deref(), Some("file-upstream-out"));
+            assert_eq!(p2.request_counts.completed, 2);
+
+            // 4. Cancel — returns Ok.
+            adapter.cancel(&job).await.expect("cancel succeeds");
+
+            // Cleanup.
+            server.abort();
+            // Touch HeaderValue to keep the unused-import lint quiet.
+            let _ = HeaderValue::from_static("ok");
+        }
+    }
 }

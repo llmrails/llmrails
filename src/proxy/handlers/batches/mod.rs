@@ -232,17 +232,52 @@ pub async fn create(
     // `validating` row in the store.
     let bridged_input =
         resolve_input_file(state.files().as_ref(), &api_key.id, &req.input_file_id).await?;
-    let openai_adapter = make_openai_adapter(&state, instance);
-    let (effective_input_file_id, gateway_input_metadata) =
-        if let Some((filename, bytes)) = bridged_input {
-            let upstream_file_id = openai_adapter
-                .upload_input_file(&filename, bytes)
-                .await
-                .map_err(|e| BatchesError::Adapter(format!("bridge upload failed: {e}")))?;
-            (upstream_file_id, Some(req.input_file_id.clone()))
-        } else {
-            (req.input_file_id.clone(), None)
-        };
+
+    // Per-provider input shaping. OpenAI takes an upstream file id;
+    // we upload the bridged bytes and swap in the upstream-issued id.
+    // Anthropic has no file API — we MUST have inline bytes, so the
+    // adapter is constructed bytes-bearing and `input_file_id`
+    // continues to reference the gateway file id (used only for
+    // traceability — Anthropic never sees it).
+    let (effective_input_file_id, gateway_input_metadata, submit_adapter): (
+        String,
+        Option<String>,
+        Arc<dyn BatchAdapter>,
+    ) = match provider_type.as_str() {
+        "anthropic" => {
+            let (_filename, bytes) = bridged_input.ok_or_else(|| {
+                BatchesError::Adapter(
+                    "anthropic batches require a gateway-managed input file (the upstream has no file upload API); upload via /v1/files first".into(),
+                )
+            })?;
+            let adapter = Arc::new(
+                crate::batches::AnthropicMessageBatchesAdapter::new(state.gateway(), instance)
+                    .with_input_bytes(bytes),
+            ) as Arc<dyn BatchAdapter>;
+            (
+                req.input_file_id.clone(),
+                Some(req.input_file_id.clone()),
+                adapter,
+            )
+        }
+        _ => {
+            let openai_adapter = make_openai_adapter(&state, instance);
+            let (file_id, gateway_meta) = if let Some((filename, bytes)) = bridged_input {
+                let upstream_file_id = openai_adapter
+                    .upload_input_file(&filename, bytes)
+                    .await
+                    .map_err(|e| BatchesError::Adapter(format!("bridge upload failed: {e}")))?;
+                (upstream_file_id, Some(req.input_file_id.clone()))
+            } else {
+                (req.input_file_id.clone(), None)
+            };
+            (
+                file_id,
+                gateway_meta,
+                openai_adapter as Arc<dyn BatchAdapter>,
+            )
+        }
+    };
 
     let mut metadata = req.metadata.clone().unwrap_or_default();
     if let Some(gateway_id) = gateway_input_metadata.as_ref() {
@@ -285,8 +320,7 @@ pub async fn create(
         .await
         .map_err(|e| BatchesError::Store(e.to_string()))?;
 
-    let adapter: Arc<dyn BatchAdapter> = openai_adapter;
-    let outcome = adapter
+    let outcome = submit_adapter
         .submit(&job)
         .await
         .map_err(|e| BatchesError::Adapter(e.to_string()))?;
