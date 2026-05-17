@@ -101,6 +101,16 @@ struct StreamCacheSpec {
     source_id: Option<String>,
 }
 
+/// Streaming-aware output gating state (3.B.3 Phase 2B). Populated
+/// when the route has output guardrails + a non-zero
+/// `stream_window_chars`; `None` disables mid-stream gating. The
+/// dispatch loop pushes each adapter-extracted chunk text into the
+/// window and scans on every push.
+struct StreamGating {
+    window: guardrails::StreamWindow,
+    rules: Vec<guardrails::BuiltRule>,
+}
+
 pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
     type Format: ChatFormat<
             Request = Self::Request,
@@ -256,6 +266,29 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
     fn starts_output(chunk: &Self::StreamChunk) -> bool;
 
     fn record_stream_item(collector: &mut Self::Collector, chunk: &Self::StreamChunk);
+
+    /// Pull the textual content out of a single streaming chunk for
+    /// the streaming-aware guardrail dispatcher to feed into a
+    /// sliding window. Default `None` means "this adapter doesn't
+    /// participate in mid-stream gating" — `handle_stream_response`
+    /// skips the window-push when None comes back, so messages /
+    /// responses adapters (which haven't been wired yet) cleanly
+    /// no-op. The override on chat-completions returns the
+    /// `choices[0].delta.content` text.
+    fn chunk_text(_chunk: &Self::StreamChunk) -> Option<String> {
+        None
+    }
+
+    /// SSE event the streaming-aware gater emits as the terminal
+    /// frame when an output guardrail blocks a stream mid-flight.
+    /// Adapter-specific because each provider's SDK looks for its
+    /// own error-frame shape. Default returns `None` — adapters
+    /// that don't override see a stream that just stops emitting
+    /// chunks (the cache write below already skips when the stream
+    /// closed abnormally).
+    fn guardrail_intercept_event(_reason: &str) -> Option<SseEvent> {
+        None
+    }
 
     fn output_message_span_properties(
         collector: &Self::Collector,
@@ -713,6 +746,28 @@ where
                         source_id: resolved.route.as_ref().map(|r| r.name.clone()),
                     }
                 });
+                // Build the streaming-aware guardrail gater when the
+                // route has output rules AND a non-zero
+                // `stream_window_chars`. Skip the allocation when
+                // either is missing — most routes don't enable it.
+                let gating: Option<StreamGating> = resolved
+                    .route
+                    .as_ref()
+                    .and_then(|r| r.guardrails.as_ref())
+                    .filter(|g| g.stream_window_chars > 0)
+                    .map(|g| {
+                        // We can't re-clone the already-built
+                        // `output_rules` (BuiltRule contains a
+                        // `Box<dyn Guardrail>` which is not Clone),
+                        // so rebuild from config. Cheap since this
+                        // path only runs on streaming routes with
+                        // gating explicitly enabled.
+                        let rules = guardrails::build_rules(&g.output, Some(resources.as_ref()));
+                        StreamGating {
+                            window: guardrails::StreamWindow::new(g.stream_window_chars as usize),
+                            rules,
+                        }
+                    });
                 return handle_stream_response::<A>(
                     stream,
                     usage_rx,
@@ -721,6 +776,7 @@ where
                     &plugins,
                     telemetry_policy,
                     cache_spec,
+                    gating,
                 )
                 .await;
             }
@@ -1236,6 +1292,7 @@ async fn finalize_stream_usage(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_stream_response<A>(
     stream: ChatResponseStream<AdapterFormat<A>>,
     usage_rx: oneshot::Receiver<Usage>,
@@ -1244,6 +1301,7 @@ async fn handle_stream_response<A>(
     plugins: &crate::proxy::PluginRegistry,
     telemetry_policy: TelemetryPolicy,
     cache_spec: Option<StreamCacheSpec>,
+    gating: Option<StreamGating>,
 ) -> Result<Response, A::Error>
 where
     A: FormatHandlerAdapter,
@@ -1273,6 +1331,7 @@ where
             model_name_for_ttbt,
             cache_spec,
             Vec::<crate::cache::CachedSseFrame>::new(),
+            gating,
         ),
         move |(
             mut stream,
@@ -1288,6 +1347,7 @@ where
             model_name,
             cache_spec,
             mut captured_frames,
+            mut gating,
         )| async move {
             if should_terminate {
                 drop(span);
@@ -1341,6 +1401,63 @@ where
                         captured_frames.push(crate::cache::CachedSseFrame { data, event });
                     }
 
+                    // Streaming-aware output gating (3.B.3 Phase 2B).
+                    // Push this chunk's text into the sliding window
+                    // and scan; if a rule fires, terminate the
+                    // stream with the adapter's
+                    // `guardrail_intercept_event`. Adapters that
+                    // haven't wired `chunk_text` see `None` here and
+                    // skip the dispatch entirely.
+                    if let Some(g) = gating.as_mut()
+                        && let Some(chunk_text) = A::chunk_text(&chunk)
+                    {
+                        g.window.push_chunk(&chunk_text);
+                        if let Some(outcome) = g.window.scan(&g.rules).await {
+                            span.add_property(|| ("error.type", "guardrail_block"));
+                            let intercept = A::guardrail_intercept_event(&outcome.reason);
+                            finalize_stream_usage(
+                                &mut request_ctx,
+                                &plugins,
+                                &mut usage_rx,
+                                &span,
+                                A::output_message_span_properties(
+                                    &output_collector,
+                                    telemetry_policy,
+                                ),
+                                A::assembled_response_text(&output_collector),
+                            )
+                            .await;
+                            metrics::counter!(
+                                "llmrails_guardrail_stream_intercepts_total",
+                                "code" => outcome.code.clone().unwrap_or_else(|| "guardrail_violation".to_string()),
+                            )
+                            .increment(1);
+                            if let Some(event) = intercept {
+                                return Some((
+                                    Ok::<SseEvent, Infallible>(event),
+                                    (
+                                        stream,
+                                        span,
+                                        request_ctx,
+                                        plugins,
+                                        true,
+                                        true,
+                                        usage_rx,
+                                        output_collector,
+                                        first_output_arrived,
+                                        last_chunk_at,
+                                        model_name,
+                                        cache_spec,
+                                        captured_frames,
+                                        gating,
+                                    ),
+                                ));
+                            }
+                            drop(span);
+                            return None;
+                        }
+                    }
+
                     Some((
                         Ok::<SseEvent, Infallible>(A::serialize_stream_item(&chunk)),
                         (
@@ -1357,6 +1474,7 @@ where
                             model_name,
                             cache_spec,
                             captured_frames,
+                            gating,
                         ),
                     ))
                 }
@@ -1397,6 +1515,7 @@ where
                                 model_name,
                                 cache_spec,
                                 captured_frames,
+                                gating,
                             ),
                         ))
                     } else {
@@ -1466,6 +1585,7 @@ where
                                 model_name,
                                 cache_spec,
                                 captured_frames,
+                                gating,
                             ),
                         ))
                     } else {

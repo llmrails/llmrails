@@ -275,6 +275,39 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         collector.record_chunk(chunk);
     }
 
+    fn chunk_text(chunk: &Self::StreamChunk) -> Option<String> {
+        // OpenAI chat-completion chunks carry an incremental delta
+        // per choice. The streaming-aware guardrail dispatcher only
+        // cares about the textual content; tool-call deltas are
+        // ignored here (they have their own evaluation path on
+        // post-stream assembly). When a chunk carries no delta or
+        // an empty/whitespace one, we return None so the gating
+        // window doesn't accumulate noise.
+        let first = chunk.choices.first()?;
+        let delta_text = first.delta.content.as_ref()?;
+        if delta_text.is_empty() {
+            return None;
+        }
+        Some(delta_text.clone())
+    }
+
+    fn guardrail_intercept_event(reason: &str) -> Option<SseEvent> {
+        // Synthesise a chat-completion-shaped error frame so SDKs
+        // that follow OpenAI's mid-stream-error convention surface
+        // the block as a structured exception. Mirrors the
+        // `chat_completion_error_payload` helper above but takes
+        // a free-form reason — the upstream wasn't the source.
+        let payload = serde_json::json!({
+            "error": {
+                "message": format!("Guardrail blocked stream: {reason}"),
+                "type": "invalid_request_error",
+                "code": "guardrail_violation",
+                "param": serde_json::Value::Null,
+            }
+        });
+        Some(SseEvent::default().data(payload.to_string()))
+    }
+
     fn output_message_span_properties(
         collector: &Self::Collector,
         policy: crate::proxy::utils::trace::policy::TelemetryPolicy,
@@ -647,5 +680,72 @@ mod prompt_resolution_tests {
             msg.contains("2"),
             "error must name the actual version: {msg}"
         );
+    }
+}
+
+#[cfg(test)]
+mod streaming_gating_tests {
+    //! 3.B.3 Phase 2B coverage for the adapter trait overrides.
+    //! The full unfold-loop integration is exercised by the
+    //! helm-smoke e2e flow against a real streaming upstream; here
+    //! we cover the chunk-text extractor + intercept-event shape
+    //! in isolation.
+
+    use super::*;
+    use crate::gateway::types::openai::{ChatCompletionChunkChoice, ChatCompletionChunkDelta};
+    use crate::proxy::handlers::format_handler::FormatHandlerAdapter;
+    use pretty_assertions::assert_eq;
+
+    fn chunk_with_content(text: Option<&str>) -> ChatCompletionChunk {
+        ChatCompletionChunk {
+            id: "x".into(),
+            object: "chat.completion.chunk".into(),
+            created: 0,
+            model: "m".into(),
+            choices: vec![ChatCompletionChunkChoice {
+                index: 0,
+                delta: ChatCompletionChunkDelta {
+                    content: text.map(|s| s.into()),
+                    ..Default::default()
+                },
+                finish_reason: None,
+            }],
+            usage: None,
+            system_fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn chunk_text_extracts_delta_content() {
+        let c = chunk_with_content(Some("hello"));
+        assert_eq!(
+            ChatCompletionsAdapter::chunk_text(&c).as_deref(),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn chunk_text_returns_none_for_empty_delta() {
+        let c = chunk_with_content(Some(""));
+        assert!(ChatCompletionsAdapter::chunk_text(&c).is_none());
+    }
+
+    #[test]
+    fn chunk_text_returns_none_when_delta_content_absent() {
+        let c = chunk_with_content(None);
+        assert!(ChatCompletionsAdapter::chunk_text(&c).is_none());
+    }
+
+    #[test]
+    fn guardrail_intercept_event_shape_matches_openai_error_envelope() {
+        let event = ChatCompletionsAdapter::guardrail_intercept_event("topic blocked")
+            .expect("chat completions emits an intercept event");
+        // SseEvent doesn't expose payload directly; reformat via Serialize.
+        let s = format!("{event:?}");
+        // The data field carries the JSON envelope. We just sanity-
+        // check the key fragments.
+        assert!(s.contains("guardrail_violation"));
+        assert!(s.contains("topic blocked"));
+        assert!(s.contains("invalid_request_error"));
     }
 }
