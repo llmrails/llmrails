@@ -277,6 +277,14 @@ pub async fn create(
         .await
         .map_err(|e| BatchesError::Store(e.to_string()))?;
 
+    // Hand to the supervised poller so the job advances without
+    // waiting for the next client GET. The runtime is opt-in alongside
+    // the store; if it's absent we still mirror state on each call
+    // path but the job won't auto-advance.
+    if let Some(runtime) = state.batch_runtime() {
+        runtime.track(&job).await;
+    }
+
     let mut resp = Json(job.to_object()).into_response();
     *resp.status_mut() = StatusCode::OK;
     Ok(resp)

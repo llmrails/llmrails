@@ -23,6 +23,7 @@
 
 pub mod adapter;
 pub mod openai;
+pub mod runtime;
 pub mod store;
 pub mod types;
 
@@ -30,6 +31,9 @@ pub use adapter::{
     BatchAdapter, BatchAdapterError, BatchResultLine, BatchResults, PollOutcome, SubmitOutcome,
 };
 pub use openai::OpenAiBatchAdapter;
+pub use runtime::{
+    AdapterFactory, AdapterFactoryError, BatchRuntime, ProviderRegistryFactory, poll_backoff,
+};
 pub use store::BatchStore;
 pub use types::{
     BatchEndpoint, BatchInputError, BatchJob, BatchObject, BatchObjectErrors, BatchStatus,

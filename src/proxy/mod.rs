@@ -2,7 +2,7 @@ pub(crate) mod context;
 mod handlers;
 mod middlewares;
 mod plugin;
-mod provider;
+pub(crate) mod provider;
 mod utils;
 
 pub use context::{PromptTokenEstimate, RequestContext, UpstreamCallElapsed};
@@ -36,7 +36,7 @@ use axum::{
 };
 
 use crate::{
-    batches::BatchStore,
+    batches::{BatchRuntime, BatchStore},
     cache::{ResponseCache, singleflight::Singleflight},
     config::{
         Config, ConfigProvider,
@@ -63,6 +63,7 @@ pub struct AppState {
     runtime: Arc<RuntimeStore>,
     files: Arc<dyn FileStore>,
     batches: Option<Arc<BatchStore>>,
+    batch_runtime: Option<Arc<BatchRuntime>>,
 }
 
 impl AppState {
@@ -93,6 +94,7 @@ impl AppState {
             runtime,
             files,
             batches: None,
+            batch_runtime: None,
         }
     }
 
@@ -104,8 +106,21 @@ impl AppState {
         self
     }
 
+    /// Attach a [`BatchRuntime`] so the create handler hands new
+    /// jobs to a supervised poller. Caller is expected to have
+    /// already called `with_batches`; the runtime always operates
+    /// on a `BatchStore`.
+    pub fn with_batch_runtime(mut self, runtime: Arc<BatchRuntime>) -> Self {
+        self.batch_runtime = Some(runtime);
+        self
+    }
+
     pub fn batches(&self) -> Option<&Arc<BatchStore>> {
         self.batches.as_ref()
+    }
+
+    pub fn batch_runtime(&self) -> Option<&Arc<BatchRuntime>> {
+        self.batch_runtime.as_ref()
     }
 
     pub fn config_provider(&self) -> &Arc<dyn ConfigProvider> {

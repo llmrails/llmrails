@@ -342,7 +342,7 @@ pub async fn run_with_provider(
         config.clone(),
         config_provider.clone(),
         resources.clone(),
-        gateway,
+        gateway.clone(),
         event_bus,
         plugins,
         response_cache.clone(),
@@ -351,8 +351,24 @@ pub async fn run_with_provider(
         runtime_store.clone(),
         files_store,
     );
-    if let Some(bs) = batch_store {
-        app_state = app_state.with_batches(bs);
+    if let Some(bs) = batch_store.clone() {
+        app_state = app_state.with_batches(bs.clone());
+        // Construct the supervised poller and replay any rows
+        // belonging to a prior process incarnation before accepting
+        // new traffic — same shape as EventBus::replay_pending.
+        let factory = std::sync::Arc::new(batches::ProviderRegistryFactory::new(
+            gateway.clone(),
+            resources.clone(),
+        ));
+        let batch_runtime = std::sync::Arc::new(batches::BatchRuntime::new(bs, factory));
+        match batch_runtime.replay_pending().await {
+            Ok(0) => log::info!("batch runtime: no in-flight jobs to replay"),
+            Ok(n) => log::info!("batch runtime: replayed {n} in-flight jobs"),
+            Err(err) => log::warn!(
+                "batch runtime: replay_pending failed: {err:#}; pollers will start lazily on next submit"
+            ),
+        }
+        app_state = app_state.with_batch_runtime(batch_runtime);
     }
     let proxy_router = proxy::create_router(app_state).context("failed to create proxy router")?;
 
