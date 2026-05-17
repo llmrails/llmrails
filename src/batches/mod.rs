@@ -23,6 +23,7 @@
 
 pub mod adapter;
 pub mod anthropic;
+pub mod bedrock;
 pub mod openai;
 pub mod runtime;
 pub mod store;
@@ -32,6 +33,7 @@ pub use adapter::{
     BatchAdapter, BatchAdapterError, BatchResultLine, BatchResults, PollOutcome, SubmitOutcome,
 };
 pub use anthropic::AnthropicMessageBatchesAdapter;
+pub use bedrock::BedrockBatchAdapter;
 pub use openai::OpenAiBatchAdapter;
 pub use runtime::{
     AdapterFactory, AdapterFactoryError, BatchRuntime, ProviderRegistryFactory, poll_backoff,

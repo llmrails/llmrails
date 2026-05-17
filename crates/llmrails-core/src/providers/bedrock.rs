@@ -49,6 +49,92 @@ pub struct BedrockProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Optional Bedrock runtime endpoint override.
     pub endpoint: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional batch-mode configuration. Boxed so the enclosing
+    /// `ProviderConfig` enum doesn't grow past the
+    /// `clippy::large_enum_variant` threshold — most provider configs
+    /// don't carry batch settings and we shouldn't pay for the
+    /// inlined size in every variant.
+    ///
+    /// Required to expose this provider through `/v1/batches`;
+    /// missing means the provider is chat/embeddings-only and batch
+    /// submissions targeting it fail fast with a clear error.
+    pub batch: Option<Box<BedrockBatchConfig>>,
+}
+
+/// Per-provider config required to translate gateway batches into
+/// Bedrock `CreateModelInvocationJob` calls.
+///
+/// Bedrock's batch API doesn't have an inline input — every job
+/// references a customer-owned S3 bucket. The gateway streams the
+/// gateway-managed input file to `s3_input_bucket` under a derived
+/// key, then submits a job referencing it; output lands in
+/// `s3_output_bucket` and is fetched back when the job terminates.
+/// Bedrock itself reaches S3 by assuming `s3_role_arn` — the gateway
+/// never grants it; the operator must wire the trust relationship
+/// out-of-band.
+#[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct BedrockBatchConfig {
+    /// S3 bucket the gateway PUTs input JSONL into. The bucket must
+    /// live in the same region as the Bedrock job.
+    pub s3_input_bucket: String,
+
+    /// S3 bucket Bedrock writes the per-record output JSONL into.
+    /// May equal `s3_input_bucket`; the gateway uses distinct
+    /// prefixes to avoid collisions.
+    pub s3_output_bucket: String,
+
+    /// ARN of the IAM role Bedrock assumes to read inputs and write
+    /// outputs. The role must have `s3:GetObject` on the input bucket
+    /// + prefix and `s3:PutObject` on the output bucket + prefix.
+    pub s3_role_arn: String,
+
+    /// Bedrock model id used for the job (e.g. `anthropic.claude-3-sonnet-20240229-v1:0`).
+    /// The gateway's `BatchJob.endpoint` only routes to a format;
+    /// Bedrock additionally needs to know which model to run the
+    /// inputs against, so this is provided in config.
+    pub model_id: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional prefix (no leading slash) under the input bucket
+    /// where the gateway PUTs input objects. Defaults to
+    /// `llmrails/batches/input/`.
+    pub s3_input_prefix: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional prefix (no leading slash) under the output bucket
+    /// where Bedrock writes outputs. Defaults to
+    /// `llmrails/batches/output/`.
+    pub s3_output_prefix: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional control-plane endpoint override. Defaults to
+    /// `https://bedrock.<region>.amazonaws.com`. Used only by tests
+    /// today; production should leave this `None`.
+    pub control_endpoint: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional S3 endpoint override. Defaults to virtual-hosted-
+    /// style `https://<bucket>.s3.<region>.amazonaws.com`. Used only
+    /// by tests today.
+    pub s3_endpoint: Option<String>,
+}
+
+impl fmt::Debug for BedrockBatchConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const REDACTED: &str = "[REDACTED]";
+        f.debug_struct("BedrockBatchConfig")
+            .field("s3_input_bucket", &self.s3_input_bucket)
+            .field("s3_output_bucket", &self.s3_output_bucket)
+            .field("s3_role_arn", &REDACTED)
+            .field("model_id", &self.model_id)
+            .field("s3_input_prefix", &self.s3_input_prefix)
+            .field("s3_output_prefix", &self.s3_output_prefix)
+            .field("control_endpoint", &self.control_endpoint)
+            .field("s3_endpoint", &self.s3_endpoint)
+            .finish()
+    }
 }
 
 impl fmt::Debug for BedrockProviderConfig {
@@ -257,6 +343,7 @@ mod tests {
             secret_access_key: "secret".into(),
             session_token: Some("token".into()),
             endpoint: Some("https://bedrock-runtime.us-east-1.amazonaws.com".into()),
+            batch: None,
         };
 
         let output = format!("{config:?}");

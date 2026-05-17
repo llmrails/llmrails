@@ -418,6 +418,24 @@ impl ProviderRegistryFactory {
     }
 }
 
+/// Extract Bedrock batch config from a provider registry entry.
+/// Returns `None` for non-Bedrock providers or Bedrock providers
+/// without a `batch:` block. Keeps the match on `ProviderConfig`
+/// localized to the batch module so adding a new batch-capable
+/// provider doesn't ripple into unrelated files.
+fn bedrock_batch_config_from_entry(
+    entry: &crate::config::entities::ResourceEntry<crate::config::entities::providers::Provider>,
+) -> Option<llmrails_core::providers::bedrock::BedrockBatchConfig> {
+    use crate::config::entities::providers::ProviderConfig;
+    match &entry.provider {
+        // Box deref: `.batch: Option<Box<BedrockBatchConfig>>` —
+        // unbox via `*` then clone the inner value so the caller
+        // owns it without holding the entry borrow.
+        ProviderConfig::Bedrock(c) => c.batch.as_deref().cloned(),
+        _ => None,
+    }
+}
+
 impl AdapterFactory for ProviderRegistryFactory {
     fn create(&self, provider: &str) -> Result<Arc<dyn BatchAdapter>, AdapterFactoryError> {
         let providers = self.resources.providers.list();
@@ -449,6 +467,29 @@ impl AdapterFactory for ProviderRegistryFactory {
                         instance,
                     ),
                 ))
+            }
+            "bedrock" => {
+                // Bedrock additionally requires a per-provider
+                // `batch:` block carrying the customer S3 buckets +
+                // role ARN. Without it we can't construct the
+                // adapter — `/v1/batches` calls targeting this
+                // provider fail fast with a clear error so the
+                // operator notices the misconfig at submit time.
+                let batch_cfg = bedrock_batch_config_from_entry(&entry).ok_or_else(|| {
+                    AdapterFactoryError::Build(
+                        provider.to_string(),
+                        "bedrock provider missing `batch` config block — set \
+                         `s3_input_bucket`, `s3_output_bucket`, `s3_role_arn`, \
+                         and `model_id` on the provider definition"
+                            .to_string(),
+                    )
+                })?;
+                let adapter =
+                    super::bedrock::BedrockBatchAdapter::try_from_instance(&instance, batch_cfg)
+                        .map_err(|e| {
+                            AdapterFactoryError::Build(provider.to_string(), e.to_string())
+                        })?;
+                Ok(Arc::new(adapter))
             }
             other => Err(AdapterFactoryError::Unsupported(other.to_string())),
         }
