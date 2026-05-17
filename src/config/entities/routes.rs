@@ -215,6 +215,21 @@ pub struct RouteGuardrails {
     /// Rules applied to outbound completions after the upstream call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output: Vec<ScopedGuardrailRule>,
+
+    /// Sliding-window size for streaming-aware output gating, in
+    /// chars. The proxy assembles up to `stream_window_chars` of
+    /// the recent SSE frame text and runs output rules against
+    /// each window. `0` disables streaming gating (current
+    /// default — non-streaming output gating is unchanged).
+    /// 2048 is a reasonable starting point: large enough to catch
+    /// most multi-token policy violations, small enough to keep
+    /// the gating cost bounded.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub stream_window_chars: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// A guardrail rule together with the content slice it should be

@@ -185,6 +185,85 @@ pub fn partition_scoped(body: &serde_json::Value) -> (String, String) {
     (prompt, tool_io)
 }
 
+/// Sliding-window accumulator for streaming-aware output gating
+/// (3.B.3 Phase 2A scaffolding). Streams append decoded SSE-chunk
+/// text via [`push_chunk`](Self::push_chunk); the buffer keeps at
+/// most `window_chars` of the most recent text. Callers periodically
+/// invoke [`scan`](Self::scan) — typically after each chunk or every
+/// N chunks — to run output guardrails against the current window
+/// and decide whether to terminate the stream with a structured
+/// "guardrail intercepted" envelope frame.
+///
+/// **Wire-up status**: this commit ships the helper + tests; the
+/// format-handler SSE loop currently does *not* call into it. The
+/// integration touches the streaming pipeline (per-chunk callback
+/// hooks across all three chat adapters, error-envelope frame
+/// shape per adapter) and lands in a follow-up. Operators
+/// configuring `RouteGuardrails.stream_window_chars` today see
+/// the value persisted but no enforcement — documented gap.
+#[derive(Debug, Default)]
+pub struct StreamWindow {
+    buf: String,
+    window_chars: usize,
+}
+
+impl StreamWindow {
+    pub fn new(window_chars: usize) -> Self {
+        Self {
+            buf: String::with_capacity(window_chars.min(64 * 1024)),
+            window_chars,
+        }
+    }
+
+    /// Append `chunk_text` to the window, trimming the front so
+    /// the buffer never exceeds `window_chars`. Char-boundary safe.
+    pub fn push_chunk(&mut self, chunk_text: &str) {
+        self.buf.push_str(chunk_text);
+        if self.buf.chars().count() <= self.window_chars {
+            return;
+        }
+        let drop_from = self.buf.chars().count() - self.window_chars;
+        // Find the byte index corresponding to char index `drop_from`.
+        let mut idx = 0;
+        for (i, _) in self.buf.char_indices().take(drop_from + 1) {
+            idx = i;
+        }
+        // `drop_from` chars means we skip `drop_from` boundaries from
+        // the start. Use nth(drop_from-1) to find the boundary just
+        // past the chars we're dropping.
+        if let Some((byte_idx, _)) = self.buf.char_indices().nth(drop_from) {
+            self.buf.replace_range(..byte_idx, "");
+        } else {
+            // Safety net: drop everything if we somehow overshot.
+            self.buf.clear();
+            let _ = idx;
+        }
+    }
+
+    /// Run every Output-direction guardrail rule against the
+    /// current window. Returns a `BlockOutcome` if any rule wants
+    /// the stream terminated; `None` otherwise. Mask results are
+    /// ignored in v1 (mid-stream redaction would require rewriting
+    /// frames in place — out of scope for the scaffolding cut).
+    pub async fn scan(&self, rules: &[BuiltRule]) -> Option<BlockOutcome> {
+        if self.buf.is_empty() || rules.is_empty() {
+            return None;
+        }
+        for built in rules {
+            match built.rule.evaluate(Direction::Output, &self.buf).await {
+                Action::Allow | Action::Mask(_) => continue,
+                Action::Block(outcome) => return Some(outcome),
+            }
+        }
+        None
+    }
+
+    /// Current window contents as a string slice. Test / debug use.
+    pub fn current(&self) -> &str {
+        &self.buf
+    }
+}
+
 /// Apply every redactor in `rules` to each string leaf of `body`
 /// in place. Returns the total redaction count summed across all
 /// rules and all string fields. A rule that isn't a redactor
@@ -839,6 +918,73 @@ mod tests {
         let count = redact_body_in_place(&rules, &mut body);
         assert_eq!(count, 0);
         assert_eq!(body["messages"][0]["content"], "this secret stays");
+    }
+
+    #[tokio::test]
+    async fn stream_window_keeps_only_recent_chars() {
+        let mut w = StreamWindow::new(10);
+        w.push_chunk("hello world"); // 11 chars → trim 1 from front
+        assert_eq!(w.current().chars().count(), 10);
+        assert!(w.current().ends_with("world"));
+    }
+
+    #[tokio::test]
+    async fn stream_window_handles_multi_chunk_overflow() {
+        let mut w = StreamWindow::new(8);
+        w.push_chunk("abc");
+        w.push_chunk("def");
+        w.push_chunk("ghij");
+        // total 10 chars, window cap 8 → drop 2 from front
+        assert_eq!(w.current(), "cdefghij");
+    }
+
+    #[tokio::test]
+    async fn stream_window_handles_unicode_correctly() {
+        let mut w = StreamWindow::new(3);
+        // 4 chars: π, β, γ, 字 — each multibyte. Cap at 3 → drop π.
+        w.push_chunk("πβγ字");
+        assert_eq!(w.current().chars().count(), 3);
+        assert!(!w.current().contains('π'));
+        assert!(w.current().contains('字'));
+    }
+
+    #[tokio::test]
+    async fn stream_window_scan_blocks_on_match() {
+        let rules = build_for_test(
+            vec![GuardrailRule::RegexBlock {
+                pattern: "FORBIDDEN".to_string(),
+                reason: Some("policy".to_string()),
+            }],
+            None,
+        );
+        let mut w = StreamWindow::new(64);
+        w.push_chunk("safe content first ");
+        assert!(w.scan(&rules).await.is_none());
+        // Stream emits the forbidden token across two chunks; the
+        // sliding window has full visibility when the second
+        // chunk arrives.
+        w.push_chunk("FORB");
+        w.push_chunk("IDDEN tail");
+        let outcome = w.scan(&rules).await.expect("rule must fire");
+        assert_eq!(outcome.reason, "policy");
+    }
+
+    #[tokio::test]
+    async fn stream_window_scan_passes_when_window_clean() {
+        let rules = build_for_test(
+            vec![GuardrailRule::RegexBlock {
+                pattern: "FORBIDDEN".to_string(),
+                reason: None,
+            }],
+            None,
+        );
+        let mut w = StreamWindow::new(8);
+        // The token leaves the window before the rule sees it
+        // (window only holds the 8 most recent chars).
+        w.push_chunk("FORBIDDEN");
+        w.push_chunk(" then a bunch of safe content keeps streaming");
+        assert!(w.scan(&rules).await.is_none(),
+            "window of 8 chars must have evicted FORBIDDEN by now");
     }
 
     #[test]
