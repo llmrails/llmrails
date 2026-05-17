@@ -88,15 +88,13 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         let Some(raw) = request.extra.remove("prompt") else {
             return Ok(None);
         };
-        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw)
-            .map_err(|err| {
-                crate::proxy::plugin::PluginRejection::BadRequest(format!(
-                    "invalid `prompt` field: {err}"
-                ))
-            })?;
-        let resolved = crate::prompts::resolve(prompts, &prompt_ref).map_err(|err| {
-            crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw).map_err(|err| {
+            crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                "invalid `prompt` field: {err}"
+            ))
         })?;
+        let resolved = crate::prompts::resolve(prompts, &prompt_ref)
+            .map_err(|err| crate::proxy::plugin::PluginRejection::BadRequest(err.to_string()))?;
         // Prepend the rendered template as a `system` message. Doing
         // it at index 0 (rather than appending) matches the
         // conventional "system prompt first" shape that most models
@@ -404,9 +402,7 @@ mod prompt_resolution_tests {
 
     use super::*;
     use crate::config::entities::prompts::PromptsStore;
-    use crate::config::{
-        ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry,
-    };
+    use crate::config::{ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry};
     use crate::proxy::plugin::PluginRejection;
 
     /// Minimal in-memory ConfigProvider for tests in this module.
@@ -497,12 +493,9 @@ mod prompt_resolution_tests {
         .await;
         let mut request = ChatCompletionRequest::default();
         request.messages.push(user_msg("hi"));
-        request
-            .extra
-            .insert("prompt".into(), json!("be-concise"));
+        request.extra.insert("prompt".into(), json!("be-concise"));
 
-        let resolved =
-            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        let resolved = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
         let resolved = resolved.expect("prompt should resolve");
         assert_eq!(resolved.prompt_name, "be-concise");
         assert_eq!(resolved.prompt_version, 1);
@@ -560,12 +553,14 @@ mod prompt_resolution_tests {
         let mut request = ChatCompletionRequest::default();
         request.extra.insert("prompt".into(), json!("translate"));
 
-        let err =
-            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
         let PluginRejection::BadRequest(msg) = err else {
             panic!("expected BadRequest, got {err:?}");
         };
-        assert!(msg.contains("text"), "error must name the missing variable: {msg}");
+        assert!(
+            msg.contains("text"),
+            "error must name the missing variable: {msg}"
+        );
         // On failure, leave messages untouched — the caller's view
         // is unchanged so they can correct and retry. (The `extra`
         // field has already been consumed; that's fine since the
@@ -581,10 +576,11 @@ mod prompt_resolution_tests {
         }))
         .await;
         let mut request = ChatCompletionRequest::default();
-        request.extra.insert("prompt".into(), json!("does-not-exist"));
+        request
+            .extra
+            .insert("prompt".into(), json!("does-not-exist"));
 
-        let err =
-            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
         let PluginRejection::BadRequest(msg) = err else {
             panic!("expected BadRequest, got {err:?}");
         };
@@ -597,8 +593,7 @@ mod prompt_resolution_tests {
         let mut request = ChatCompletionRequest::default();
         request.messages.push(user_msg("hello"));
 
-        let resolved =
-            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        let resolved = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
         assert!(resolved.is_none(), "absent prompt field returns None");
         // Messages untouched.
         assert_eq!(request.messages.len(), 1);
@@ -614,17 +609,21 @@ mod prompt_resolution_tests {
         }))
         .await;
         let mut request = ChatCompletionRequest::default();
-        request.extra.insert(
-            "prompt".into(),
-            json!({ "id": "p", "version": 5 }),
-        );
+        request
+            .extra
+            .insert("prompt".into(), json!({ "id": "p", "version": 5 }));
 
-        let err =
-            ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
         let PluginRejection::BadRequest(msg) = err else {
             panic!("expected BadRequest, got {err:?}");
         };
-        assert!(msg.contains("5"), "error must name the requested version: {msg}");
-        assert!(msg.contains("2"), "error must name the actual version: {msg}");
+        assert!(
+            msg.contains("5"),
+            "error must name the requested version: {msg}"
+        );
+        assert!(
+            msg.contains("2"),
+            "error must name the actual version: {msg}"
+        );
     }
 }

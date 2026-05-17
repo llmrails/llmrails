@@ -63,8 +63,7 @@ impl FormatHandlerAdapter for ResponsesAdapter {
     fn resolve_prompt_ref(
         request: &mut Self::Request,
         prompts: &crate::config::entities::prompts::PromptsStore,
-    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection>
-    {
+    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection> {
         // Read the gateway-only `llmrails_prompt` field. The OpenAI
         // `prompt` field on this same request shape is reserved for
         // OpenAI's own server-side hosted-prompts feature — we don't
@@ -72,15 +71,13 @@ impl FormatHandlerAdapter for ResponsesAdapter {
         let Some(raw) = request.llmrails_prompt.take() else {
             return Ok(None);
         };
-        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw)
-            .map_err(|err| {
-                crate::proxy::plugin::PluginRejection::BadRequest(format!(
-                    "invalid `llmrails_prompt` field: {err}"
-                ))
-            })?;
-        let resolved = crate::prompts::resolve(prompts, &prompt_ref).map_err(|err| {
-            crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw).map_err(|err| {
+            crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                "invalid `llmrails_prompt` field: {err}"
+            ))
         })?;
+        let resolved = crate::prompts::resolve(prompts, &prompt_ref)
+            .map_err(|err| crate::proxy::plugin::PluginRejection::BadRequest(err.to_string()))?;
         // Responses API has `instructions: Option<String>` for
         // system-level guidance. Set when absent; prepend with a
         // \n\n separator when present so the resolved template
@@ -596,9 +593,7 @@ mod prompt_resolution_tests {
 
     use super::*;
     use crate::config::entities::prompts::PromptsStore;
-    use crate::config::{
-        ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry,
-    };
+    use crate::config::{ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry};
     use crate::proxy::plugin::PluginRejection;
 
     struct InMemoryProvider {
@@ -612,10 +607,7 @@ mod prompt_resolution_tests {
             let data = prompts
                 .iter()
                 .map(|p| {
-                    let key = format!(
-                        "/prompts/{}",
-                        p["name"].as_str().expect("fixture has name")
-                    );
+                    let key = format!("/prompts/{}", p["name"].as_str().expect("fixture has name"));
                     (key, serde_json::to_vec(p).expect("fixture serialises"))
                 })
                 .collect();
@@ -690,7 +682,10 @@ mod prompt_resolution_tests {
         let resolved = ResponsesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
         assert!(resolved.is_some());
         assert_eq!(req.instructions.as_deref(), Some("Be concise."));
-        assert!(req.llmrails_prompt.is_none(), "gateway field must be stripped");
+        assert!(
+            req.llmrails_prompt.is_none(),
+            "gateway field must be stripped"
+        );
     }
 
     #[tokio::test]

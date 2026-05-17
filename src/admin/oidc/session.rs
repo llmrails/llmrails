@@ -270,7 +270,7 @@ mod tests {
                 user_id: "root".into(),
                 exp: now_unix() + 60,
                 groups: Vec::new(),
-            session_id: None,
+                session_id: None,
             })
             .unwrap(),
         );

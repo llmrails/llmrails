@@ -80,23 +80,20 @@ impl FormatHandlerAdapter for MessagesAdapter {
     fn resolve_prompt_ref(
         request: &mut Self::Request,
         prompts: &crate::config::entities::prompts::PromptsStore,
-    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection>
-    {
+    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection> {
         // The `prompt` field is gateway-only; strip whether or not
         // we end up using it so Anthropic's strict schema never
         // sees it.
         let Some(raw) = request.prompt.take() else {
             return Ok(None);
         };
-        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw)
-            .map_err(|err| {
-                crate::proxy::plugin::PluginRejection::BadRequest(format!(
-                    "invalid `prompt` field: {err}"
-                ))
-            })?;
-        let resolved = crate::prompts::resolve(prompts, &prompt_ref).map_err(|err| {
-            crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw).map_err(|err| {
+            crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                "invalid `prompt` field: {err}"
+            ))
         })?;
+        let resolved = crate::prompts::resolve(prompts, &prompt_ref)
+            .map_err(|err| crate::proxy::plugin::PluginRejection::BadRequest(err.to_string()))?;
         // Anthropic's `system` lives at the top level (NOT in
         // `messages`). When the caller already supplied a system,
         // prepend the resolved template + a blank-line separator so
@@ -106,10 +103,9 @@ impl FormatHandlerAdapter for MessagesAdapter {
         // plain leading block.
         request.system = Some(match request.system.take() {
             None => SystemPrompt::Text(resolved.rendered.clone()),
-            Some(SystemPrompt::Text(existing)) => SystemPrompt::Text(format!(
-                "{}\n\n{}",
-                resolved.rendered, existing
-            )),
+            Some(SystemPrompt::Text(existing)) => {
+                SystemPrompt::Text(format!("{}\n\n{}", resolved.rendered, existing))
+            }
             Some(SystemPrompt::Blocks(mut blocks)) => {
                 blocks.insert(
                     0,
@@ -577,9 +573,7 @@ mod prompt_resolution_tests {
 
     use super::*;
     use crate::config::entities::prompts::PromptsStore;
-    use crate::config::{
-        ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry,
-    };
+    use crate::config::{ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry};
     use crate::proxy::plugin::PluginRejection;
 
     struct InMemoryProvider {
@@ -593,10 +587,7 @@ mod prompt_resolution_tests {
             let data = prompts
                 .iter()
                 .map(|p| {
-                    let key = format!(
-                        "/prompts/{}",
-                        p["name"].as_str().expect("fixture has name")
-                    );
+                    let key = format!("/prompts/{}", p["name"].as_str().expect("fixture has name"));
                     (key, serde_json::to_vec(p).expect("fixture serialises"))
                 })
                 .collect();
@@ -679,7 +670,9 @@ mod prompt_resolution_tests {
 
         let resolved = MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
         assert!(resolved.is_some());
-        assert!(matches!(req.system, Some(SystemPrompt::Text(ref s)) if s == "Be precise and quote sources."));
+        assert!(
+            matches!(req.system, Some(SystemPrompt::Text(ref s)) if s == "Be precise and quote sources.")
+        );
         // Gateway-only field stripped before forwarding to Anthropic.
         assert!(req.prompt.is_none());
     }

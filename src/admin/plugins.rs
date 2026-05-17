@@ -168,7 +168,8 @@ pub async fn upload(
     let mut plugin: Plugin = match serde_json::from_value(existing.value.clone()) {
         Ok(p) => p,
         Err(e) => {
-            return APIError::InternalError(format!("existing entity invalid: {e}")).into_response();
+            return APIError::InternalError(format!("existing entity invalid: {e}"))
+                .into_response();
         }
     };
     let size = bytes.len();
@@ -258,7 +259,8 @@ pub async fn events(State(state): State<AppState>, Path(id): Path<String>) -> Re
     let plugin: Plugin = match serde_json::from_value(existing.value) {
         Ok(p) => p,
         Err(e) => {
-            return APIError::InternalError(format!("existing entity invalid: {e}")).into_response();
+            return APIError::InternalError(format!("existing entity invalid: {e}"))
+                .into_response();
         }
     };
     let Some(pipeline) = state.wasm_pipeline() else {

@@ -25,9 +25,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::ToSchema;
 
-use crate::config::entities::{
-    Prompt, PromptVariable, prompts::PromptsStore,
-};
+use crate::config::entities::{Prompt, PromptVariable, prompts::PromptsStore};
 
 /// `"prompt"` field on a request body. Either a bare string (the
 /// prompt name) or a structured object with optional version and
@@ -247,13 +245,8 @@ mod tests {
     fn render_substitutes_simple_placeholder() {
         let mut vars = HashMap::new();
         vars.insert("name".into(), "Alice".into());
-        let out = render_template(
-            "p",
-            "Hello {{name}}!",
-            &vars,
-            &[var("name", true, None)],
-        )
-        .unwrap();
+        let out =
+            render_template("p", "Hello {{name}}!", &vars, &[var("name", true, None)]).unwrap();
         assert_eq!(out, "Hello Alice!");
     }
 
@@ -277,13 +270,8 @@ mod tests {
         let mut vars = HashMap::new();
         vars.insert("name".into(), "Alice".into());
         // Operators occasionally write `{{ name }}` for readability.
-        let out = render_template(
-            "p",
-            "Hi {{ name }}!",
-            &vars,
-            &[var("name", true, None)],
-        )
-        .unwrap();
+        let out =
+            render_template("p", "Hi {{ name }}!", &vars, &[var("name", true, None)]).unwrap();
         assert_eq!(out, "Hi Alice!");
     }
 
@@ -344,13 +332,7 @@ mod tests {
         // Placeholders that don't match the documented variable-name
         // grammar fail fast. Prevents a malformed template from
         // silently producing weird output.
-        let err = render_template(
-            "p",
-            "Hi {{1bad}}",
-            &HashMap::new(),
-            &[],
-        )
-        .unwrap_err();
+        let err = render_template("p", "Hi {{1bad}}", &HashMap::new(), &[]).unwrap_err();
         assert_eq!(
             err,
             ResolveError::InvalidPlaceholder {

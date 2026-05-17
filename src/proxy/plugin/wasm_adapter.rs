@@ -132,7 +132,7 @@ impl Plugin for WasmPluginAdapter {
             ext.insert(PendingResponseHeaders(result.headers_to_set));
         }
         if let Some(rej) = result.rejection {
-            return Err(PluginRejection::Guardrail(format_reject(&rej)));
+            return Err(PluginRejection::Guardrail(format_reject(&rej).into()));
         }
         Ok(())
     }

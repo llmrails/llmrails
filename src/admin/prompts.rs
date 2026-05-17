@@ -295,7 +295,9 @@ async fn prune_old_versions(
     let entries = match provider.get_all::<serde_json::Value>(&prefix).await {
         Ok(e) => e,
         Err(err) => {
-            log::debug!("prompts: list versioned snapshots at {prefix} failed: {err}; skipping prune");
+            log::debug!(
+                "prompts: list versioned snapshots at {prefix} failed: {err}; skipping prune"
+            );
             return;
         }
     };
@@ -343,9 +345,7 @@ mod tests {
 
     use super::*;
     use crate::config::entities::prompts::PromptsStore;
-    use crate::config::{
-        ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry,
-    };
+    use crate::config::{ConfigEvent, ConfigEventReceiver, ConfigProvider, GetEntry, PutEntry};
 
     struct InMemoryProvider {
         data: Vec<(String, Vec<u8>)>,
@@ -358,10 +358,7 @@ mod tests {
             let data = prompts
                 .iter()
                 .map(|p| {
-                    let key = format!(
-                        "/prompts/{}",
-                        p["name"].as_str().expect("fixture has name")
-                    );
+                    let key = format!("/prompts/{}", p["name"].as_str().expect("fixture has name"));
                     (key, serde_json::to_vec(p).expect("fixture serialises"))
                 })
                 .collect();

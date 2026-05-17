@@ -29,10 +29,8 @@ use crate::{
         oidc::{
             OidcState,
             refresh::{RefreshOutcome, maybe_renew},
-            session::{
-                DEFAULT_SESSION_TTL_SECS, SESSION_COOKIE_NAME, Session, encode, now_unix,
-            },
             session::decode,
+            session::{DEFAULT_SESSION_TTL_SECS, SESSION_COOKIE_NAME, Session, encode, now_unix},
         },
         principal::{Principal, PrincipalKind},
     },
@@ -117,7 +115,8 @@ pub async fn oidc_middleware(
 /// browser would just produce confusingly mixed signals on the next
 /// request.
 fn clear_session_and_unauthorize() -> Response {
-    let clear = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+    let clear =
+        format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
     let mut response = (
         http::StatusCode::UNAUTHORIZED,
         Json(serde_json::json!({

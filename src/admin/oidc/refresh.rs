@@ -59,10 +59,7 @@ pub enum RefreshOutcome {
 /// Decide whether the session needs renewal and, if so, perform the
 /// IdP exchange and update the store. Pure inputs aside from the
 /// IdP HTTP call.
-pub async fn maybe_renew(
-    state: &OidcState,
-    session_id: &str,
-) -> RefreshOutcome {
+pub async fn maybe_renew(state: &OidcState, session_id: &str) -> RefreshOutcome {
     let Some(server) = state.session_store.get(session_id) else {
         // The cookie names a session we don't have state for. The
         // most likely cause is a gateway restart between login and
@@ -153,9 +150,7 @@ async fn perform_refresh(
         s.last_refresh_unix = now_unix();
     });
 
-    debug!(
-        "OIDC silent renewal succeeded for session {session_id} (new exp = {new_exp})"
-    );
+    debug!("OIDC silent renewal succeeded for session {session_id} (new exp = {new_exp})");
     let _ = new_exp; // value already stored on the server-side row
     RefreshOutcome::Renewed
 }

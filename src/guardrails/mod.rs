@@ -163,16 +163,17 @@ pub fn partition_scoped(body: &serde_json::Value) -> (String, String) {
     if let Some(messages) = body.get("messages").and_then(|m| m.as_array()) {
         for msg in messages {
             let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("");
-            let target: &mut String = if role == "tool" { &mut tool_io } else { &mut prompt };
+            let target: &mut String = if role == "tool" {
+                &mut tool_io
+            } else {
+                &mut prompt
+            };
             if let Some(c) = msg.get("content") {
                 flatten_value(c, target);
             }
             if let Some(tcs) = msg.get("tool_calls").and_then(|v| v.as_array()) {
                 for tc in tcs {
-                    if let Some(args) = tc
-                        .get("function")
-                        .and_then(|f| f.get("arguments"))
-                    {
+                    if let Some(args) = tc.get("function").and_then(|f| f.get("arguments")) {
                         flatten_value(args, &mut tool_io);
                     }
                 }
@@ -280,11 +281,7 @@ pub fn redact_body_in_place(rules: &[BuiltRule], body: &mut serde_json::Value) -
     count
 }
 
-fn redact_value_in_place(
-    rules: &[BuiltRule],
-    value: &mut serde_json::Value,
-    count: &mut u32,
-) {
+fn redact_value_in_place(rules: &[BuiltRule], value: &mut serde_json::Value, count: &mut u32) {
     match value {
         serde_json::Value::String(s) => {
             for built in rules {
@@ -699,14 +696,17 @@ mod tests {
 
     #[tokio::test]
     async fn regex_block_matches() {
-        let r = build_for_test(vec![GuardrailRule::RegexBlock {
+        let r = build_for_test(
+            vec![GuardrailRule::RegexBlock {
                 pattern: "secret".to_string(),
                 reason: Some("nope".to_string()),
             }],
             None,
         );
         assert_eq!(r.len(), 1);
-        match r[0].rule.evaluate(Direction::Input, "this has secret content")
+        match r[0]
+            .rule
+            .evaluate(Direction::Input, "this has secret content")
             .await
         {
             Action::Block(outcome) => assert_eq!(outcome.reason, "nope"),
@@ -716,7 +716,8 @@ mod tests {
 
     #[tokio::test]
     async fn regex_block_allows_when_no_match() {
-        let r = build_for_test(vec![GuardrailRule::RegexBlock {
+        let r = build_for_test(
+            vec![GuardrailRule::RegexBlock {
                 pattern: "secret".to_string(),
                 reason: None,
             }],
@@ -730,7 +731,8 @@ mod tests {
 
     #[test]
     fn malformed_regex_skipped() {
-        let r = build_for_test(vec![GuardrailRule::RegexBlock {
+        let r = build_for_test(
+            vec![GuardrailRule::RegexBlock {
                 pattern: "[unclosed".to_string(),
                 reason: None,
             }],
@@ -742,7 +744,9 @@ mod tests {
     #[tokio::test]
     async fn pii_redact_email_default_categories() {
         let r = build_for_test(vec![GuardrailRule::PiiRedact { categories: vec![] }], None);
-        match r[0].rule.evaluate(Direction::Output, "contact me at alice@example.com please")
+        match r[0]
+            .rule
+            .evaluate(Direction::Output, "contact me at alice@example.com please")
             .await
         {
             Action::Mask(text) => assert!(text.contains("[REDACTED]"), "got {text:?}"),
@@ -752,32 +756,40 @@ mod tests {
 
     #[tokio::test]
     async fn pii_redact_specific_category() {
-        let r = build_for_test(vec![GuardrailRule::PiiRedact {
+        let r = build_for_test(
+            vec![GuardrailRule::PiiRedact {
                 categories: vec!["ssn".to_string()],
             }],
             None,
         );
-        match r[0].rule.evaluate(Direction::Output, "Customer SSN is 123-45-6789")
+        match r[0]
+            .rule
+            .evaluate(Direction::Output, "Customer SSN is 123-45-6789")
             .await
         {
             Action::Mask(text) => assert!(!text.contains("123-45-6789")),
             other => panic!("expected Mask, got {other:?}"),
         }
         assert_eq!(
-            r[0].rule.evaluate(Direction::Output, "alice@example.com").await,
+            r[0].rule
+                .evaluate(Direction::Output, "alice@example.com")
+                .await,
             Action::Allow,
         );
     }
 
     #[tokio::test]
     async fn pii_redact_credit_card() {
-        let r = build_for_test(vec![GuardrailRule::PiiRedact {
+        let r = build_for_test(
+            vec![GuardrailRule::PiiRedact {
                 categories: vec!["credit_card".to_string()],
             }],
             None,
         );
         let card = "4111 1111 1111 1111";
-        match r[0].rule.evaluate(Direction::Output, &format!("card: {card}"))
+        match r[0]
+            .rule
+            .evaluate(Direction::Output, &format!("card: {card}"))
             .await
         {
             Action::Mask(text) => assert!(!text.contains(card)),
@@ -788,11 +800,18 @@ mod tests {
     #[tokio::test]
     async fn max_tokens_blocks_oversized() {
         let r = build_for_test(vec![GuardrailRule::MaxTokens { max_tokens: 5 }], None);
-        match r[0].rule.evaluate(Direction::Input, "this is too long").await {
+        match r[0]
+            .rule
+            .evaluate(Direction::Input, "this is too long")
+            .await
+        {
             Action::Block(_) => {}
             other => panic!("expected Block, got {other:?}"),
         }
-        assert_eq!(r[0].rule.evaluate(Direction::Input, "hi").await, Action::Allow);
+        assert_eq!(
+            r[0].rule.evaluate(Direction::Input, "hi").await,
+            Action::Allow
+        );
     }
 
     #[tokio::test]
@@ -806,7 +825,8 @@ mod tests {
 
     #[test]
     fn openai_moderation_skipped_without_registry() {
-        let r = build_for_test(vec![GuardrailRule::OpenAiModeration {
+        let r = build_for_test(
+            vec![GuardrailRule::OpenAiModeration {
                 provider_id: "anything".to_string(),
             }],
             None,
@@ -983,8 +1003,10 @@ mod tests {
         // (window only holds the 8 most recent chars).
         w.push_chunk("FORBIDDEN");
         w.push_chunk(" then a bunch of safe content keeps streaming");
-        assert!(w.scan(&rules).await.is_none(),
-            "window of 8 chars must have evicted FORBIDDEN by now");
+        assert!(
+            w.scan(&rules).await.is_none(),
+            "window of 8 chars must have evicted FORBIDDEN by now"
+        );
     }
 
     #[test]

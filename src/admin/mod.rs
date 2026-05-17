@@ -487,10 +487,7 @@ pub fn create_router(state: AppState) -> Result<Router> {
                     "/prompts/{id}",
                     get(prompts::get).put(prompts::put).delete(prompts::delete),
                 )
-                .route(
-                    "/prompts/{name}/preview",
-                    post(prompts::preview),
-                ),
+                .route("/prompts/{name}/preview", post(prompts::preview)),
         )
         .merge(
             Router::new()

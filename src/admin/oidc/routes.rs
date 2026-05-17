@@ -12,11 +12,11 @@ use axum::{
 use log::{error, warn};
 use openidconnect::core::CoreAuthenticationFlow;
 use openidconnect::{
-    AuthorizationCode, CsrfToken, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, Scope, TokenResponse,
+    AuthorizationCode, CsrfToken, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    Scope, TokenResponse,
 };
-use uuid::Uuid;
 use serde::Deserialize;
+use uuid::Uuid;
 
 use crate::admin::{
     AppState,
@@ -248,8 +248,7 @@ async fn callback(
                         .unwrap_or(DEFAULT_SESSION_TTL_SECS),
                 last_refresh_unix: now_unix(),
             };
-            oidc.session_store
-                .insert(session_id_value.clone(), server);
+            oidc.session_store.insert(session_id_value.clone(), server);
             Some(session_id_value)
         }
         None => {
@@ -299,8 +298,7 @@ async fn callback(
 async fn logout(State(state): State<AppState>, headers: http::HeaderMap) -> Response {
     if let Some(oidc) = state.oidc.as_ref()
         && let Some(cookie_value) = read_cookie(&headers, SESSION_COOKIE_NAME)
-        && let Ok(session) =
-            decode::<Session>(&cookie_value, &oidc.config.session_secret)
+        && let Ok(session) = decode::<Session>(&cookie_value, &oidc.config.session_secret)
         && let Some(sid) = session.session_id.as_deref()
     {
         oidc.session_store.remove(sid);

@@ -358,7 +358,8 @@ where
     if let Some(resolved_prompt) = A::resolve_prompt_ref(&mut request_data, &resources.prompts)? {
         log::debug!(
             "resolved prompt '{}' v{} for request",
-            resolved_prompt.prompt_name, resolved_prompt.prompt_version
+            resolved_prompt.prompt_name,
+            resolved_prompt.prompt_version
         );
     }
 
@@ -394,8 +395,7 @@ where
         .any(|r| r.rule.redact_str("test").is_some() || r.rule.name() == "pii_redact")
         && let Ok(mut body_value) = serde_json::to_value(&request_data)
     {
-        input_redactions =
-            guardrails::redact_body_in_place(&input_rules, &mut body_value);
+        input_redactions = guardrails::redact_body_in_place(&input_rules, &mut body_value);
         if input_redactions > 0
             && let Ok(rewritten) = serde_json::from_value::<AdapterRequest<A>>(body_value)
         {
@@ -1189,10 +1189,7 @@ where
 /// PII redactor rewrote one or more strings in this request body.
 /// Absent when no redaction fired — the bare-zero case isn't worth
 /// the header noise.
-async fn inject_redaction_header(
-    request_ctx: &mut RequestContext,
-    headers: &mut http::HeaderMap,
-) {
+async fn inject_redaction_header(request_ctx: &mut RequestContext, headers: &mut http::HeaderMap) {
     let count = request_ctx
         .extensions()
         .await

@@ -387,17 +387,12 @@ fn outcome_from_response(resp: ApplyGuardrailResponse) -> Action {
         .iter()
         .find_map(|a| a.primary_code())
         .map(|s| s.to_string());
-    let reason = |default: &str| {
-        resp.action_reason
-            .clone()
-            .unwrap_or_else(|| default.into())
-    };
+    let reason = |default: &str| resp.action_reason.clone().unwrap_or_else(|| default.into());
     match resp.action.as_str() {
         "NONE" => Action::Allow,
-        "GUARDRAIL_BLOCKED" => Action::Block(BlockOutcome::new(
-            reason("bedrock guardrail blocked"),
-            code,
-        )),
+        "GUARDRAIL_BLOCKED" => {
+            Action::Block(BlockOutcome::new(reason("bedrock guardrail blocked"), code))
+        }
         "GUARDRAIL_INTERVENED" => {
             if let Some(first) = resp.outputs.into_iter().next() {
                 Action::Mask(first.text)
@@ -550,8 +545,7 @@ mod tests {
 
     #[test]
     fn outcome_block_on_intervened_without_output() {
-        let a =
-            outcome_from_response(empty_response("GUARDRAIL_INTERVENED", Some("filtered")));
+        let a = outcome_from_response(empty_response("GUARDRAIL_INTERVENED", Some("filtered")));
         assert_eq!(a, Action::Block(BlockOutcome::new("filtered", None)));
     }
 
