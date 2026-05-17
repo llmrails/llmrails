@@ -29,7 +29,7 @@ wasmtime = { version = "44", default-features = false, features = [
 
 [dev-dependencies]
 assert_matches.workspace = true
-criterion = { version = "0.5", features = ["html_reports", "async_tokio"] }
+criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 pretty_assertions.workspace = true
 tokio-test = "0.4"
 wat = "1"
