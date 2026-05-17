@@ -245,14 +245,44 @@ pub enum LookupResult {
 /// (different dim, different similarity geometry) and its own
 /// threshold + cap. A noisy route should not be able to evict
 /// another's entries.
-#[derive(Debug, Default)]
+///
+/// The registry also owns the process-wide [`super::EmbedCache`] so
+/// the format handler can reach it through a single `state.semantic()`
+/// hop. One cache across all routes is correct: keys include the
+/// `(provider, model, text)` triple, so cross-route collisions are
+/// impossible by construction.
+#[derive(Debug)]
 pub struct SemanticRegistry {
     routes: DashMap<String, Arc<SemanticIndex>>,
+    embed_cache: Arc<super::EmbedCache>,
+}
+
+impl Default for SemanticRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SemanticRegistry {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            routes: DashMap::new(),
+            embed_cache: Arc::new(super::EmbedCache::default()),
+        }
+    }
+
+    /// Build with a custom `EmbedCache` capacity. Tests use a small
+    /// value to exercise eviction; production uses the default.
+    pub fn with_embed_cache_capacity(capacity: usize) -> Self {
+        Self {
+            routes: DashMap::new(),
+            embed_cache: Arc::new(super::EmbedCache::new(capacity)),
+        }
+    }
+
+    /// Access the process-wide embed cache. Cheap to clone.
+    pub fn embed_cache(&self) -> &Arc<super::EmbedCache> {
+        &self.embed_cache
     }
 
     /// Get or create the index for `route_id` with `max_entries`

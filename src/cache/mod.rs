@@ -27,10 +27,12 @@ use sha2::{Digest, Sha256};
 pub mod canonical;
 pub mod embed;
 pub mod semantic;
+pub mod semantic_handler;
 pub mod singleflight;
 
 pub use canonical::{TRUNCATE_CHARS as SEMANTIC_TRUNCATE_CHARS, truncate as truncate_canonical};
 pub use embed::{DEFAULT_EMBED_CACHE_CAPACITY, EmbedAttempt, EmbedCache, EmbedSkipped};
+pub use semantic_handler::{SemanticAttempt, record_store as record_semantic_store, try_lookup as try_semantic_lookup};
 pub use semantic::{
     DimMismatch, Entry as SemanticEntry, LookupResult as SemanticLookup, Match as SemanticMatch,
     SemanticIndex, SemanticRegistry, cosine_similarity,
