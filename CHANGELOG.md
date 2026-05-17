@@ -28,6 +28,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expose the new backend at `values.files.{backend,local,s3}`;
   CI lints both branches via the existing `ci/test-values.yaml`.
 
+### Changed
+
+- **`wasmtime` 43.0.2 → 44.0.1** (`wasm-plugins` feature only).
+  Picks up GHSA-p8xm-42r7-89xg (host-OOM panic when allocating
+  wasm tables exceeding address space) plus assorted minor fixes.
+  No API changes required — the 7 `plugin-wasm` smoke + 4 sample
+  tests pass unchanged. The wasi-tls crate consolidation and the
+  experimental component-model `map<K,V>` type in 44 don't touch
+  any code path we use.
+- **MSRV** bumped 1.88 → 1.92 (transitive requirement from
+  wasmtime 44). CI already builds on Rust stable (currently 1.95);
+  this only affects contributors building from source on older
+  toolchains.
+
+### CI / supply-chain
+
+- **Renovate** added (`renovate.json`) to manage SHA-pinned GitHub
+  Actions: keeps the `uses: owner/action@<sha> # <semver>` shape
+  with the comment in sync, runs Mondays before 10:00 UTC, groups
+  minor+patch and major bumps into separate PRs. The
+  `github-actions` block was removed from `dependabot.yml` so the
+  two bots don't race on the same workflow files.
+- **`.trivyignore`** CVE-2026-0861 entry annotated with a
+  re-verification recipe and a 2026-05-17 "last-checked" timestamp.
+  The distroless `cc-debian12:nonroot` image still ships libc6
+  `2.36-9+deb12u13` (fix lands in `+deb12u14`), so the waiver stays
+  in place until the upstream base image rebuilds.
+
 ## [0.2.1] — 2026-05-16
 
 CI / supply-chain patch release. No functional changes to the

@@ -19,5 +19,11 @@
 # delegate to libc, which is the standard surface. Remove this entry
 # once the distroless image rebuilds (typically within 7–14 days of
 # the upstream Debian release).
+# Last verified 2026-05-17: distroless cc-debian12:nonroot still ships
+# libc6 2.36-9+deb12u13 (digest sha256:e2d29aec…), upstream fix not yet
+# rebuilt. Re-verify next sprint with:
+#   docker run --rm aquasec/trivy:latest image \
+#     --severity HIGH,CRITICAL --pkg-types os \
+#     gcr.io/distroless/cc-debian12:nonroot
 # https://security-tracker.debian.org/tracker/CVE-2026-0861
 CVE-2026-0861

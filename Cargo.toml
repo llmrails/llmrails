@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.92"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -81,7 +81,7 @@ metrics = "0.24.6"
 name = "llmrails"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.92"
 
 [features]
 build-ui = ["llmrails-admin-ui/build-ui"]
