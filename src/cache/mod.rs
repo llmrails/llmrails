@@ -24,7 +24,13 @@ use std::{
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
+pub mod semantic;
 pub mod singleflight;
+
+pub use semantic::{
+    DimMismatch, Entry as SemanticEntry, LookupResult as SemanticLookup, Match as SemanticMatch,
+    SemanticIndex, SemanticRegistry, cosine_similarity,
+};
 
 /// Record a cache lookup outcome on the central counter. `result` is
 /// a stable `&'static str` so cardinality is bounded to the set of
