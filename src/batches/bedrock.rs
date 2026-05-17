@@ -33,11 +33,18 @@
 //! * `cancel` — `POST /model-invocation-jobs/{jobIdentifier}/stop`.
 //! * `fetch_results` — S3 GET on the output object.
 //!
-//! Deferred follow-ups (Phase 4b):
-//! * Cross-format model translation (OpenAI ChatCompletion → Bedrock
-//!   Converse-shaped `modelInput`). Today the gateway forwards the
-//!   line's body verbatim into `modelInput` and lets Bedrock reject
-//!   if the operator's input file isn't already model-native.
+//! Cross-format translation:
+//! * OpenAI ChatCompletion → Anthropic-on-Bedrock InvokeModel
+//!   (`anthropic_version: bedrock-2023-05-31` + Messages shape).
+//!   Reuses the shared `openai_to_anthropic_request` translator so
+//!   batch behaviour matches the chat-completions handler. Lines
+//!   for non-Anthropic Bedrock models forward `body` verbatim;
+//!   adding translators for other families (Llama, Titan, Mistral)
+//!   is a per-model follow-up that the existing
+//!   [`translate_openai_chat_to_bedrock_anthropic`] sites itself
+//!   makes mechanical.
+//!
+//! Operational note:
 //! * `s3_role_arn` is wired into the `CreateModelInvocationJob`
 //!   request as Bedrock's read/write principal; the gateway itself
 //!   does not assume the role — operators provision the trust
@@ -291,7 +298,7 @@ impl BatchAdapter for BedrockBatchAdapter {
                     .into(),
             )
         })?;
-        let translated = translate_jsonl_to_bedrock(bytes.as_ref())?;
+        let translated = translate_jsonl_to_bedrock(bytes.as_ref(), &self.config.model_id)?;
         let total = translated.line_count;
 
         // 1) S3 PUT the translated JSONL.
@@ -499,20 +506,29 @@ pub(crate) struct TranslatedJsonl {
 /// Translate the gateway's batch JSONL into Bedrock's
 /// `{recordId, modelInput}` shape.
 ///
-/// Accepts three input shapes:
+/// Accepts four input shapes:
 ///
 /// 1. Bedrock-native — `{recordId, modelInput}`. Passed through.
-/// 2. Gateway/OpenAI — `{custom_id, method, url, body}`. `body`
-///    becomes `modelInput`; `custom_id` becomes `recordId`.
-/// 3. Anthropic-style — `{custom_id, params}`. `params` becomes
-///    `modelInput`.
+/// 2. Gateway/OpenAI ChatCompletion — `{custom_id, method, url:
+///    "/v1/chat/completions", body}`. For Anthropic-on-Bedrock
+///    models (`model_id` starts with `anthropic.`) the OpenAI
+///    `body` is translated into Anthropic Messages shape +
+///    `anthropic_version: "bedrock-2023-05-31"` (the InvokeModel
+///    wire format). For other model families the body is forwarded
+///    verbatim into `modelInput` and Bedrock rejects shape errors.
+/// 3. Gateway/OpenAI other endpoints — `{custom_id, body}` with
+///    `url` absent or non-chat. Body forwarded verbatim.
+/// 4. Anthropic-style — `{custom_id, params}`. `params` becomes
+///    `modelInput` verbatim (already model-native if the operator
+///    constructed it as Anthropic Messages shape).
 ///
 /// In every case `recordId` must be present (or derivable from
-/// `custom_id`). Missing line shapes are surfaced as hard errors with
-/// the line number — same contract as the Anthropic adapter so
+/// `custom_id`). Missing line shapes are surfaced as hard errors
+/// with the line number — same contract as the Anthropic adapter so
 /// per-format guardrails stay symmetric.
 pub(crate) fn translate_jsonl_to_bedrock(
     bytes: &[u8],
+    model_id: &str,
 ) -> Result<TranslatedJsonl, BatchAdapterError> {
     let s = std::str::from_utf8(bytes)
         .map_err(|e| BatchAdapterError::Hard(format!("bedrock batch: input is not utf-8: {e}")))?;
@@ -545,7 +561,8 @@ pub(crate) fn translate_jsonl_to_bedrock(
                     ))
                 })?
                 .to_string();
-            let model_input = if let Some(p) = parsed.get("params") {
+            let url = parsed.get("url").and_then(Value::as_str);
+            let raw_input = if let Some(p) = parsed.get("params") {
                 p.clone()
             } else if let Some(b) = parsed.get("body") {
                 b.clone()
@@ -555,6 +572,23 @@ pub(crate) fn translate_jsonl_to_bedrock(
                     line_no + 1
                 )));
             };
+            // Cross-format translation for the OpenAI chat shape.
+            // Only kicks in when the line says it's a chat
+            // completion AND the configured model is Anthropic on
+            // Bedrock — other families are too divergent to share
+            // one translation and the operator can supply
+            // model-native lines instead.
+            let model_input =
+                if url == Some("/v1/chat/completions") && model_id.starts_with("anthropic.") {
+                    translate_openai_chat_to_bedrock_anthropic(&raw_input).map_err(|e| {
+                        BatchAdapterError::Hard(format!(
+                            "bedrock batch: line {}: openai→anthropic translation: {e}",
+                            line_no + 1
+                        ))
+                    })?
+                } else {
+                    raw_input
+                };
             (custom_id, model_input)
         };
         let translated = serde_json::json!({
@@ -579,6 +613,38 @@ pub(crate) fn translate_jsonl_to_bedrock(
         bytes: out_buf,
         line_count,
     })
+}
+
+/// Convert an OpenAI ChatCompletion request body into the Anthropic-
+/// on-Bedrock InvokeModel `modelInput` shape.
+///
+/// Builds on the shared [`openai_to_anthropic_request`] translator
+/// (used by the chat-completions handler when routing OpenAI traffic
+/// to a real Anthropic provider), then strips the `model` field
+/// (Bedrock provides it via the job-level `modelId`) and stamps the
+/// required `anthropic_version: "bedrock-2023-05-31"` header that
+/// the InvokeModel API expects on every request body.
+pub(crate) fn translate_openai_chat_to_bedrock_anthropic(body: &Value) -> Result<Value, String> {
+    use llmrails_core::providers::anthropic::openai_to_anthropic_request;
+    use llmrails_core::types::openai::ChatCompletionRequest;
+    let req: ChatCompletionRequest = serde_json::from_value(body.clone())
+        .map_err(|e| format!("body is not a ChatCompletionRequest: {e}"))?;
+    let anth = openai_to_anthropic_request(&req).map_err(|e| e.to_string())?;
+    let mut value = serde_json::to_value(&anth).map_err(|e| e.to_string())?;
+    if let Some(obj) = value.as_object_mut() {
+        // Bedrock InvokeModel doesn't accept `model` in the body;
+        // the modelId is the job-level parameter.
+        obj.remove("model");
+        // Drop `stream` — batch jobs don't stream and Bedrock
+        // rejects the field on InvokeModel-shaped bodies.
+        obj.remove("stream");
+        // Required InvokeModel preamble for Anthropic-on-Bedrock.
+        obj.insert(
+            "anthropic_version".to_string(),
+            Value::String("bedrock-2023-05-31".to_string()),
+        );
+    }
+    Ok(value)
 }
 
 /// Parse Bedrock's per-record output JSONL.
@@ -703,7 +769,7 @@ mod tests {
     fn translate_jsonl_bedrock_native_passthrough() {
         let input = br#"{"recordId":"a","modelInput":{"messages":[]}}
 "#;
-        let t = translate_jsonl_to_bedrock(input).unwrap();
+        let t = translate_jsonl_to_bedrock(input, "non-anthropic.test").unwrap();
         assert_eq!(t.line_count, 1);
         let parsed: Value = serde_json::from_slice(&t.bytes[..t.bytes.len() - 1]).unwrap();
         assert_eq!(parsed["recordId"], "a");
@@ -718,7 +784,7 @@ mod tests {
         let input =
             br#"{"custom_id":"b","method":"POST","url":"/v1/chat/completions","body":{"model":"x"}}
 "#;
-        let t = translate_jsonl_to_bedrock(input).unwrap();
+        let t = translate_jsonl_to_bedrock(input, "non-anthropic.test").unwrap();
         assert_eq!(t.line_count, 1);
         let parsed: Value = serde_json::from_slice(&t.bytes[..t.bytes.len() - 1]).unwrap();
         assert_eq!(parsed["recordId"], "b");
@@ -726,10 +792,107 @@ mod tests {
     }
 
     #[test]
+    fn translate_jsonl_openai_chat_to_anthropic_bedrock_model() {
+        // For anthropic.* model_id + url=/v1/chat/completions, the
+        // OpenAI body must be translated into the InvokeModel shape
+        // (anthropic_version + Messages) before going into modelInput.
+        let input = br#"{"custom_id":"c1","method":"POST","url":"/v1/chat/completions","body":{"model":"gpt-4o","messages":[{"role":"system","content":"be terse"},{"role":"user","content":"hi"}],"max_tokens":64,"temperature":0.5}}
+"#;
+        let t =
+            translate_jsonl_to_bedrock(input, "anthropic.claude-3-sonnet-20240229-v1:0").unwrap();
+        assert_eq!(t.line_count, 1);
+        let parsed: Value = serde_json::from_slice(&t.bytes[..t.bytes.len() - 1]).unwrap();
+        assert_eq!(parsed["recordId"], "c1");
+        let mi = &parsed["modelInput"];
+        // Bedrock-required preamble.
+        assert_eq!(mi["anthropic_version"], "bedrock-2023-05-31");
+        // System message lifted out of messages[] into top-level
+        // `system` field per Anthropic conventions.
+        assert!(
+            mi["system"].is_array() || mi["system"].is_string(),
+            "system should be present: {mi}"
+        );
+        // User message preserved.
+        assert_eq!(mi["messages"][0]["role"], "user");
+        // model/stream stripped from body — Bedrock provides modelId
+        // job-level and batch is never streaming.
+        assert!(mi.get("model").is_none(), "model must be stripped: {mi}");
+        assert!(mi.get("stream").is_none(), "stream must be stripped: {mi}");
+        // Inference params come through.
+        assert_eq!(mi["max_tokens"], 64);
+        assert!((mi["temperature"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn translate_jsonl_openai_chat_passthrough_for_non_anthropic_model() {
+        // Non-Anthropic Bedrock models (Titan, Llama, etc.) keep the
+        // body verbatim — translation surface diverges per family
+        // and operators feed model-native lines.
+        let input = br#"{"custom_id":"d","method":"POST","url":"/v1/chat/completions","body":{"messages":[{"role":"user","content":"hi"}]}}
+"#;
+        let t = translate_jsonl_to_bedrock(input, "amazon.titan-text-express-v1").unwrap();
+        let parsed: Value = serde_json::from_slice(&t.bytes[..t.bytes.len() - 1]).unwrap();
+        let mi = &parsed["modelInput"];
+        assert_eq!(mi["messages"][0]["role"], "user");
+        assert!(
+            mi.get("anthropic_version").is_none(),
+            "must not inject anthropic_version for non-anthropic models"
+        );
+    }
+
+    #[test]
+    fn translate_jsonl_openai_no_url_field_keeps_body_verbatim_even_for_anthropic() {
+        // Defensive: a line missing `url` doesn't trigger
+        // translation even on Anthropic models — we only translate
+        // when the operator explicitly stamps `/v1/chat/completions`.
+        let input = br#"{"custom_id":"e","body":{"messages":[{"role":"user","content":"hi"}]}}
+"#;
+        let t =
+            translate_jsonl_to_bedrock(input, "anthropic.claude-3-sonnet-20240229-v1:0").unwrap();
+        let parsed: Value = serde_json::from_slice(&t.bytes[..t.bytes.len() - 1]).unwrap();
+        let mi = &parsed["modelInput"];
+        assert!(
+            mi.get("anthropic_version").is_none(),
+            "no url means no translation: {mi}"
+        );
+    }
+
+    #[test]
+    fn translate_jsonl_openai_chat_translation_failure_surfaces_line_number() {
+        // Malformed OpenAI body (missing messages) surfaces a hard
+        // error tagged with the line number so the operator can
+        // locate the bad input row.
+        let input =
+            br#"{"custom_id":"f","method":"POST","url":"/v1/chat/completions","body":{"model":"gpt-4o"}}
+"#;
+        let err = translate_jsonl_to_bedrock(input, "anthropic.claude-3-sonnet-20240229-v1:0")
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("line 1"), "expected line marker: {msg}");
+        assert!(
+            msg.contains("openai→anthropic"),
+            "expected translation marker: {msg}"
+        );
+    }
+
+    #[test]
+    fn translate_openai_chat_to_bedrock_anthropic_strips_unsupported_n() {
+        // OpenAI n != 1 is unsupported by Anthropic — the underlying
+        // translator surfaces an error and we propagate it as String.
+        let body = serde_json::json!({
+            "model": "gpt-4o",
+            "messages": [{"role":"user","content":"hi"}],
+            "n": 2,
+        });
+        let err = translate_openai_chat_to_bedrock_anthropic(&body).unwrap_err();
+        assert!(err.contains("n=1"), "expected n=1 message: {err}");
+    }
+
+    #[test]
     fn translate_jsonl_anthropic_shape_uses_params() {
         let input = br#"{"custom_id":"c","params":{"messages":[{"role":"user","content":"hi"}]}}
 "#;
-        let t = translate_jsonl_to_bedrock(input).unwrap();
+        let t = translate_jsonl_to_bedrock(input, "non-anthropic.test").unwrap();
         let parsed: Value = serde_json::from_slice(&t.bytes[..t.bytes.len() - 1]).unwrap();
         assert_eq!(parsed["recordId"], "c");
         assert_eq!(parsed["modelInput"]["messages"][0]["role"], "user");
@@ -737,7 +900,7 @@ mod tests {
 
     #[test]
     fn translate_jsonl_rejects_empty_input() {
-        let err = translate_jsonl_to_bedrock(b"").unwrap_err();
+        let err = translate_jsonl_to_bedrock(b"", "non-anthropic.test").unwrap_err();
         assert!(err.to_string().contains("empty"));
     }
 
@@ -745,7 +908,7 @@ mod tests {
     fn translate_jsonl_rejects_missing_record_id() {
         let input = br#"{"modelInput":{}}
 "#;
-        let err = translate_jsonl_to_bedrock(input).unwrap_err();
+        let err = translate_jsonl_to_bedrock(input, "non-anthropic.test").unwrap_err();
         assert!(err.to_string().contains("missing recordId"));
     }
 
@@ -753,7 +916,7 @@ mod tests {
     fn translate_jsonl_rejects_missing_body_and_params() {
         let input = br#"{"custom_id":"a"}
 "#;
-        let err = translate_jsonl_to_bedrock(input).unwrap_err();
+        let err = translate_jsonl_to_bedrock(input, "non-anthropic.test").unwrap_err();
         assert!(err.to_string().contains("missing modelInput"));
     }
 
@@ -763,14 +926,14 @@ mod tests {
 
 {"recordId":"b","modelInput":{}}
 "#;
-        let t = translate_jsonl_to_bedrock(input).unwrap();
+        let t = translate_jsonl_to_bedrock(input, "non-anthropic.test").unwrap();
         assert_eq!(t.line_count, 2);
     }
 
     #[test]
     fn translate_jsonl_rejects_non_utf8() {
         let input: &[u8] = &[0xff, 0xfe, 0xfd];
-        let err = translate_jsonl_to_bedrock(input).unwrap_err();
+        let err = translate_jsonl_to_bedrock(input, "non-anthropic.test").unwrap_err();
         assert!(err.to_string().contains("not utf-8"));
     }
 
