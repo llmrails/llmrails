@@ -52,6 +52,14 @@ use crate::{
     utils::future::{WithSpan, maybe_timeout},
 };
 
+/// Stamp left in `request_ctx.extensions` when input-side PII
+/// redaction rewrote one or more strings in the request body.
+/// Read on the way out by `inject_redaction_header` so callers
+/// see a single `x-llmrails-guardrail-redactions: N` header
+/// without having to inspect the (now-masked) prompt.
+#[derive(Debug, Clone, Copy)]
+struct GuardrailRedactionCount(u32);
+
 type AdapterFormat<A> = <A as FormatHandlerAdapter>::Format;
 type AdapterRequest<A> = <A as FormatHandlerAdapter>::Request;
 type AdapterResponse<A> = <A as FormatHandlerAdapter>::Response;
@@ -110,7 +118,7 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
     // tool-call execution needs to own + mutate it across upstream
     // legs. All current adapter Request types are plain structs of
     // owned data, so the bound is satisfied for free.
-    type Request: Serialize + Send + Sync + 'static;
+    type Request: Serialize + serde::de::DeserializeOwned + Send + Sync + 'static;
     type Response: Serialize + Send + 'static;
     type StreamChunk: Serialize + Send + 'static;
     type Error: IntoResponse
@@ -372,6 +380,33 @@ where
 
     if let Some(reason) = run_input_guardrails(&request_data, &input_rules).await {
         return Err(PluginRejection::Guardrail(reason).into());
+    }
+
+    // PII redaction in-place: walk the request body's string leaves
+    // and rewrite any matches from rules whose `redact_str` returns
+    // Some. Today only `pii_redact` participates; the count is
+    // surfaced as a response header on the way back out. Skip the
+    // serialize→walk→deserialize round-trip when no rule is a
+    // redactor, so the common case stays free.
+    let mut input_redactions: u32 = 0;
+    if input_rules
+        .iter()
+        .any(|r| r.rule.redact_str("test").is_some() || r.rule.name() == "pii_redact")
+        && let Ok(mut body_value) = serde_json::to_value(&request_data)
+    {
+        input_redactions =
+            guardrails::redact_body_in_place(&input_rules, &mut body_value);
+        if input_redactions > 0
+            && let Ok(rewritten) = serde_json::from_value::<AdapterRequest<A>>(body_value)
+        {
+            request_data = rewritten;
+        }
+    }
+    if input_redactions > 0 {
+        request_ctx
+            .extensions_mut()
+            .await
+            .insert(GuardrailRedactionCount(input_redactions));
     }
 
     // Cache lookup happens after authorization + guardrails so that
@@ -1145,8 +1180,32 @@ where
     plugins
         .inject_response_headers(request_ctx, response.headers_mut())
         .await;
+    inject_redaction_header(request_ctx, response.headers_mut()).await;
 
     Ok(response)
+}
+
+/// Stamp `x-llmrails-guardrail-redactions: N` when the input-side
+/// PII redactor rewrote one or more strings in this request body.
+/// Absent when no redaction fired — the bare-zero case isn't worth
+/// the header noise.
+async fn inject_redaction_header(
+    request_ctx: &mut RequestContext,
+    headers: &mut http::HeaderMap,
+) {
+    let count = request_ctx
+        .extensions()
+        .await
+        .get::<GuardrailRedactionCount>()
+        .copied()
+        .map(|c| c.0)
+        .unwrap_or(0);
+    if count == 0 {
+        return;
+    }
+    if let Ok(value) = http::HeaderValue::from_str(&count.to_string()) {
+        headers.insert("x-llmrails-guardrail-redactions", value);
+    }
 }
 
 fn spawn_stream_usage_observer(

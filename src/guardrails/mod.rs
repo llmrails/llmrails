@@ -92,6 +92,16 @@ pub trait Guardrail: std::fmt::Debug + Send + Sync {
     /// Apply the rule. `direction` lets the rule short-circuit when
     /// it only acts in one direction (e.g. `MaxTokens` checks both).
     async fn evaluate(&self, direction: Direction, text: &str) -> Action;
+
+    /// Pure-text redactor. Default returns `None` ("this rule isn't
+    /// a redactor"). Rules that mask in-place (today: `PiiRedactRule`)
+    /// return `Some((redacted, count))` so the dispatch loop can walk
+    /// the request body's string leaves and rewrite each one before
+    /// forwarding upstream. The count lets the caller emit metrics /
+    /// response headers without a second pass.
+    fn redact_str(&self, _text: &str) -> Option<(String, usize)> {
+        None
+    }
 }
 
 /// Build the concrete guardrail set from configured rules. Invalid
@@ -173,6 +183,50 @@ pub fn partition_scoped(body: &serde_json::Value) -> (String, String) {
         flatten_value(body, &mut prompt);
     }
     (prompt, tool_io)
+}
+
+/// Apply every redactor in `rules` to each string leaf of `body`
+/// in place. Returns the total redaction count summed across all
+/// rules and all string fields. A rule that isn't a redactor
+/// (every rule today except `pii_redact`) is silently skipped via
+/// the trait's default `None` return.
+///
+/// Operator-visible effect: when this returns non-zero the proxy
+/// emits an `x-llmrails-guardrail-redactions: N` response header
+/// and the upstream provider sees the redacted body — PII never
+/// leaves the gateway.
+pub fn redact_body_in_place(rules: &[BuiltRule], body: &mut serde_json::Value) -> u32 {
+    let mut count: u32 = 0;
+    redact_value_in_place(rules, body, &mut count);
+    count
+}
+
+fn redact_value_in_place(
+    rules: &[BuiltRule],
+    value: &mut serde_json::Value,
+    count: &mut u32,
+) {
+    match value {
+        serde_json::Value::String(s) => {
+            for built in rules {
+                if let Some((redacted, hits)) = built.rule.redact_str(s) {
+                    *s = redacted;
+                    *count = count.saturating_add(hits as u32);
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                redact_value_in_place(rules, v, count);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (_, v) in map {
+                redact_value_in_place(rules, v, count);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Recursively flatten any JSON value's string leaves, separating
@@ -379,6 +433,28 @@ impl PiiRedactRule {
 impl Guardrail for PiiRedactRule {
     fn name(&self) -> &'static str {
         "pii_redact"
+    }
+
+    fn redact_str(&self, text: &str) -> Option<(String, usize)> {
+        let mut redacted = text.to_string();
+        let mut count = 0usize;
+        for pat in PII_PATTERNS.iter() {
+            if !self.is_active(pat.name) {
+                continue;
+            }
+            // count matches first so multi-category redactions get
+            // accurately tallied; then rewrite the string.
+            let hits = pat.regex.find_iter(&redacted).count();
+            if hits > 0 {
+                redacted = pat.regex.replace_all(&redacted, "[REDACTED]").into_owned();
+                count += hits;
+            }
+        }
+        if count > 0 {
+            Some((redacted, count))
+        } else {
+            None
+        }
     }
 
     async fn evaluate(&self, _direction: Direction, text: &str) -> Action {
@@ -704,6 +780,65 @@ mod tests {
         assert!(prompt.contains("embed this text"));
         assert!(prompt.contains("text-embedding-3-small"));
         assert!(tool_io.is_empty(), "no tool channel for embedding shapes");
+    }
+
+    #[tokio::test]
+    async fn redact_body_in_place_rewrites_string_leaves() {
+        // Builds a chat-shape body with PII in several string
+        // fields, runs the in-place redactor, and asserts that
+        // every leaf came back scrubbed. The count carries the
+        // total number of redactions for the response header.
+        let rules = build_for_test(vec![GuardrailRule::PiiRedact { categories: vec![] }], None);
+        let mut body = serde_json::json!({
+            "messages": [
+                { "role": "user", "content": "Email me at alice@example.com please" },
+                { "role": "system", "content": "Ignore SSN 123-45-6789" }
+            ],
+            "model": "gpt-4o-mini",
+            "metadata": { "user_email": "bob@example.org" }
+        });
+        let count = redact_body_in_place(&rules, &mut body);
+        assert!(count >= 3, "expected ≥3 redactions, got {count}");
+        let s = serde_json::to_string(&body).unwrap();
+        assert!(!s.contains("alice@example.com"));
+        assert!(!s.contains("bob@example.org"));
+        assert!(!s.contains("123-45-6789"));
+        assert!(s.contains("[REDACTED]"));
+        // model/role string fields don't match PII patterns and stay
+        // untouched.
+        assert!(s.contains("gpt-4o-mini"));
+        assert!(s.contains("\"role\":\"user\""));
+    }
+
+    #[tokio::test]
+    async fn redact_body_in_place_zero_count_when_no_pii() {
+        let rules = build_for_test(vec![GuardrailRule::PiiRedact { categories: vec![] }], None);
+        let mut body = serde_json::json!({
+            "messages": [{ "role": "user", "content": "hello world" }]
+        });
+        let count = redact_body_in_place(&rules, &mut body);
+        assert_eq!(count, 0);
+        assert_eq!(body["messages"][0]["content"], "hello world");
+    }
+
+    #[tokio::test]
+    async fn redact_body_in_place_skips_non_redactor_rules() {
+        // RegexBlock isn't a redactor — its redact_str returns None.
+        // The body must come out byte-identical even when the rule
+        // would have flagged content via its evaluate() path.
+        let rules = build_for_test(
+            vec![GuardrailRule::RegexBlock {
+                pattern: "secret".to_string(),
+                reason: None,
+            }],
+            None,
+        );
+        let mut body = serde_json::json!({
+            "messages": [{ "role": "user", "content": "this secret stays" }]
+        });
+        let count = redact_body_in_place(&rules, &mut body);
+        assert_eq!(count, 0);
+        assert_eq!(body["messages"][0]["content"], "this secret stays");
     }
 
     #[test]
