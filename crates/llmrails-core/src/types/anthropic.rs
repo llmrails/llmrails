@@ -121,6 +121,13 @@ pub enum AnthropicContentBlock {
         cache_control: Option<CacheControl>,
     },
 
+    #[serde(rename = "document")]
+    Document {
+        source: DocumentSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
+    },
+
     #[serde(rename = "tool_use")]
     ToolUse {
         id: String,
@@ -143,11 +150,61 @@ pub enum AnthropicContentBlock {
 }
 
 /// Image source for image content blocks.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImageSource {
-    pub r#type: String,
-    pub media_type: String,
-    pub data: String,
+///
+/// Anthropic accepts two source shapes:
+///
+/// * `{"type": "base64", "media_type": "image/png", "data": "..."}`
+///   — inline base64 bytes. Required for clients that can't host
+///   the image themselves; the gateway also produces this shape
+///   when resolving `file:<id>` references via the FileStore.
+/// * `{"type": "url", "url": "https://..."}` — external URL.
+///   Anthropic fetches it server-side. The gateway uses this for
+///   `http(s)://` `image_url` values so we don't have to inline
+///   them ourselves.
+///
+/// Serde uses `type` as the discriminator. Existing
+/// `{"type":"base64",...}` payloads continue to deserialize
+/// unchanged — wire-compatible with the prior flat-struct shape.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type")]
+pub enum ImageSource {
+    #[serde(rename = "base64")]
+    Base64 {
+        media_type: String,
+        data: String,
+    },
+    #[serde(rename = "url")]
+    Url { url: String },
+}
+
+impl ImageSource {
+    /// Approximate byte size of the source. For base64 sources this
+    /// is the encoded length (not decoded) — sufficient for the
+    /// gateway's per-request ceiling estimation, and avoids decoding
+    /// just to measure. URL sources return 0 (Anthropic fetches
+    /// server-side, the gateway doesn't pay the bytes).
+    pub fn approximate_bytes(&self) -> usize {
+        match self {
+            Self::Base64 { data, .. } => data.len(),
+            Self::Url { .. } => 0,
+        }
+    }
+}
+
+/// Document source for `document` content blocks (PDF, etc.).
+/// Shape mirrors [`ImageSource`] so client code can treat them
+/// uniformly. Anthropic exposes the same base64-or-URL choice;
+/// `media_type` is typically `application/pdf`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type")]
+pub enum DocumentSource {
+    #[serde(rename = "base64")]
+    Base64 {
+        media_type: String,
+        data: String,
+    },
+    #[serde(rename = "url")]
+    Url { url: String },
 }
 
 /// An Anthropic tool definition.
@@ -551,5 +608,126 @@ mod tests {
         assert!(
             matches!(block, AnthropicContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "tu_1")
         );
+    }
+
+    #[test]
+    fn image_source_base64_round_trip_preserves_legacy_wire_shape() {
+        // Pre-Phase-1a clients sent `{type:"base64", media_type, data}`.
+        // The enum migration must keep accepting that exact shape and
+        // serialise back to it — otherwise existing message captures
+        // break on first dispatch.
+        let raw = json!({
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "iVBORw0KGgo="
+        });
+        let s: ImageSource = serde_json::from_value(raw.clone()).unwrap();
+        assert_matches!(&s, ImageSource::Base64 { media_type, data }
+            if media_type == "image/png" && data == "iVBORw0KGgo=");
+        assert_eq!(serde_json::to_value(&s).unwrap(), raw);
+    }
+
+    #[test]
+    fn image_source_url_round_trip() {
+        let raw = json!({
+            "type": "url",
+            "url": "https://example.test/cat.png?sig=xyz"
+        });
+        let s: ImageSource = serde_json::from_value(raw.clone()).unwrap();
+        assert_matches!(&s, ImageSource::Url { url }
+            if url == "https://example.test/cat.png?sig=xyz");
+        assert_eq!(serde_json::to_value(&s).unwrap(), raw);
+    }
+
+    #[test]
+    fn image_source_unknown_type_rejected() {
+        // Defensive: a future `type` we haven't mapped must surface as
+        // a serde error rather than silently materialising the wrong
+        // variant. Without the tag-with-rename setup it would parse as
+        // Base64 (the first variant) and lose `url`.
+        let raw = json!({ "type": "url-v2", "url": "https://x.test/" });
+        let err = serde_json::from_value::<ImageSource>(raw).unwrap_err();
+        assert!(err.to_string().contains("variant"));
+    }
+
+    #[test]
+    fn image_source_approximate_bytes_base64_is_encoded_len() {
+        let s = ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "AAAA".into(),
+        };
+        // Encoded length, not decoded — adequate for the request
+        // byte ceiling estimation in `RouteMultimodal`.
+        assert_eq!(s.approximate_bytes(), 4);
+    }
+
+    #[test]
+    fn image_source_approximate_bytes_url_is_zero() {
+        // URL sources don't transit the gateway; the byte ceiling
+        // doesn't include them.
+        let s = ImageSource::Url {
+            url: "https://example.test/img.png".into(),
+        };
+        assert_eq!(s.approximate_bytes(), 0);
+    }
+
+    #[test]
+    fn document_source_base64_round_trip() {
+        let raw = json!({
+            "type": "base64",
+            "media_type": "application/pdf",
+            "data": "JVBERi0xLjQK"
+        });
+        let s: DocumentSource = serde_json::from_value(raw.clone()).unwrap();
+        assert_matches!(&s, DocumentSource::Base64 { media_type, data }
+            if media_type == "application/pdf" && data == "JVBERi0xLjQK");
+        assert_eq!(serde_json::to_value(&s).unwrap(), raw);
+    }
+
+    #[test]
+    fn document_source_url_round_trip() {
+        let raw = json!({
+            "type": "url",
+            "url": "https://example.test/doc.pdf"
+        });
+        let s: DocumentSource = serde_json::from_value(raw.clone()).unwrap();
+        assert_matches!(&s, DocumentSource::Url { url } if url == "https://example.test/doc.pdf");
+        assert_eq!(serde_json::to_value(&s).unwrap(), raw);
+    }
+
+    #[test]
+    fn content_block_document_round_trip() {
+        let raw = json!({
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": "application/pdf",
+                "data": "JVBERi0xLjQK"
+            }
+        });
+        let block: AnthropicContentBlock = serde_json::from_value(raw.clone()).unwrap();
+        assert_matches!(&block, AnthropicContentBlock::Document { source, .. }
+            if matches!(source, DocumentSource::Base64 { media_type, .. } if media_type == "application/pdf"));
+        // Re-serialise and check round-trip. Optional fields with
+        // None values are stripped by skip_serializing_if so the
+        // round-trip must match the original `raw` exactly.
+        assert_eq!(serde_json::to_value(&block).unwrap(), raw);
+    }
+
+    #[test]
+    fn content_block_image_url_variant_round_trip() {
+        // Verifies the new ImageSource::Url path serialises into the
+        // expected nested shape that Anthropic actually accepts.
+        let raw = json!({
+            "type": "image",
+            "source": {
+                "type": "url",
+                "url": "https://example.test/img.png"
+            }
+        });
+        let block: AnthropicContentBlock = serde_json::from_value(raw.clone()).unwrap();
+        assert_matches!(&block, AnthropicContentBlock::Image { source, .. }
+            if matches!(source, ImageSource::Url { url } if url == "https://example.test/img.png"));
+        assert_eq!(serde_json::to_value(&block).unwrap(), raw);
     }
 }
