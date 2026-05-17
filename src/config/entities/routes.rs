@@ -118,6 +118,13 @@ pub struct Route {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guardrails: Option<RouteGuardrails>,
 
+    /// Multimodal-input policy: byte ceiling, file-reference and
+    /// external-URL allow flags. `None` means "use defaults from
+    /// [`RouteMultimodal::default`]" which preserves today's
+    /// behaviour for text-only routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multimodal: Option<RouteMultimodal>,
+
     /// Names of [`super::McpToolGroup`]s whose servers' cached tools
     /// are injected into the request's `tools` field before forwarding
     /// upstream. Empty / absent means MCP is disabled for this route.
@@ -330,6 +337,67 @@ pub enum GuardrailRule {
 
 fn is_default_strategy(s: &RouteStrategy) -> bool {
     *s == RouteStrategy::Fallback
+}
+
+/// Multimodal-input policy for a route. Routes without an explicit
+/// `multimodal` block fall back to [`RouteMultimodal::default`],
+/// which preserves today's behaviour: file refs allowed, external
+/// URLs allowed, 25 MiB ceiling per request.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct RouteMultimodal {
+    #[serde(default = "default_multimodal_enabled")]
+    pub enabled: bool,
+
+    /// Byte ceiling on the running total of bytes inlined from
+    /// multimodal resolution within a single request. Includes
+    /// `file:<id>` reads and external-URL fetches. Defaults to
+    /// 25 MiB (26 214 400 bytes).
+    #[serde(default = "default_max_inline_bytes_per_request")]
+    pub max_inline_bytes_per_request: u64,
+
+    /// Allow `image_url.url` values to be HTTP(S) URLs. Anthropic
+    /// fetches these server-side; Bedrock can't, so the gateway
+    /// fetches via the SSRF-hardened external fetcher. Defaults to
+    /// `true`.
+    #[serde(default = "default_allow_external_urls")]
+    pub allow_external_urls: bool,
+
+    /// Allow `image_url.url` values to be `file:<id>` references
+    /// pointing at gateway-managed `/v1/files` blobs. Defaults to
+    /// `true`.
+    #[serde(default = "default_allow_file_refs")]
+    pub allow_file_refs: bool,
+}
+
+fn default_multimodal_enabled() -> bool {
+    true
+}
+
+/// 25 MiB. Calibrated against Anthropic's documented per-image cap
+/// while leaving headroom for a small system prompt + multiple
+/// content blocks. Operators raise for document-heavy workloads and
+/// lower for cost-sensitive routes.
+fn default_max_inline_bytes_per_request() -> u64 {
+    25 * 1024 * 1024
+}
+
+fn default_allow_external_urls() -> bool {
+    true
+}
+
+fn default_allow_file_refs() -> bool {
+    true
+}
+
+impl Default for RouteMultimodal {
+    fn default() -> Self {
+        Self {
+            enabled: default_multimodal_enabled(),
+            max_inline_bytes_per_request: default_max_inline_bytes_per_request(),
+            allow_external_urls: default_allow_external_urls(),
+            allow_file_refs: default_allow_file_refs(),
+        }
+    }
 }
 
 fn validate(key: &str, value: &Route) -> Result<(), String> {

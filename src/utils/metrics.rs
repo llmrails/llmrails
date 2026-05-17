@@ -25,6 +25,10 @@ pub const CACHE_LOOKUP_KEY: &str = "llmrails_cache_lookup_total";
 pub const CACHE_EVICTIONS_KEY: &str = "llmrails_cache_evictions_total";
 pub const UPSTREAM_ATTEMPT_KEY: &str = "llmrails_upstream_attempt_total";
 
+pub const MULTIMODAL_RESOLVE_TOTAL_KEY: &str = "llmrails_multimodal_resolve_total";
+pub const MULTIMODAL_INLINED_BYTES_KEY: &str = "llmrails_multimodal_inlined_bytes_total";
+pub const MULTIMODAL_RESOLVE_DURATION_KEY: &str = "llmrails_multimodal_resolve_duration_seconds";
+
 /// Stable outcome label values for [`record_upstream_attempt`]. New
 /// values can be added without breaking dashboards because consumers
 /// always group by `outcome` rather than enumerate exhaustively.
@@ -62,6 +66,43 @@ pub fn background_task_panics_total(task: &'static str) -> Counter {
     counter!(BACKGROUND_TASK_PANICS_KEY, "task" => task)
 }
 
+/// One multimodal resolution attempt — `file:<id>` lookup or external
+/// URL fetch. `kind` is bounded at the call site
+/// (`file_id` | `http_url`) and `result` is one of:
+/// `success` | `cache_hit` | `not_found` | `forbidden` | `too_large`
+/// | `blocked` | `fetch_failed` | `storage_error` | `refs_disabled`.
+/// Cardinality: 2 × 9 = 18, fixed.
+pub fn record_multimodal_resolve(kind: &'static str, result: &'static str) {
+    metrics::counter!(
+        MULTIMODAL_RESOLVE_TOTAL_KEY,
+        "kind" => kind,
+        "result" => result,
+    )
+    .increment(1);
+}
+
+/// Add `bytes` to the per-provider cumulative inlined-bytes counter.
+/// `provider` cardinality is bounded by the configured provider set
+/// (~5 in practice). Called after a successful resolution.
+pub fn add_multimodal_inlined_bytes(provider: &str, bytes: u64) {
+    metrics::counter!(
+        MULTIMODAL_INLINED_BYTES_KEY,
+        "provider" => provider.to_string(),
+    )
+    .increment(bytes);
+}
+
+/// Histogram of resolve latency, labelled by kind only. The store
+/// backend latency dominates here so per-provider splitting wouldn't
+/// add signal worth the cardinality.
+pub fn observe_multimodal_resolve_duration(kind: &'static str, duration_seconds: f64) {
+    metrics::histogram!(
+        MULTIMODAL_RESOLVE_DURATION_KEY,
+        "kind" => kind,
+    )
+    .record(duration_seconds);
+}
+
 pub const EVENT_BUS_QUEUE_DEPTH_KEY: &str = "llmrails_event_bus_queue_depth";
 
 pub const GAUGE_METRICS: [MetricDef; 2] = [
@@ -77,7 +118,7 @@ pub const GAUGE_METRICS: [MetricDef; 2] = [
     },
 ];
 
-pub const COUNTER_METRICS: [MetricDef; 8] = [
+pub const COUNTER_METRICS: [MetricDef; 10] = [
     MetricDef {
         key: BACKGROUND_TASK_PANICS_KEY,
         description: "Total panics in supervised long-running background tasks, by `task` label. Should normally be 0 — any increase points to a bug worth investigating.",
@@ -118,9 +159,24 @@ pub const COUNTER_METRICS: [MetricDef; 8] = [
         description: "Total ratelimit rejections, labelled by (scope, metric). Cardinality is bounded to {model,apikey} × {rpm,rpd,tpm,tpd,concurrency} = 10 series.",
         unit: Unit::Count,
     },
+    MetricDef {
+        key: MULTIMODAL_RESOLVE_TOTAL_KEY,
+        description: "Multimodal file resolutions, labelled `kind ∈ {file_id, http_url}` and `result ∈ {success, cache_hit, not_found, forbidden, too_large, blocked, fetch_failed, storage_error, refs_disabled}`. Cardinality is fixed at 18 series.",
+        unit: Unit::Count,
+    },
+    MetricDef {
+        key: MULTIMODAL_INLINED_BYTES_KEY,
+        description: "Cumulative bytes inlined into upstream requests after multimodal resolution, labelled by provider. Drives capacity planning for the multimodal byte ceiling.",
+        unit: Unit::Bytes,
+    },
 ];
 
-pub const HISTOGRAM_METRICS: [MetricDef; 6] = [
+pub const HISTOGRAM_METRICS: [MetricDef; 7] = [
+    MetricDef {
+        key: MULTIMODAL_RESOLVE_DURATION_KEY,
+        description: "Wall time for one multimodal resolution, labelled by `kind` (file_id | http_url). Histograms split here help separate FileStore latency from external-URL fetch latency.",
+        unit: Unit::Seconds,
+    },
     MetricDef {
         key: PROXY_OVERHEAD_KEY,
         description: "Gateway-internal latency = request total - upstream call wall time. Streaming caveat: stream-drain time accumulates here, not in the upstream histogram, since gateway.chat() returns at first byte for streaming responses.",
