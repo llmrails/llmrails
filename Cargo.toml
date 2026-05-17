@@ -70,7 +70,7 @@ uuid = { version = "1.22.0", features = ["v4"] }
 # `Hmac<sha2::Sha256>` can't resolve. Re-bump only after hmac &
 # its transitive consumers (openidconnect etc.) move to digest
 # 0.11, and verify `cargo build --features oidc-admin` works.
-sha2 = "0.10"
+sha2 = "0.11"
 regex = "1"
 arc-swap = "1"
 base64 = "0.22"
