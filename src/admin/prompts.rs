@@ -233,6 +233,24 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
         return APIError::BadRequest(format!("Prompt with name '{}' already exists", prompt.name))
             .into_response();
     }
+    // Immutable past-version snapshot: write the new entity to a
+    // versioned subpath BEFORE updating the canonical pointer.
+    // This keeps an audit trail of every change without changing
+    // the read path — `state.resources.prompts.get_by_name` still
+    // returns the current version. Pin-to-old-version reads land
+    // in a Phase-2B follow-up; this commit unlocks "I need to
+    // know what this prompt looked like last Tuesday" for
+    // operators and `git blame`-style admin tools.
+    let versioned_key = format!("/prompts/{id}/v/{}", prompt.version);
+    if let Err(err) = state.config_provider.put(&versioned_key, &prompt).await {
+        log::warn!(
+            "prompts: failed to snapshot version {} at {versioned_key}: {err}; canonical write will still proceed",
+            prompt.version,
+        );
+    } else {
+        prune_old_versions(&state.config_provider, id, prompt.version).await;
+    }
+
     match state.config_provider.put(&key, &prompt).await {
         Ok(PutEntry::Created) => (
             StatusCode::CREATED,
@@ -255,6 +273,56 @@ async fn update(state: AppState, id: &str, body: Bytes) -> Response {
         )
             .into_response(),
         Err(err) => APIError::from_config_error(err).into_response(),
+    }
+}
+
+/// Retain the most recent [`MAX_RETAINED_VERSIONS`] snapshots per
+/// prompt. Older entries are dropped to keep the etcd namespace
+/// bounded — without this a long-lived gateway accumulates one
+/// versioned key per `helm upgrade` -driven config push.
+///
+/// Best-effort: a list-then-delete loop. Any single failure logs and
+/// continues; the canonical pointer write that follows is the
+/// authoritative state.
+const MAX_RETAINED_VERSIONS: usize = 50;
+
+async fn prune_old_versions(
+    provider: &std::sync::Arc<dyn crate::config::ConfigProvider>,
+    id: &str,
+    current_version: u64,
+) {
+    let prefix = format!("/prompts/{id}/v/");
+    let entries = match provider.get_all::<serde_json::Value>(&prefix).await {
+        Ok(e) => e,
+        Err(err) => {
+            log::debug!("prompts: list versioned snapshots at {prefix} failed: {err}; skipping prune");
+            return;
+        }
+    };
+    if entries.len() <= MAX_RETAINED_VERSIONS {
+        return;
+    }
+    // Sort by trailing /v/{n} numeric suffix descending so the
+    // newest stay. Keys we can't parse fall back to 0 and end up
+    // near the tail.
+    let mut numbered: Vec<(u64, String)> = entries
+        .into_iter()
+        .map(|e| {
+            let v = e
+                .key
+                .rsplit('/')
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            (v, e.key)
+        })
+        .collect();
+    numbered.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
+    let _ = current_version; // retained for future logging context
+    for (_, key) in numbered.into_iter().skip(MAX_RETAINED_VERSIONS) {
+        if let Err(err) = provider.delete(&key).await {
+            log::debug!("prompts: failed to prune snapshot {key}: {err}");
+        }
     }
 }
 
