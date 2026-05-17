@@ -37,9 +37,50 @@ pub enum Action {
     /// Allow the text through unchanged.
     Allow,
     /// Reject the request with a reason that surfaces to the client.
-    Block(String),
+    /// Carries an optional `code` so upstream guardrails (Bedrock,
+    /// Lakera) that name the specific policy can surface that
+    /// identifier in the 400 envelope — local rules pass `None` and
+    /// the envelope falls back to the generic `guardrail_violation`.
+    Block(BlockOutcome),
     /// Replace `text` with this masked version, then continue.
     Mask(String),
+}
+
+/// Structured payload for [`Action::Block`]. The `From<String>` /
+/// `From<&str>` impls let call sites stay terse for the common case
+/// where a rule only has a human-readable reason and no code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockOutcome {
+    pub reason: String,
+    /// Stable identifier the operator can graph on. Today only the
+    /// Bedrock adapter populates this — with the first triggered
+    /// assessment's policy name. `None` falls back to
+    /// `guardrail_violation` in the 400 envelope's `error.code`.
+    pub code: Option<String>,
+}
+
+impl BlockOutcome {
+    pub fn new(reason: impl Into<String>, code: Option<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            code,
+        }
+    }
+}
+
+impl From<String> for BlockOutcome {
+    fn from(reason: String) -> Self {
+        Self { reason, code: None }
+    }
+}
+
+impl From<&str> for BlockOutcome {
+    fn from(s: &str) -> Self {
+        Self {
+            reason: s.into(),
+            code: None,
+        }
+    }
 }
 
 /// A guardrail rule. Async so external moderation services
@@ -126,7 +167,7 @@ impl Guardrail for RegexBlockRule {
 
     async fn evaluate(&self, _direction: Direction, text: &str) -> Action {
         if self.regex.is_match(text) {
-            Action::Block(self.reason.clone())
+            Action::Block(self.reason.clone().into())
         } else {
             Action::Allow
         }
@@ -146,7 +187,7 @@ impl Guardrail for MaxTokensRule {
 
     async fn evaluate(&self, _direction: Direction, text: &str) -> Action {
         if text.len() > self.max_bytes {
-            Action::Block(format!("content exceeds {} byte limit", self.max_bytes))
+            Action::Block(format!("content exceeds {} byte limit", self.max_bytes).into())
         } else {
             Action::Allow
         }
@@ -343,11 +384,12 @@ impl Guardrail for OpenAiModerationRule {
                         .join(", ")
                 })
                 .unwrap_or_default();
-            return Action::Block(if categories.is_empty() {
+            let msg = if categories.is_empty() {
                 "openai moderation flagged".to_string()
             } else {
                 format!("openai moderation flagged: {categories}")
-            });
+            };
+            return Action::Block(msg.into());
         }
         Action::Allow
     }
@@ -375,7 +417,7 @@ mod tests {
             .evaluate(Direction::Input, "this has secret content")
             .await
         {
-            Action::Block(reason) => assert_eq!(reason, "nope"),
+            Action::Block(outcome) => assert_eq!(outcome.reason, "nope"),
             other => panic!("expected Block, got {other:?}"),
         }
     }

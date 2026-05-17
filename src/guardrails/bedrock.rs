@@ -27,7 +27,7 @@ use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::{Action, Direction, Guardrail};
+use super::{Action, BlockOutcome, Direction, Guardrail};
 
 const DEFAULT_OUTPUT_SCOPE: &str = "INTERVENTIONS";
 const DEFAULT_RUNTIME_HOST_PREFIX: &str = "https://bedrock-runtime.";
@@ -295,11 +295,59 @@ struct ApplyGuardrailResponse {
     action_reason: Option<String>,
     #[serde(default)]
     outputs: Vec<ApplyGuardrailOutput>,
+    /// Per-policy assessment details. We only deserialise enough to
+    /// surface the *first* triggered policy name as the envelope
+    /// `error.code`; the full Bedrock payload has substantially more
+    /// detail than we currently expose. Operators can correlate
+    /// via the policy name they configured in the guardrail console.
+    #[serde(default)]
+    assessments: Vec<ApplyGuardrailAssessment>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ApplyGuardrailOutput {
     text: String,
+}
+
+/// Subset of Bedrock's per-policy assessment shape. We extract the
+/// human-named policy categories that triggered (e.g.
+/// `topicPolicy`, `contentPolicy`, `sensitiveInformationPolicy`).
+/// Each policy's specifics live in its own nested object — for v1
+/// of the code-surfacing we only need to know *that* it triggered.
+#[derive(Debug, Deserialize, Default)]
+struct ApplyGuardrailAssessment {
+    #[serde(default, rename = "topicPolicy")]
+    topic_policy: Option<serde_json::Value>,
+    #[serde(default, rename = "contentPolicy")]
+    content_policy: Option<serde_json::Value>,
+    #[serde(default, rename = "wordPolicy")]
+    word_policy: Option<serde_json::Value>,
+    #[serde(default, rename = "sensitiveInformationPolicy")]
+    sensitive_information_policy: Option<serde_json::Value>,
+    #[serde(default, rename = "contextualGroundingPolicy")]
+    contextual_grounding_policy: Option<serde_json::Value>,
+}
+
+impl ApplyGuardrailAssessment {
+    /// Stable, low-cardinality identifier suitable for the 400
+    /// envelope's `error.code` and for `metrics` labels. Returns
+    /// the first present policy bucket in a deterministic order
+    /// (matches AWS doc ordering).
+    fn primary_code(&self) -> Option<&'static str> {
+        if self.topic_policy.is_some() {
+            Some("bedrock_topic_policy")
+        } else if self.content_policy.is_some() {
+            Some("bedrock_content_policy")
+        } else if self.word_policy.is_some() {
+            Some("bedrock_word_policy")
+        } else if self.sensitive_information_policy.is_some() {
+            Some("bedrock_sensitive_information_policy")
+        } else if self.contextual_grounding_policy.is_some() {
+            Some("bedrock_contextual_grounding_policy")
+        } else {
+            None
+        }
+    }
 }
 
 fn encode_path_segment(segment: &str) -> String {
@@ -331,20 +379,33 @@ fn build_url_for_endpoint(base: &str, endpoint_path: &str) -> Result<Url, String
 }
 
 fn outcome_from_response(resp: ApplyGuardrailResponse) -> Action {
+    // Pick the first triggered policy bucket as the code so the
+    // 400 envelope can show *which* policy fired without surfacing
+    // raw Bedrock payload internals to the caller.
+    let code = resp
+        .assessments
+        .iter()
+        .find_map(|a| a.primary_code())
+        .map(|s| s.to_string());
+    let reason = |default: &str| {
+        resp.action_reason
+            .clone()
+            .unwrap_or_else(|| default.into())
+    };
     match resp.action.as_str() {
         "NONE" => Action::Allow,
-        "GUARDRAIL_BLOCKED" => Action::Block(
-            resp.action_reason
-                .unwrap_or_else(|| "bedrock guardrail blocked".into()),
-        ),
+        "GUARDRAIL_BLOCKED" => Action::Block(BlockOutcome::new(
+            reason("bedrock guardrail blocked"),
+            code,
+        )),
         "GUARDRAIL_INTERVENED" => {
             if let Some(first) = resp.outputs.into_iter().next() {
                 Action::Mask(first.text)
             } else {
-                Action::Block(
-                    resp.action_reason
-                        .unwrap_or_else(|| "bedrock guardrail intervened".into()),
-                )
+                Action::Block(BlockOutcome::new(
+                    reason("bedrock guardrail intervened"),
+                    code,
+                ))
             }
         }
         other => {
@@ -361,10 +422,10 @@ mod tests {
     use reqwest::Url;
 
     use super::{
-        ApplyGuardrailOutput, ApplyGuardrailResponse, BedrockGuardrailConfig, BedrockRule,
-        build_url_for_endpoint, outcome_from_response,
+        ApplyGuardrailAssessment, ApplyGuardrailOutput, ApplyGuardrailResponse,
+        BedrockGuardrailConfig, BedrockRule, build_url_for_endpoint, outcome_from_response,
     };
-    use crate::guardrails::Action;
+    use crate::guardrails::{Action, BlockOutcome};
 
     fn rule() -> BedrockRule {
         BedrockRule::build(BedrockGuardrailConfig {
@@ -453,24 +514,25 @@ mod tests {
         );
     }
 
+    fn empty_response(action: &str, reason: Option<&str>) -> ApplyGuardrailResponse {
+        ApplyGuardrailResponse {
+            action: action.into(),
+            action_reason: reason.map(Into::into),
+            outputs: vec![],
+            assessments: vec![],
+        }
+    }
+
     #[test]
     fn outcome_allow_on_none() {
-        let a = outcome_from_response(ApplyGuardrailResponse {
-            action: "NONE".into(),
-            action_reason: None,
-            outputs: vec![],
-        });
+        let a = outcome_from_response(empty_response("NONE", None));
         assert_eq!(a, Action::Allow);
     }
 
     #[test]
     fn outcome_block_on_blocked() {
-        let a = outcome_from_response(ApplyGuardrailResponse {
-            action: "GUARDRAIL_BLOCKED".into(),
-            action_reason: Some("policy".into()),
-            outputs: vec![],
-        });
-        assert_eq!(a, Action::Block("policy".into()));
+        let a = outcome_from_response(empty_response("GUARDRAIL_BLOCKED", Some("policy")));
+        assert_eq!(a, Action::Block(BlockOutcome::new("policy", None)));
     }
 
     #[test]
@@ -481,17 +543,57 @@ mod tests {
             outputs: vec![ApplyGuardrailOutput {
                 text: "redacted".into(),
             }],
+            assessments: vec![],
         });
         assert_eq!(a, Action::Mask("redacted".into()));
     }
 
     #[test]
     fn outcome_block_on_intervened_without_output() {
-        let a = outcome_from_response(ApplyGuardrailResponse {
-            action: "GUARDRAIL_INTERVENED".into(),
-            action_reason: Some("filtered".into()),
+        let a =
+            outcome_from_response(empty_response("GUARDRAIL_INTERVENED", Some("filtered")));
+        assert_eq!(a, Action::Block(BlockOutcome::new("filtered", None)));
+    }
+
+    #[test]
+    fn outcome_block_carries_policy_code_from_assessment() {
+        // Bedrock's per-policy assessment payload surfaces which
+        // policy bucket fired. We pluck the first triggered bucket
+        // and use it as the envelope's `error.code` so dashboards
+        // can graph block rates per policy type.
+        let resp = ApplyGuardrailResponse {
+            action: "GUARDRAIL_BLOCKED".into(),
+            action_reason: Some("custom operator-authored message".into()),
             outputs: vec![],
-        });
-        assert_eq!(a, Action::Block("filtered".into()));
+            assessments: vec![ApplyGuardrailAssessment {
+                topic_policy: Some(serde_json::json!({"topics": [{"name": "off-topic"}]})),
+                ..Default::default()
+            }],
+        };
+        let a = outcome_from_response(resp);
+        let Action::Block(outcome) = a else {
+            panic!("expected Block, got {a:?}");
+        };
+        assert_eq!(outcome.reason, "custom operator-authored message");
+        assert_eq!(outcome.code.as_deref(), Some("bedrock_topic_policy"));
+    }
+
+    #[test]
+    fn assessment_primary_code_picks_first_present_bucket() {
+        // Order matters when multiple buckets fire — we pick the
+        // first in the documented AWS ordering to keep the code
+        // stable across requests.
+        let a = ApplyGuardrailAssessment {
+            content_policy: Some(serde_json::json!({})),
+            sensitive_information_policy: Some(serde_json::json!({})),
+            ..Default::default()
+        };
+        assert_eq!(a.primary_code(), Some("bedrock_content_policy"));
+    }
+
+    #[test]
+    fn assessment_primary_code_none_when_no_bucket_present() {
+        let a = ApplyGuardrailAssessment::default();
+        assert_eq!(a.primary_code(), None);
     }
 }

@@ -903,7 +903,7 @@ fn flatten_text(value: &serde_json::Value, out: &mut String) {
 async fn run_input_guardrails<R: Serialize>(
     request: &R,
     rules: &[Box<dyn guardrails::Guardrail>],
-) -> Option<String> {
+) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
@@ -913,7 +913,7 @@ async fn run_input_guardrails<R: Serialize>(
     for rule in rules {
         match rule.evaluate(GuardrailDirection::Input, &text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
-            GuardrailAction::Block(reason) => return Some(reason),
+            GuardrailAction::Block(outcome) => return Some(outcome),
         }
     }
     None
@@ -926,7 +926,7 @@ async fn run_input_guardrails<R: Serialize>(
 async fn run_output_guardrails<R: Serialize>(
     response: &R,
     rules: &[Box<dyn guardrails::Guardrail>],
-) -> Option<String> {
+) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
@@ -936,7 +936,7 @@ async fn run_output_guardrails<R: Serialize>(
     for rule in rules {
         match rule.evaluate(GuardrailDirection::Output, &text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
-            GuardrailAction::Block(reason) => return Some(reason),
+            GuardrailAction::Block(outcome) => return Some(outcome),
         }
     }
     None

@@ -35,8 +35,8 @@ pub enum PluginRejection {
     CircuitOpen(#[from] CircuitOpenError),
     /// Configured guardrail rule rejected the prompt or completion.
     /// Carries the human-readable reason for the rejection.
-    #[error("guardrail blocked request: {0}")]
-    Guardrail(String),
+    #[error("guardrail blocked request: {}", .0.reason)]
+    Guardrail(crate::guardrails::BlockOutcome),
     /// Generic request-payload validation failure surfaced from a
     /// pre-dispatch step (today: prompt-ref resolution). Maps to 400
     /// with `type: invalid_request_error` so callers can distinguish
@@ -63,13 +63,16 @@ impl IntoResponse for PluginRejection {
             Self::Authorization(e) => e.into_response(),
             Self::RateLimit(e) => e.into_response(),
             Self::CircuitOpen(e) => e.into_response(),
-            Self::Guardrail(reason) => (
+            Self::Guardrail(outcome) => (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "error": {
-                        "message": format!("Guardrail blocked: {reason}"),
+                        "message": format!("Guardrail blocked: {}", outcome.reason),
                         "type": "invalid_request_error",
-                        "code": "guardrail_violation"
+                        // Upstream-supplied policy code when present
+                        // (Bedrock surfaces this from the triggered
+                        // assessment); generic fallback otherwise.
+                        "code": outcome.code.as_deref().unwrap_or("guardrail_violation"),
                     }
                 })),
             )
