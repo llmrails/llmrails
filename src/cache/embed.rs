@@ -141,14 +141,20 @@ impl EmbedCache {
     pub fn insert(&self, provider: &str, model: &str, text: &str, embedding: Vec<f32>) {
         let key = hash_key(provider, model, text);
         let mut inner = self.inner.lock().expect("embed cache poisoned");
+        // entry().or_insert pattern would re-promote; we explicitly
+        // want re-insert to NOT promote. The two-step lookup-then-
+        // insert is intentional. `clippy::map_entry` thinks it's a
+        // suboptimal HashMap pattern — silenced so the no-promotion
+        // contract stays readable.
+        #[allow(clippy::map_entry)]
         if inner.map.contains_key(&key) {
             inner.map.insert(key, embedding);
             return;
         }
-        if inner.map.len() >= self.capacity {
-            if let Some(oldest) = inner.order.pop_front() {
-                inner.map.remove(&oldest);
-            }
+        if inner.map.len() >= self.capacity
+            && let Some(oldest) = inner.order.pop_front()
+        {
+            inner.map.remove(&oldest);
         }
         inner.order.push_back(key);
         inner.map.insert(key, embedding);

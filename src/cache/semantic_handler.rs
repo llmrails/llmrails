@@ -21,10 +21,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use llmrails_core::provider_instance::ProviderInstance;
 use llmrails_core::Gateway;
+use llmrails_core::provider_instance::ProviderInstance;
 
-use super::embed::{would_recurse, with_guard, EmbedCache, EmbedSkipped};
+use super::embed::{EmbedCache, EmbedSkipped, with_guard, would_recurse};
 use super::semantic::{Entry, LookupResult, Match, SemanticIndex, SemanticRegistry};
 use crate::config::entities::routes::SemanticConfig;
 use crate::utils::metrics;
@@ -64,6 +64,7 @@ pub const RESULT_SHADOW_HIT: &str = "shadow_hit";
 /// `provider_instance` resolves to the embedding provider's bulkhead
 /// client. The caller looks it up from `ResourceRegistry` before
 /// calling — keeps this module decoupled from the resource layer.
+#[allow(clippy::too_many_arguments)]
 pub async fn try_lookup(
     gateway: &Gateway,
     provider_instance: &ProviderInstance,
@@ -89,48 +90,45 @@ pub async fn try_lookup(
 
     // Embed cache first — same canonical text + provider + model
     // means the same vector, deterministically.
-    let embedding =
-        match embed_cache.lookup(provider_name, &cfg.embedding_model, canonical_text) {
-            Some(v) => v,
-            None => {
-                let started = std::time::Instant::now();
-                let timeout = Duration::from_millis(cfg.embed_timeout_ms);
-                let embed_fut = with_guard(gateway.embed_text(
-                    provider_instance,
-                    &cfg.embedding_model,
-                    canonical_text,
-                ));
-                let result = tokio::time::timeout(timeout, embed_fut).await;
-                metrics::observe_cache_semantic_embed_duration(started.elapsed().as_secs_f64());
-                match result {
-                    Ok(Ok(v)) => {
-                        embed_cache.insert(
-                            provider_name,
-                            &cfg.embedding_model,
-                            canonical_text,
-                            v.clone(),
-                        );
-                        v
-                    }
-                    Ok(Err(err)) => {
-                        log::debug!(
-                            "semantic cache: embed call failed ({err}); falling open"
-                        );
-                        metrics::record_cache_semantic_lookup(RESULT_EMBED_FAILED);
-                        return SemanticAttempt::default();
-                    }
-                    Err(_) => {
-                        log::debug!(
-                            "semantic cache: embed call timed out (>{}ms); falling open",
-                            cfg.embed_timeout_ms
-                        );
-                        metrics::record_cache_semantic_lookup(RESULT_EMBED_FAILED);
-                        let _ = EmbedSkipped::Timeout; // referenced via metrics; touch to retain
-                        return SemanticAttempt::default();
-                    }
+    let embedding = match embed_cache.lookup(provider_name, &cfg.embedding_model, canonical_text) {
+        Some(v) => v,
+        None => {
+            let started = std::time::Instant::now();
+            let timeout = Duration::from_millis(cfg.embed_timeout_ms);
+            let embed_fut = with_guard(gateway.embed_text(
+                provider_instance,
+                &cfg.embedding_model,
+                canonical_text,
+            ));
+            let result = tokio::time::timeout(timeout, embed_fut).await;
+            metrics::observe_cache_semantic_embed_duration(started.elapsed().as_secs_f64());
+            match result {
+                Ok(Ok(v)) => {
+                    embed_cache.insert(
+                        provider_name,
+                        &cfg.embedding_model,
+                        canonical_text,
+                        v.clone(),
+                    );
+                    v
+                }
+                Ok(Err(err)) => {
+                    log::debug!("semantic cache: embed call failed ({err}); falling open");
+                    metrics::record_cache_semantic_lookup(RESULT_EMBED_FAILED);
+                    return SemanticAttempt::default();
+                }
+                Err(_) => {
+                    log::debug!(
+                        "semantic cache: embed call timed out (>{}ms); falling open",
+                        cfg.embed_timeout_ms
+                    );
+                    metrics::record_cache_semantic_lookup(RESULT_EMBED_FAILED);
+                    let _ = EmbedSkipped::Timeout; // referenced via metrics; touch to retain
+                    return SemanticAttempt::default();
                 }
             }
-        };
+        }
+    };
 
     // Scan the per-route index.
     let result = index.lookup(&embedding, principal_key_id, cfg.threshold);
@@ -268,14 +266,7 @@ mod tests {
             matched: None,
             top_score: None,
         };
-        record_store(
-            &reg,
-            "route-1",
-            &cfg(),
-            "key-x".into(),
-            &attempt,
-            None,
-        );
+        record_store(&reg, "route-1", &cfg(), "key-x".into(), &attempt, None);
         // Original entry still there; mismatching entry not appended.
         assert_eq!(idx.len(), 1);
     }

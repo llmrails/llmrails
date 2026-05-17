@@ -89,6 +89,18 @@ pub struct ToolCallOutcome {
 /// the model spinning past this — most agentic flows converge in 1–4.
 pub(crate) const MAX_TOOL_ITERATIONS: usize = 8;
 
+/// Distinguishes the two cache-hit paths so the `x-llmrails-cache`
+/// response header reports `hit` (exact body+key match) vs `semantic`
+/// (embedding-similarity match above the route's threshold). Semantic
+/// hits additionally carry the matched cosine score in
+/// `x-llmrails-cache-similarity` so operators can correlate the
+/// histogram against the user-visible behaviour.
+#[derive(Debug, Clone, Copy)]
+enum CacheHitKind {
+    Exact,
+    Semantic { similarity: f32 },
+}
+
 /// Caller-supplied parameters telling [`handle_stream_response`] to
 /// capture the streamed chunks and write them to the response cache
 /// when the stream completes cleanly. `None` disables stream caching
@@ -489,11 +501,19 @@ where
     // The returned guard lives for the rest of the handler scope so
     // that a successful store *or* a panic-on-the-way path both
     // release waiters correctly.
+    // Pre-loop semantic step state. Populated on the FIRST cache
+    // miss inside the loop below; carried forward to the store path
+    // so we don't re-embed the same canonical text.
+    let mut semantic_attempt: crate::cache::SemanticAttempt =
+        crate::cache::SemanticAttempt::default();
+    let semantic_canonical = A::canonical_text(&request_data);
+    let mut first_iteration = true;
     let _sf_leader_guard: Option<LeaderGuard> = if let Some(key) = cache_key.as_deref() {
         loop {
             if let Some(response) = serve_cache_hit_if_present::<A>(
                 state.cache(),
                 key,
+                CacheHitKind::Exact,
                 streaming,
                 resolved.attempts.first(),
                 &mut request_ctx,
@@ -509,6 +529,32 @@ where
                 )
                 .increment(1);
                 return Ok(response);
+            }
+            // Semantic step — exact-miss-on-first-iteration only.
+            // Subsequent iterations (after follower wait) skip:
+            // either the leader populated the exact key (caught by
+            // the re-lookup above) or its upstream failed and we
+            // re-contest leadership, in which case the semantic
+            // result we already computed is still valid for the
+            // store side.
+            if first_iteration {
+                first_iteration = false;
+                if let Some(response) = try_semantic_serve::<A>(
+                    &state,
+                    &resolved,
+                    semantic_canonical.as_deref(),
+                    principal_key_id.as_deref(),
+                    &mut semantic_attempt,
+                    streaming,
+                    resolved.attempts.first(),
+                    &mut request_ctx,
+                    &plugins,
+                    &output_rules,
+                )
+                .await?
+                {
+                    return Ok(response);
+                }
             }
             match state.singleflight().acquire(key) {
                 Acquired::Leader(guard) => {
@@ -704,7 +750,7 @@ where
                         state
                             .cache()
                             .store(
-                                key,
+                                key.clone(),
                                 CachedResponse {
                                     body: body_value,
                                     usage: usage.clone(),
@@ -716,6 +762,29 @@ where
                                 },
                             )
                             .await;
+                        // Append into the per-route semantic index when
+                        // the lookup-side embedding succeeded. No-op if
+                        // semantic disabled / embed failed / recursion
+                        // skipped.
+                        if let (Some(registry), Some(route), Some(cfg)) = (
+                            state.semantic(),
+                            resolved.route.as_ref(),
+                            resolved
+                                .route
+                                .as_ref()
+                                .and_then(|r| r.cache.as_ref())
+                                .and_then(|c| c.semantic.as_ref())
+                                .filter(|s| s.enabled),
+                        ) {
+                            crate::cache::record_semantic_store(
+                                registry,
+                                &route.name,
+                                cfg,
+                                key,
+                                &semantic_attempt,
+                                principal_key_id.clone(),
+                            );
+                        }
                     }
                 }
                 if mcp_downgrade_stream {
@@ -1089,9 +1158,11 @@ async fn handle_downgraded_stream_response<A: FormatHandlerAdapter>(
 /// Shared between the initial lookup and the singleflight follower
 /// re-lookup so both paths emit byte-identical responses for the same
 /// cached entry.
+#[allow(clippy::too_many_arguments)]
 async fn serve_cache_hit_if_present<A: FormatHandlerAdapter>(
     cache: &std::sync::Arc<dyn ResponseCache>,
     key: &str,
+    kind: CacheHitKind,
     streaming: bool,
     primary: Option<&ResourceEntry<Model>>,
     request_ctx: &mut RequestContext,
@@ -1123,6 +1194,7 @@ async fn serve_cache_hit_if_present<A: FormatHandlerAdapter>(
                 cache_hit_stream_response::<A>(
                     events,
                     hit.usage.clone(),
+                    kind,
                     request_ctx,
                     plugins,
                     primary,
@@ -1135,6 +1207,7 @@ async fn serve_cache_hit_if_present<A: FormatHandlerAdapter>(
                 cache_hit_stream_response::<A>(
                     events,
                     hit.usage.clone(),
+                    kind,
                     request_ctx,
                     plugins,
                     primary,
@@ -1148,13 +1221,164 @@ async fn serve_cache_hit_if_present<A: FormatHandlerAdapter>(
         return Ok(None);
     }
     Ok(Some(
-        cache_hit_response::<A>(hit, request_ctx, plugins, primary, output_rules).await?,
+        cache_hit_response::<A>(hit, kind, request_ctx, plugins, primary, output_rules).await?,
     ))
+}
+
+/// Stamp `x-llmrails-cache` (and, for semantic hits, the
+/// `x-llmrails-cache-similarity` companion) on a hit response.
+/// Factored out so the body + stream paths render identical headers.
+fn stamp_cache_hit_headers(headers: &mut http::HeaderMap, kind: CacheHitKind) {
+    match kind {
+        CacheHitKind::Exact => {
+            headers.insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
+        }
+        CacheHitKind::Semantic { similarity } => {
+            headers.insert(
+                "x-llmrails-cache",
+                http::HeaderValue::from_static("semantic"),
+            );
+            // 4 sig-figs covers operator threshold-tuning precision
+            // without flooding the header with noise. `from_str`
+            // could fail on weird f32 values (NaN renders as "NaN"
+            // which is valid for HeaderValue); we still guard.
+            let rendered = format!("{:.4}", similarity);
+            if let Ok(v) = http::HeaderValue::from_str(&rendered) {
+                headers.insert("x-llmrails-cache-similarity", v);
+            }
+        }
+    }
+}
+
+/// Per-request semantic-cache attempt: resolve the embed provider,
+/// compute (or reuse-cached) the canonical-text embedding, scan the
+/// per-route `SemanticIndex`, and — on a match above threshold AND
+/// not in shadow mode — try to serve the matched cache key.
+///
+/// Returns:
+/// * `Ok(Some(response))` — semantic hit served (the matched key
+///   resolved to a valid `CachedResponse`).
+/// * `Ok(None)` — no hit (any of: semantic disabled / no canonical
+///   text / no embed provider configured / index miss / threshold
+///   below cut / shadow mode / matched key no longer present in
+///   exact cache). Caller proceeds to upstream.
+/// * `Err(...)` — upstream-style failure propagated from
+///   `serve_cache_hit_if_present`.
+///
+/// `semantic_attempt` is mutated to carry the computed embedding
+/// (when one was produced) for the store path. Even on a clean miss
+/// the embedding is preserved so the upstream-fetch path can append
+/// `(embedding, cache_key)` to the route's index after storing the
+/// response.
+#[allow(clippy::too_many_arguments)]
+async fn try_semantic_serve<A: FormatHandlerAdapter>(
+    state: &AppState,
+    resolved: &crate::config::entities::RouteResolution,
+    canonical_text: Option<&str>,
+    principal_key_id: Option<&str>,
+    semantic_attempt: &mut crate::cache::SemanticAttempt,
+    streaming: bool,
+    primary: Option<&ResourceEntry<Model>>,
+    request_ctx: &mut RequestContext,
+    plugins: &crate::proxy::PluginRegistry,
+    output_rules: &[guardrails::BuiltRule],
+) -> Result<Option<Response>, A::Error> {
+    // Five gates must pass before we'd pay an embed call. Any of
+    // them missing -> clean miss + record `disabled` metric.
+    let Some(route) = resolved.route.as_ref() else {
+        return Ok(None);
+    };
+    let Some(cache_cfg) = route.cache.as_ref() else {
+        return Ok(None);
+    };
+    let Some(semantic_cfg) = cache_cfg.semantic.as_ref().filter(|s| s.enabled) else {
+        return Ok(None);
+    };
+    let Some(registry) = state.semantic() else {
+        return Ok(None);
+    };
+    let Some(canonical) = canonical_text.filter(|s| !s.is_empty()) else {
+        // Adapter said "skip semantic for this request" (e.g. tools
+        // present, image-only). Don't emit a metric — the trait
+        // already represented this as a per-request opt-out.
+        return Ok(None);
+    };
+
+    // Resolve embed provider entry. The route's `embedding_provider`
+    // is a name/id lookup against the shared resource registry.
+    let providers = state.resources().providers.list();
+    let Some(provider_entry) = providers
+        .values()
+        .find(|p| {
+            p.id == semantic_cfg.embedding_provider || p.name == semantic_cfg.embedding_provider
+        })
+        .cloned()
+    else {
+        log::warn!(
+            "semantic cache: route '{}' references unknown embedding_provider '{}'; \
+             falling open",
+            route.name,
+            semantic_cfg.embedding_provider,
+        );
+        crate::utils::metrics::record_cache_semantic_lookup(
+            crate::cache::semantic_handler::RESULT_DISABLED,
+        );
+        return Ok(None);
+    };
+    let gateway = state.gateway();
+    let Ok(embed_instance) =
+        crate::proxy::provider::create_provider_instance(gateway.as_ref(), &provider_entry)
+    else {
+        crate::utils::metrics::record_cache_semantic_lookup(
+            crate::cache::semantic_handler::RESULT_DISABLED,
+        );
+        return Ok(None);
+    };
+
+    let index = registry.get_or_create(&route.name, semantic_cfg.max_index_size as usize);
+    *semantic_attempt = crate::cache::try_semantic_lookup(
+        gateway.as_ref(),
+        &embed_instance,
+        &semantic_cfg.embedding_provider,
+        semantic_cfg,
+        &index,
+        registry.embed_cache(),
+        canonical,
+        principal_key_id,
+    )
+    .await;
+
+    // Shadow mode: never serve, even on a confirmed match. Metrics
+    // already recorded inside `try_semantic_lookup`.
+    if semantic_cfg.shadow {
+        return Ok(None);
+    }
+    let Some(matched) = semantic_attempt.matched.as_ref() else {
+        return Ok(None);
+    };
+
+    // Try to serve the matched cache key. If the entry was evicted
+    // between the index scan and now (rare but possible under high
+    // eviction churn), fall through to upstream as a clean miss.
+    serve_cache_hit_if_present::<A>(
+        state.cache(),
+        &matched.cache_key,
+        CacheHitKind::Semantic {
+            similarity: matched.similarity,
+        },
+        streaming,
+        primary,
+        request_ctx,
+        plugins,
+        output_rules,
+    )
+    .await
 }
 
 async fn cache_hit_stream_response<A: FormatHandlerAdapter>(
     events: Vec<SseEvent>,
     usage: Usage,
+    kind: CacheHitKind,
     request_ctx: &mut RequestContext,
     plugins: &crate::proxy::PluginRegistry,
     primary: &ResourceEntry<Model>,
@@ -1164,9 +1388,7 @@ async fn cache_hit_stream_response<A: FormatHandlerAdapter>(
 
     let stream = futures::stream::iter(events.into_iter().map(Ok::<SseEvent, Infallible>));
     let mut response = Sse::new(stream).into_response();
-    response
-        .headers_mut()
-        .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
+    stamp_cache_hit_headers(response.headers_mut(), kind);
     plugins
         .inject_response_headers(request_ctx, response.headers_mut())
         .await;
@@ -1178,6 +1400,7 @@ async fn cache_hit_stream_response<A: FormatHandlerAdapter>(
 /// see the served request just like any other.
 async fn cache_hit_response<A: FormatHandlerAdapter>(
     hit: CachedResponse,
+    kind: CacheHitKind,
     request_ctx: &mut RequestContext,
     plugins: &crate::proxy::PluginRegistry,
     primary: &ResourceEntry<Model>,
@@ -1196,9 +1419,7 @@ async fn cache_hit_response<A: FormatHandlerAdapter>(
     plugins.post_upstream(request_ctx, &hit.usage, false).await;
 
     let mut response = Json(hit.body).into_response();
-    response
-        .headers_mut()
-        .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
+    stamp_cache_hit_headers(response.headers_mut(), kind);
     plugins
         .inject_response_headers(request_ctx, response.headers_mut())
         .await;
