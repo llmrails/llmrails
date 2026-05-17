@@ -301,40 +301,26 @@ async fn prepare_attempt_context(ctx: &mut RequestContext, model: &ResourceEntry
     crate::proxy::plugin::rate_limit::drop_attempt_state(&mut ext);
 }
 
-fn flatten_text(value: &serde_json::Value, out: &mut String) {
-    match value {
-        serde_json::Value::String(s) => {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(s);
-        }
-        serde_json::Value::Array(arr) => {
-            for v in arr {
-                flatten_text(v, out);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for v in map.values() {
-                flatten_text(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 async fn run_input_guardrails(
     request: &EmbeddingRequest,
-    rules: &[Box<dyn guardrails::Guardrail>],
+    rules: &[guardrails::BuiltRule],
 ) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
     let body = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
-    let mut text = String::new();
-    flatten_text(&body, &mut text);
-    for rule in rules {
-        match rule.evaluate(GuardrailDirection::Input, &text).await {
+    // Embeddings have no tool I/O surface — partition_scoped folds
+    // everything into `prompt`, so scope=tool_io rules see an
+    // empty string and are no-ops (which is the right behaviour
+    // for this endpoint).
+    let (prompt, tool_io) = guardrails::partition_scoped(&body);
+    let all = prompt.clone();
+    for built in rules {
+        let text = guardrails::pick_scoped_text(built.scope, &prompt, &tool_io, &all);
+        if text.is_empty() {
+            continue;
+        }
+        match built.rule.evaluate(GuardrailDirection::Input, text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
             GuardrailAction::Block(outcome) => return Some(outcome),
         }
@@ -344,16 +330,20 @@ async fn run_input_guardrails(
 
 async fn run_output_guardrails(
     response: &EmbeddingResponse,
-    rules: &[Box<dyn guardrails::Guardrail>],
+    rules: &[guardrails::BuiltRule],
 ) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
     let body = serde_json::to_value(response).unwrap_or(serde_json::Value::Null);
-    let mut text = String::new();
-    flatten_text(&body, &mut text);
-    for rule in rules {
-        match rule.evaluate(GuardrailDirection::Output, &text).await {
+    let (prompt, tool_io) = guardrails::partition_scoped(&body);
+    let all = prompt.clone();
+    for built in rules {
+        let text = guardrails::pick_scoped_text(built.scope, &prompt, &tool_io, &all);
+        if text.is_empty() {
+            continue;
+        }
+        match built.rule.evaluate(GuardrailDirection::Output, text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
             GuardrailAction::Block(outcome) => return Some(outcome),
         }

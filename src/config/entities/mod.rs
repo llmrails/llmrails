@@ -31,8 +31,8 @@ pub use pricing::{PricingOverride, PricingOverridesStore};
 pub use prompts::{Prompt, PromptVariable};
 pub use providers::Provider;
 pub use routes::{
-    CacheScope, GuardrailRule, Route, RouteAttempt, RouteCacheConfig, RouteGuardrails,
-    RouteRetryPolicy, RouteStrategy,
+    CacheScope, GuardrailContentScope, GuardrailRule, Route, RouteAttempt, RouteCacheConfig,
+    RouteGuardrails, RouteRetryPolicy, RouteStrategy, ScopedGuardrailRule,
 };
 pub use runtime::{
     CaptureSettings, LoggingSettings, ObservabilitySettings, OperationsSettings, RuntimeSettings,

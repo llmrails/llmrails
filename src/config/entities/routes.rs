@@ -210,11 +210,52 @@ fn default_ttl_seconds() -> u64 {
 pub struct RouteGuardrails {
     /// Rules applied to inbound prompts before the upstream call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub input: Vec<GuardrailRule>,
+    pub input: Vec<ScopedGuardrailRule>,
 
     /// Rules applied to outbound completions after the upstream call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub output: Vec<GuardrailRule>,
+    pub output: Vec<ScopedGuardrailRule>,
+}
+
+/// A guardrail rule together with the content slice it should be
+/// evaluated against. Lets operators run a strict prompt-injection
+/// regex against user text while letting tool-result content pass
+/// (or vice versa).
+///
+/// In etcd JSON the `scope` field sits next to the rule's existing
+/// tagged fields — there's no nesting:
+/// ```json
+/// { "kind": "regex_block", "pattern": "...", "scope": "prompt_text" }
+/// ```
+/// Omitting `scope` defaults to [`GuardrailContentScope::All`],
+/// matching the pre-3.B.1 behaviour where every rule saw the
+/// flattened union of all extractable text.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ScopedGuardrailRule {
+    #[serde(default)]
+    pub scope: GuardrailContentScope,
+    #[serde(flatten)]
+    pub rule: GuardrailRule,
+}
+
+/// Which slice of the request/response the rule should evaluate.
+/// Bedrock supports per-content-type policies natively; for other
+/// rule kinds (regex / max_tokens / pii_redact / openai_moderation)
+/// the gateway applies the same scoping by partitioning the body
+/// text before evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardrailContentScope {
+    /// Evaluate against every text-bearing field. Pre-3.B.1
+    /// behaviour; safe default.
+    #[default]
+    All,
+    /// Only user / system / assistant message text. Tool-call
+    /// arguments and tool-result content are excluded.
+    PromptText,
+    /// Only tool I/O — assistant `tool_calls` argument JSON plus
+    /// `role:"tool"` result content. Prompt text is excluded.
+    ToolIo,
 }
 
 /// A single guardrail rule. Tagged by `kind`; each kind reads

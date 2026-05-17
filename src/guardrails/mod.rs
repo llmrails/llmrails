@@ -101,56 +101,176 @@ pub trait Guardrail: std::fmt::Debug + Send + Sync {
 ///
 /// `resources` is needed by rules that delegate to a configured
 /// provider (e.g. `openai_moderation`).
+/// A built guardrail together with the content slice it should
+/// evaluate. The proxy partitions the request/response body into
+/// the relevant slice (prompt text vs tool I/O vs all) before
+/// invoking `.evaluate()` so each rule sees only what its scope
+/// declared. Pre-3.B.1 callers that passed a flat `&[GuardrailRule]`
+/// can use [`build_rules_unscoped`] for the legacy "every rule
+/// sees everything" behaviour.
+pub struct BuiltRule {
+    pub scope: crate::config::entities::GuardrailContentScope,
+    pub rule: Box<dyn Guardrail>,
+}
+
+/// Pick the text slice for `scope`. `prompt_text` and `tool_io` are
+/// the partitioned halves; `all_text` is the union the proxy assembles
+/// when scope=All. Returning `&str` (not `String`) lets the dispatch
+/// loop pick a slice without allocating.
+pub fn pick_scoped_text<'a>(
+    scope: crate::config::entities::GuardrailContentScope,
+    prompt_text: &'a str,
+    tool_io: &'a str,
+    all_text: &'a str,
+) -> &'a str {
+    use crate::config::entities::GuardrailContentScope::*;
+    match scope {
+        All => all_text,
+        PromptText => prompt_text,
+        ToolIo => tool_io,
+    }
+}
+
+/// Walk a chat-completion-shaped JSON body and partition the
+/// text-bearing fields into `(prompt_text, tool_io)`. Rules with
+/// `scope=tool_io` evaluate against the second; rules with
+/// `scope=prompt_text` against the first; rules with `scope=all`
+/// see the union (assembled separately by the caller — the helper
+/// keeps the slices distinct so callers can join only when needed).
+///
+/// `messages[*].role == "tool"` → result content lands in tool_io.
+/// `messages[*].tool_calls[*].function.arguments` → also tool_io.
+/// Everything else → prompt_text.
+///
+/// For body shapes without `messages` (embeddings, images), the
+/// helper falls back to flattening the entire body into
+/// prompt_text — there's no separate tool channel to surface there,
+/// so a `scope=tool_io` rule sees an empty string and treats the
+/// request as "nothing to evaluate."
+pub fn partition_scoped(body: &serde_json::Value) -> (String, String) {
+    let mut prompt = String::new();
+    let mut tool_io = String::new();
+    if let Some(messages) = body.get("messages").and_then(|m| m.as_array()) {
+        for msg in messages {
+            let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("");
+            let target: &mut String = if role == "tool" { &mut tool_io } else { &mut prompt };
+            if let Some(c) = msg.get("content") {
+                flatten_value(c, target);
+            }
+            if let Some(tcs) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in tcs {
+                    if let Some(args) = tc
+                        .get("function")
+                        .and_then(|f| f.get("arguments"))
+                    {
+                        flatten_value(args, &mut tool_io);
+                    }
+                }
+            }
+        }
+    }
+    if prompt.is_empty() && tool_io.is_empty() {
+        flatten_value(body, &mut prompt);
+    }
+    (prompt, tool_io)
+}
+
+/// Recursively flatten any JSON value's string leaves, separating
+/// them with newlines. Same shape as the per-handler `flatten_text`
+/// helpers that already exist; pulled up here so the dispatch
+/// partitioner can share it.
+fn flatten_value(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::String(s) => {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(s);
+        }
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                flatten_value(v, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (_, v) in map {
+                flatten_value(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn build_rules(
-    rules: &[GuardrailRule],
+    rules: &[crate::config::entities::ScopedGuardrailRule],
     resources: Option<&ResourceRegistry>,
-) -> Vec<Box<dyn Guardrail>> {
-    let mut out: Vec<Box<dyn Guardrail>> = Vec::with_capacity(rules.len());
-    for rule in rules {
-        match rule {
-            GuardrailRule::RegexBlock { pattern, reason } => match Regex::new(pattern) {
-                Ok(re) => out.push(Box::new(RegexBlockRule {
-                    regex: re,
-                    reason: reason
-                        .clone()
-                        .unwrap_or_else(|| format!("blocked by pattern /{pattern}/")),
-                })),
-                Err(err) => {
-                    log::warn!("guardrail regex_block: invalid pattern '{pattern}' skipped — {err}",)
-                }
-            },
-            GuardrailRule::PiiRedact { categories } => {
-                out.push(Box::new(PiiRedactRule::with_categories(categories)));
-            }
-            GuardrailRule::MaxTokens { max_tokens } => {
-                out.push(Box::new(MaxTokensRule {
-                    max_bytes: *max_tokens as usize,
-                }));
-            }
-            GuardrailRule::OpenAiModeration { provider_id } => {
-                let Some(reg) = resources else {
-                    log::warn!(
-                        "guardrail openai_moderation: provider_id={provider_id} skipped — no resource registry available",
-                    );
-                    continue;
-                };
-                match OpenAiModerationRule::build(provider_id, reg) {
-                    Ok(rule) => out.push(Box::new(rule)),
-                    Err(err) => log::warn!(
-                        "guardrail openai_moderation: provider_id={provider_id} skipped — {err}",
-                    ),
-                }
-            }
-            GuardrailRule::Bedrock(config) => match BedrockRule::build(config.clone()) {
-                Ok(rule) => out.push(Box::new(rule)),
-                Err(err) => log::warn!(
-                    "guardrail bedrock: identifier={} skipped — {err}",
-                    config.identifier,
-                ),
-            },
+) -> Vec<BuiltRule> {
+    let mut out: Vec<BuiltRule> = Vec::with_capacity(rules.len());
+    for scoped in rules {
+        if let Some(rule) = build_one(&scoped.rule, resources) {
+            out.push(BuiltRule {
+                scope: scoped.scope,
+                rule,
+            });
         }
     }
     out
+}
+
+/// Per-rule constructor. Returns `None` (with a logged warning) when
+/// the rule config is invalid so one bad rule doesn't break the
+/// whole policy.
+fn build_one(
+    rule: &GuardrailRule,
+    resources: Option<&ResourceRegistry>,
+) -> Option<Box<dyn Guardrail>> {
+    match rule {
+        GuardrailRule::RegexBlock { pattern, reason } => match Regex::new(pattern) {
+            Ok(re) => Some(Box::new(RegexBlockRule {
+                regex: re,
+                reason: reason
+                    .clone()
+                    .unwrap_or_else(|| format!("blocked by pattern /{pattern}/")),
+            })),
+            Err(err) => {
+                log::warn!("guardrail regex_block: invalid pattern '{pattern}' skipped — {err}");
+                None
+            }
+        },
+        GuardrailRule::PiiRedact { categories } => {
+            Some(Box::new(PiiRedactRule::with_categories(categories)))
+        }
+        GuardrailRule::MaxTokens { max_tokens } => Some(Box::new(MaxTokensRule {
+            max_bytes: *max_tokens as usize,
+        })),
+        GuardrailRule::OpenAiModeration { provider_id } => {
+            let Some(reg) = resources else {
+                log::warn!(
+                    "guardrail openai_moderation: provider_id={provider_id} skipped — no resource registry available"
+                );
+                return None;
+            };
+            match OpenAiModerationRule::build(provider_id, reg) {
+                Ok(rule) => Some(Box::new(rule)),
+                Err(err) => {
+                    log::warn!(
+                        "guardrail openai_moderation: provider_id={provider_id} skipped — {err}"
+                    );
+                    None
+                }
+            }
+        }
+        GuardrailRule::Bedrock(config) => match BedrockRule::build(config.clone()) {
+            Ok(rule) => Some(Box::new(rule)),
+            Err(err) => {
+                log::warn!(
+                    "guardrail bedrock: identifier={} skipped — {err}",
+                    config.identifier,
+                );
+                None
+            }
+        },
+    }
 }
 
 #[derive(Debug)]
@@ -402,19 +522,36 @@ fn _phantom_arc(_: Arc<u8>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::entities::{GuardrailContentScope, ScopedGuardrailRule};
+
+    /// Wrap a vec of bare `GuardrailRule`s in the `ScopedGuardrailRule`
+    /// shape so the existing test fixtures don't all have to be
+    /// rewritten. Defaults to scope=All to preserve pre-3.B.1
+    /// semantics where each rule sees the full body text.
+    fn build_for_test(
+        rules: Vec<GuardrailRule>,
+        resources: Option<&ResourceRegistry>,
+    ) -> Vec<BuiltRule> {
+        let scoped: Vec<_> = rules
+            .into_iter()
+            .map(|rule| ScopedGuardrailRule {
+                scope: GuardrailContentScope::All,
+                rule,
+            })
+            .collect();
+        build_rules(&scoped, resources)
+    }
 
     #[tokio::test]
     async fn regex_block_matches() {
-        let r = build_rules(
-            &[GuardrailRule::RegexBlock {
+        let r = build_for_test(vec![GuardrailRule::RegexBlock {
                 pattern: "secret".to_string(),
                 reason: Some("nope".to_string()),
             }],
             None,
         );
         assert_eq!(r.len(), 1);
-        match r[0]
-            .evaluate(Direction::Input, "this has secret content")
+        match r[0].rule.evaluate(Direction::Input, "this has secret content")
             .await
         {
             Action::Block(outcome) => assert_eq!(outcome.reason, "nope"),
@@ -424,23 +561,21 @@ mod tests {
 
     #[tokio::test]
     async fn regex_block_allows_when_no_match() {
-        let r = build_rules(
-            &[GuardrailRule::RegexBlock {
+        let r = build_for_test(vec![GuardrailRule::RegexBlock {
                 pattern: "secret".to_string(),
                 reason: None,
             }],
             None,
         );
         assert_eq!(
-            r[0].evaluate(Direction::Input, "innocent").await,
+            r[0].rule.evaluate(Direction::Input, "innocent").await,
             Action::Allow
         );
     }
 
     #[test]
     fn malformed_regex_skipped() {
-        let r = build_rules(
-            &[GuardrailRule::RegexBlock {
+        let r = build_for_test(vec![GuardrailRule::RegexBlock {
                 pattern: "[unclosed".to_string(),
                 reason: None,
             }],
@@ -451,9 +586,8 @@ mod tests {
 
     #[tokio::test]
     async fn pii_redact_email_default_categories() {
-        let r = build_rules(&[GuardrailRule::PiiRedact { categories: vec![] }], None);
-        match r[0]
-            .evaluate(Direction::Output, "contact me at alice@example.com please")
+        let r = build_for_test(vec![GuardrailRule::PiiRedact { categories: vec![] }], None);
+        match r[0].rule.evaluate(Direction::Output, "contact me at alice@example.com please")
             .await
         {
             Action::Mask(text) => assert!(text.contains("[REDACTED]"), "got {text:?}"),
@@ -463,36 +597,32 @@ mod tests {
 
     #[tokio::test]
     async fn pii_redact_specific_category() {
-        let r = build_rules(
-            &[GuardrailRule::PiiRedact {
+        let r = build_for_test(vec![GuardrailRule::PiiRedact {
                 categories: vec!["ssn".to_string()],
             }],
             None,
         );
-        match r[0]
-            .evaluate(Direction::Output, "Customer SSN is 123-45-6789")
+        match r[0].rule.evaluate(Direction::Output, "Customer SSN is 123-45-6789")
             .await
         {
             Action::Mask(text) => assert!(!text.contains("123-45-6789")),
             other => panic!("expected Mask, got {other:?}"),
         }
         assert_eq!(
-            r[0].evaluate(Direction::Output, "alice@example.com").await,
+            r[0].rule.evaluate(Direction::Output, "alice@example.com").await,
             Action::Allow,
         );
     }
 
     #[tokio::test]
     async fn pii_redact_credit_card() {
-        let r = build_rules(
-            &[GuardrailRule::PiiRedact {
+        let r = build_for_test(vec![GuardrailRule::PiiRedact {
                 categories: vec!["credit_card".to_string()],
             }],
             None,
         );
         let card = "4111 1111 1111 1111";
-        match r[0]
-            .evaluate(Direction::Output, &format!("card: {card}"))
+        match r[0].rule.evaluate(Direction::Output, &format!("card: {card}"))
             .await
         {
             Action::Mask(text) => assert!(!text.contains(card)),
@@ -502,27 +632,26 @@ mod tests {
 
     #[tokio::test]
     async fn max_tokens_blocks_oversized() {
-        let r = build_rules(&[GuardrailRule::MaxTokens { max_tokens: 5 }], None);
-        match r[0].evaluate(Direction::Input, "this is too long").await {
+        let r = build_for_test(vec![GuardrailRule::MaxTokens { max_tokens: 5 }], None);
+        match r[0].rule.evaluate(Direction::Input, "this is too long").await {
             Action::Block(_) => {}
             other => panic!("expected Block, got {other:?}"),
         }
-        assert_eq!(r[0].evaluate(Direction::Input, "hi").await, Action::Allow);
+        assert_eq!(r[0].rule.evaluate(Direction::Input, "hi").await, Action::Allow);
     }
 
     #[tokio::test]
     async fn pii_redact_no_match_is_allow() {
-        let r = build_rules(&[GuardrailRule::PiiRedact { categories: vec![] }], None);
+        let r = build_for_test(vec![GuardrailRule::PiiRedact { categories: vec![] }], None);
         assert_eq!(
-            r[0].evaluate(Direction::Output, "hello world").await,
+            r[0].rule.evaluate(Direction::Output, "hello world").await,
             Action::Allow
         );
     }
 
     #[test]
     fn openai_moderation_skipped_without_registry() {
-        let r = build_rules(
-            &[GuardrailRule::OpenAiModeration {
+        let r = build_for_test(vec![GuardrailRule::OpenAiModeration {
                 provider_id: "anything".to_string(),
             }],
             None,
@@ -531,5 +660,57 @@ mod tests {
             r.is_empty(),
             "openai_moderation needs the resource registry; build should skip without it",
         );
+    }
+
+    // ── scope-dispatch tests (3.B.1) ─────────────────────────────────────────
+
+    #[test]
+    fn partition_scoped_splits_messages_by_role() {
+        let body = serde_json::json!({
+            "messages": [
+                { "role": "system", "content": "You are helpful." },
+                { "role": "user", "content": "Please run the calc tool." },
+                { "role": "assistant", "content": null, "tool_calls": [
+                    { "function": { "name": "calc", "arguments": "{\"a\":1}" } }
+                ]},
+                { "role": "tool", "content": "tool result: 42" }
+            ]
+        });
+        let (prompt, tool_io) = partition_scoped(&body);
+        // system + user + assistant non-tool-call text land in
+        // prompt.
+        assert!(prompt.contains("You are helpful."));
+        assert!(prompt.contains("Please run the calc tool."));
+        // assistant's tool_calls arguments + tool-role result land
+        // in tool_io.
+        assert!(tool_io.contains("{\"a\":1}"));
+        assert!(tool_io.contains("tool result: 42"));
+        // Cross-contamination check.
+        assert!(!prompt.contains("tool result: 42"));
+        assert!(!tool_io.contains("Please run the calc tool."));
+    }
+
+    #[test]
+    fn partition_scoped_falls_back_to_full_body_for_non_chat_shapes() {
+        // Embeddings / images have no `messages` array. The helper
+        // should still surface the body's text under `prompt` so
+        // scope=All / scope=PromptText rules see something to
+        // evaluate.
+        let body = serde_json::json!({
+            "input": "embed this text",
+            "model": "text-embedding-3-small"
+        });
+        let (prompt, tool_io) = partition_scoped(&body);
+        assert!(prompt.contains("embed this text"));
+        assert!(prompt.contains("text-embedding-3-small"));
+        assert!(tool_io.is_empty(), "no tool channel for embedding shapes");
+    }
+
+    #[test]
+    fn pick_scoped_text_picks_the_right_slice() {
+        use crate::config::entities::GuardrailContentScope as S;
+        assert_eq!(pick_scoped_text(S::All, "P", "T", "PT"), "PT");
+        assert_eq!(pick_scoped_text(S::PromptText, "P", "T", "PT"), "P");
+        assert_eq!(pick_scoped_text(S::ToolIo, "P", "T", "PT"), "T");
     }
 }

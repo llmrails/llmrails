@@ -868,50 +868,32 @@ fn route_scope_to_cache_scope(scope: CacheScope) -> CacheKeyScope {
     }
 }
 
-/// Walk a serialized request and produce a single concatenated text
-/// blob to feed to the input guardrails. Coarse — any string field
-/// becomes guardrail input — but acceptable for v1 since the
-/// alternative is per-adapter content extraction. False positives
-/// on system-level strings (model name, role names) are acceptable
-/// because guardrail rules are operator-defined.
-fn flatten_text(value: &serde_json::Value, out: &mut String) {
-    match value {
-        serde_json::Value::String(s) => {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(s);
-        }
-        serde_json::Value::Array(arr) => {
-            for v in arr {
-                flatten_text(v, out);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            for v in map.values() {
-                flatten_text(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Apply input guardrails to a serialized request. Returns the
 /// block reason on the first Block; `Mask` results are ignored on
 /// input for v1 (masking the prompt would require rewriting the
 /// request payload, which we don't do until the adapter hook lands).
 async fn run_input_guardrails<R: Serialize>(
     request: &R,
-    rules: &[Box<dyn guardrails::Guardrail>],
+    rules: &[guardrails::BuiltRule],
 ) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
     let body = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
-    let mut text = String::new();
-    flatten_text(&body, &mut text);
-    for rule in rules {
-        match rule.evaluate(GuardrailDirection::Input, &text).await {
+    let (prompt, tool_io) = guardrails::partition_scoped(&body);
+    let all = if tool_io.is_empty() {
+        prompt.clone()
+    } else if prompt.is_empty() {
+        tool_io.clone()
+    } else {
+        format!("{prompt}\n{tool_io}")
+    };
+    for built in rules {
+        let text = guardrails::pick_scoped_text(built.scope, &prompt, &tool_io, &all);
+        if text.is_empty() {
+            continue;
+        }
+        match built.rule.evaluate(GuardrailDirection::Input, text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
             GuardrailAction::Block(outcome) => return Some(outcome),
         }
@@ -925,16 +907,26 @@ async fn run_input_guardrails<R: Serialize>(
 /// when per-adapter response-rewrite hooks ship.
 async fn run_output_guardrails<R: Serialize>(
     response: &R,
-    rules: &[Box<dyn guardrails::Guardrail>],
+    rules: &[guardrails::BuiltRule],
 ) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
     let body = serde_json::to_value(response).unwrap_or(serde_json::Value::Null);
-    let mut text = String::new();
-    flatten_text(&body, &mut text);
-    for rule in rules {
-        match rule.evaluate(GuardrailDirection::Output, &text).await {
+    let (prompt, tool_io) = guardrails::partition_scoped(&body);
+    let all = if tool_io.is_empty() {
+        prompt.clone()
+    } else if prompt.is_empty() {
+        tool_io.clone()
+    } else {
+        format!("{prompt}\n{tool_io}")
+    };
+    for built in rules {
+        let text = guardrails::pick_scoped_text(built.scope, &prompt, &tool_io, &all);
+        if text.is_empty() {
+            continue;
+        }
+        match built.rule.evaluate(GuardrailDirection::Output, text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
             GuardrailAction::Block(outcome) => return Some(outcome),
         }
@@ -1003,7 +995,7 @@ async fn serve_cache_hit_if_present<A: FormatHandlerAdapter>(
     primary: Option<&ResourceEntry<Model>>,
     request_ctx: &mut RequestContext,
     plugins: &crate::proxy::PluginRegistry,
-    output_rules: &[Box<dyn guardrails::Guardrail>],
+    output_rules: &[guardrails::BuiltRule],
 ) -> Result<Option<Response>, A::Error> {
     let Some(hit) = cache.lookup(key).await else {
         return Ok(None);
@@ -1088,7 +1080,7 @@ async fn cache_hit_response<A: FormatHandlerAdapter>(
     request_ctx: &mut RequestContext,
     plugins: &crate::proxy::PluginRegistry,
     primary: &ResourceEntry<Model>,
-    output_rules: &[Box<dyn guardrails::Guardrail>],
+    output_rules: &[guardrails::BuiltRule],
 ) -> Result<Response, A::Error> {
     // Use the primary attempt as the "served" model — fallbacks
     // never happen for a cache hit, so this is accurate.

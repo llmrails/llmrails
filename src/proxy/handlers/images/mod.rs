@@ -338,18 +338,22 @@ async fn prepare_attempt_context(ctx: &mut RequestContext, model: &ResourceEntry
 
 async fn run_input_guardrails(
     request: &ImageGenerationRequest,
-    rules: &[Box<dyn guardrails::Guardrail>],
+    rules: &[guardrails::BuiltRule],
 ) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
-    // Only the prompt text is meaningful for guardrails — base64
-    // images and binary payloads aren't text-classifiable here.
-    for rule in rules {
-        match rule
-            .evaluate(GuardrailDirection::Input, &request.prompt)
-            .await
-        {
+    // Image endpoints have no tool I/O. The full prompt is the
+    // only text-classifiable surface. scope=tool_io rules see an
+    // empty string and naturally no-op.
+    let prompt = request.prompt.clone();
+    let tool_io = String::new();
+    for built in rules {
+        let text = guardrails::pick_scoped_text(built.scope, &prompt, &tool_io, &prompt);
+        if text.is_empty() {
+            continue;
+        }
+        match built.rule.evaluate(GuardrailDirection::Input, text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
             GuardrailAction::Block(outcome) => return Some(outcome),
         }
@@ -359,27 +363,30 @@ async fn run_input_guardrails(
 
 async fn run_output_guardrails(
     response: &ImageGenerationResponse,
-    rules: &[Box<dyn guardrails::Guardrail>],
+    rules: &[guardrails::BuiltRule],
 ) -> Option<guardrails::BlockOutcome> {
     if rules.is_empty() {
         return None;
     }
-    // Output side checks the (optional) revised prompt the provider
-    // emitted. URLs and b64 payloads are skipped.
-    let mut text = String::new();
+    let mut prompt = String::new();
     for entry in &response.data {
         if let Some(rp) = &entry.revised_prompt {
-            if !text.is_empty() {
-                text.push('\n');
+            if !prompt.is_empty() {
+                prompt.push('\n');
             }
-            text.push_str(rp);
+            prompt.push_str(rp);
         }
     }
-    if text.is_empty() {
+    if prompt.is_empty() {
         return None;
     }
-    for rule in rules {
-        match rule.evaluate(GuardrailDirection::Output, &text).await {
+    let tool_io = String::new();
+    for built in rules {
+        let text = guardrails::pick_scoped_text(built.scope, &prompt, &tool_io, &prompt);
+        if text.is_empty() {
+            continue;
+        }
+        match built.rule.evaluate(GuardrailDirection::Output, text).await {
             GuardrailAction::Allow | GuardrailAction::Mask(_) => continue,
             GuardrailAction::Block(outcome) => return Some(outcome),
         }
