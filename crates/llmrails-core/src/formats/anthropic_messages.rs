@@ -787,8 +787,7 @@ fn openai_image_url_to_anthropic_source(url: &str) -> Result<ImageSource> {
     }
     let Some(payload) = url.strip_prefix("data:") else {
         return Err(GatewayError::Bridge(
-            "Anthropic format requires image_url to be a data:, http://, or https:// URL"
-                .into(),
+            "Anthropic format requires image_url to be a data:, http://, or https:// URL".into(),
         ));
     };
     let Some((metadata, data)) = payload.split_once(',') else {

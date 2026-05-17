@@ -169,10 +169,7 @@ pub enum AnthropicContentBlock {
 #[serde(tag = "type")]
 pub enum ImageSource {
     #[serde(rename = "base64")]
-    Base64 {
-        media_type: String,
-        data: String,
-    },
+    Base64 { media_type: String, data: String },
     #[serde(rename = "url")]
     Url { url: String },
 }
@@ -199,10 +196,7 @@ impl ImageSource {
 #[serde(tag = "type")]
 pub enum DocumentSource {
     #[serde(rename = "base64")]
-    Base64 {
-        media_type: String,
-        data: String,
-    },
+    Base64 { media_type: String, data: String },
     #[serde(rename = "url")]
     Url { url: String },
 }
