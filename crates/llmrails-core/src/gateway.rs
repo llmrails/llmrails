@@ -318,6 +318,47 @@ impl Gateway {
         transform.transform_embeddings_response(response_body)
     }
 
+    /// Convenience wrapper over [`Self::embed`] for the semantic
+    /// cache's hot path: construct a single-string embedding request,
+    /// dispatch it, and extract the first vector. Bypasses the
+    /// public `/v1/embeddings` HTTP handler entirely (so no auth
+    /// middleware, no cost-dispatch, no request_ctx recursion) but
+    /// still uses the per-provider bulkhead client + transforms
+    /// already in place for `embed()`.
+    ///
+    /// Returns the raw f32 embedding vector. Empty `data` is a
+    /// hard-fail — that shape would indicate either a provider bug
+    /// or a misconfigured model that doesn't return vectors for
+    /// this input.
+    ///
+    /// Used by the semantic cache to embed the canonical request
+    /// text. Cost attribution: callers should record the resulting
+    /// `EmbeddingUsage` against a `gateway_internal` cost class so
+    /// it doesn't double-bill against the originating principal.
+    #[fastrace::trace]
+    pub async fn embed_text(
+        &self,
+        instance: &ProviderInstance,
+        model: &str,
+        text: &str,
+    ) -> Result<Vec<f32>> {
+        let request = crate::types::embed::EmbeddingRequest {
+            input: crate::types::embed::OneOrMany::One(text.to_string()),
+            model: model.to_string(),
+            dimensions: None,
+            encoding_format: None,
+            user: None,
+        };
+        let response = self.embed(&request, instance).await?;
+        let first = response.data.into_iter().next().ok_or_else(|| {
+            GatewayError::Transform(format!(
+                "provider {} returned an empty embedding data array",
+                instance.def.name()
+            ))
+        })?;
+        Ok(first.embedding)
+    }
+
     /// Typed image-generation entry point. Same plumbing as
     /// [`Self::embed`] — provider transform → prepare → send → parse.
     #[fastrace::trace]
@@ -415,6 +456,45 @@ impl Gateway {
         let value: Value =
             serde_json::from_slice(&bytes).map_err(|e| GatewayError::Transform(e.to_string()))?;
         Ok((status, value))
+    }
+
+    /// Like [`passthrough_json`] but returns the raw response bytes.
+    /// Used by adapters that need to fetch non-JSON bodies (e.g. the
+    /// Anthropic Message Batches `results_url`, which serves JSONL).
+    #[fastrace::trace]
+    pub async fn passthrough_bytes(
+        &self,
+        instance: &ProviderInstance,
+        method: Method,
+        endpoint_path: &str,
+        body: Option<&Value>,
+    ) -> Result<(http::StatusCode, bytes::Bytes)> {
+        let base_url = instance.effective_base_url()?;
+        let url = instance
+            .def
+            .build_url_for_endpoint(base_url.as_str(), endpoint_path);
+        let headers = instance.build_headers()?;
+        let parsed_url = reqwest::Url::parse(&url).map_err(|e| {
+            GatewayError::Validation(format!(
+                "provider {} produced invalid request url {}: {}",
+                instance.def.name(),
+                url,
+                e
+            ))
+        })?;
+        let client = self.client_for(instance);
+        let mut req = client
+            .request(method, parsed_url)
+            .headers(headers)
+            .headers(fastrace_reqwest::traceparent_headers())
+            .timeout(self.config.complete_request_timeout);
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let response = req.send().await.map_err(GatewayError::Http)?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(GatewayError::Http)?;
+        Ok((status, bytes))
     }
 
     /// Multipart passthrough for a single named file blob + free-form

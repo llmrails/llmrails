@@ -30,6 +30,7 @@ use tokio::sync::{Mutex, watch};
 use super::adapter::{BatchAdapter, BatchAdapterError};
 use super::store::BatchStore;
 use super::types::{BatchJob, BatchStatus};
+use crate::files::FileStore;
 use crate::utils::metrics;
 
 /// First poll-attempt delay. Subsequent delays double until
@@ -93,6 +94,13 @@ pub struct BatchRuntime {
 struct RuntimeInner {
     store: Arc<BatchStore>,
     factory: Arc<dyn AdapterFactory>,
+    /// Optional gateway-side blob store. Set means terminal jobs that
+    /// don't carry an upstream-issued `output_file_id` (Anthropic /
+    /// Bedrock) get their results pulled via `fetch_results` and
+    /// materialised into a gateway-issued file id. `None` skips
+    /// materialisation — useful for tests and for the OpenAI
+    /// passthrough path where upstream owns the file id.
+    files: Option<Arc<dyn FileStore>>,
     handles: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     shutdown_tx: watch::Sender<bool>,
     provider_active_counts: Mutex<HashMap<String, u64>>,
@@ -100,11 +108,24 @@ struct RuntimeInner {
 
 impl BatchRuntime {
     pub fn new(store: Arc<BatchStore>, factory: Arc<dyn AdapterFactory>) -> Self {
+        Self::with_file_store(store, factory, None)
+    }
+
+    /// Construct a runtime with a gateway-side `FileStore`. Terminal
+    /// jobs whose adapter doesn't surface an upstream-issued
+    /// `output_file_id` will have their results pulled via
+    /// `fetch_results` and the parsed JSONL written into `files`.
+    pub fn with_file_store(
+        store: Arc<BatchStore>,
+        factory: Arc<dyn AdapterFactory>,
+        files: Option<Arc<dyn FileStore>>,
+    ) -> Self {
         let (shutdown_tx, _) = watch::channel(false);
         Self {
             inner: Arc::new(RuntimeInner {
                 store,
                 factory,
+                files,
                 handles: Mutex::new(HashMap::new()),
                 shutdown_tx,
                 provider_active_counts: Mutex::new(HashMap::new()),
@@ -343,6 +364,20 @@ impl BatchRuntime {
         } else {
             job.updated_at = SystemTime::now();
         }
+        // Materialise outputs for terminal jobs whose adapter doesn't
+        // surface an upstream-issued output_file_id (Anthropic /
+        // Bedrock). OpenAI passthrough leaves output_file_id set on
+        // the outcome — skip when that's already present.
+        if job.status == BatchStatus::Completed
+            && job.output_file_id.is_none()
+            && self.inner.files.is_some()
+            && let Err(e) = self.materialise_outputs(&mut job).await
+        {
+            warn!(
+                "batch poller: materialise outputs failed for {job_id}: {e:#}; \
+                 keeping job terminal without an output_file_id"
+            );
+        }
         self.inner.store.update(job.clone()).await?;
         if job.status.is_terminal() {
             self.unregister(&job_id, Some(&job)).await;
@@ -350,6 +385,71 @@ impl BatchRuntime {
         // Touch a no-op so `provider` participates in the borrow
         // hierarchy without unused-variable lint.
         let _ = provider;
+        Ok(())
+    }
+
+    /// Pull the upstream results via the adapter and write them into
+    /// the gateway's blob store, populating `job.output_file_id` and
+    /// (if present) `job.error_file_id`. Best-effort: a failure here
+    /// leaves the job in `Completed` without an output id but doesn't
+    /// poison the row.
+    async fn materialise_outputs(&self, job: &mut BatchJob) -> anyhow::Result<()> {
+        let Some(files) = self.inner.files.clone() else {
+            return Ok(());
+        };
+        let adapter =
+            self.inner.factory.create(&job.provider).map_err(|e| {
+                anyhow::anyhow!("materialise: build adapter for {}: {e}", job.provider)
+            })?;
+        let results = match adapter.fetch_results(job).await {
+            Ok(r) => r,
+            Err(BatchAdapterError::Unsupported) => return Ok(()),
+            Err(e) => return Err(anyhow::anyhow!("fetch_results: {e}")),
+        };
+        // Render outputs as JSONL — one line per BatchResultLine, in
+        // the gateway's `{custom_id, response, error?}` shape. Keeps
+        // the on-disk format consistent across adapters.
+        let mut out = Vec::new();
+        for line in &results.output {
+            let envelope = serde_json::json!({
+                "custom_id": line.custom_id,
+                "response": {
+                    "status_code": line.response_status,
+                    "body": line.response_body,
+                },
+            });
+            serde_json::to_writer(&mut out, &envelope)?;
+            out.push(b'\n');
+        }
+        if !out.is_empty() {
+            let obj = files
+                .put(
+                    format!("{}-output.jsonl", job.id),
+                    "batch_output".to_string(),
+                    bytes::Bytes::from(out),
+                    Some(job.api_key_id.clone()),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("write output blob: {e}"))?;
+            job.output_file_id = Some(obj.id);
+        }
+        if !results.errors.is_empty() {
+            let mut errs = Vec::new();
+            for e in &results.errors {
+                serde_json::to_writer(&mut errs, e)?;
+                errs.push(b'\n');
+            }
+            let obj = files
+                .put(
+                    format!("{}-errors.jsonl", job.id),
+                    "batch_output".to_string(),
+                    bytes::Bytes::from(errs),
+                    Some(job.api_key_id.clone()),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("write error blob: {e}"))?;
+            job.error_file_id = Some(obj.id);
+        }
         Ok(())
     }
 
@@ -735,6 +835,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn poll_once_continues_on_transient_with_no_reset() {
+        // Transient adapter errors must NOT mark the job failed —
+        // the poller backs off and retries on the next iteration.
+        // The PollStep returned tells the outer loop to extend the
+        // backoff (reset_attempt: false) rather than start fresh.
+        struct AlwaysTransient;
+        #[async_trait]
+        impl BatchAdapter for AlwaysTransient {
+            async fn submit(&self, _: &BatchJob) -> Result<SubmitOutcome, BatchAdapterError> {
+                Err(BatchAdapterError::Unsupported)
+            }
+            async fn poll(&self, _: &BatchJob) -> Result<PollOutcome, BatchAdapterError> {
+                Err(BatchAdapterError::Transient("503 from upstream".into()))
+            }
+            async fn cancel(&self, _: &BatchJob) -> Result<(), BatchAdapterError> {
+                Ok(())
+            }
+            async fn fetch_results(&self, _: &BatchJob) -> Result<BatchResults, BatchAdapterError> {
+                Err(BatchAdapterError::Unsupported)
+            }
+        }
+        let store = Arc::new(BatchStore::open_memory().unwrap());
+        let mut job = sample_job("job-trans");
+        job.status = BatchStatus::InProgress;
+        job.in_progress_at = Some(job.created_at);
+        store.insert(job.clone()).await.unwrap();
+        let factory = Arc::new(StaticFactory(
+            Arc::new(AlwaysTransient) as Arc<dyn BatchAdapter>
+        ));
+        let runtime = BatchRuntime::new(store.clone(), factory);
+        let step = runtime.poll_once("job-trans").await;
+        assert_eq!(
+            step,
+            PollStep::Continue {
+                reset_attempt: false
+            }
+        );
+        // Job state must be unchanged.
+        let loaded = store.get("job-trans").await.unwrap().expect("row");
+        assert_eq!(loaded.status, BatchStatus::InProgress);
+    }
+
+    #[tokio::test]
     async fn replay_pending_spawns_only_for_active_rows() {
         let store = Arc::new(BatchStore::open_memory().unwrap());
         let mut a = sample_job("a");
@@ -777,5 +920,141 @@ mod tests {
         // a + c are active; b is terminal and skipped.
         assert_eq!(spawned, 2);
         assert_eq!(runtime.active().await, 2);
+    }
+
+    #[tokio::test]
+    async fn terminal_completion_materialises_outputs_into_filestore() {
+        // Anthropic/Bedrock path: adapter returns Completed without
+        // an upstream output_file_id; the runtime calls fetch_results
+        // and writes the parsed JSONL into the FileStore.
+        use crate::batches::adapter::BatchResultLine;
+        struct ResultsAdapter;
+        #[async_trait]
+        impl BatchAdapter for ResultsAdapter {
+            async fn submit(&self, _: &BatchJob) -> Result<SubmitOutcome, BatchAdapterError> {
+                Err(BatchAdapterError::Unsupported)
+            }
+            async fn poll(&self, _: &BatchJob) -> Result<PollOutcome, BatchAdapterError> {
+                Ok(PollOutcome {
+                    status: BatchStatus::Completed,
+                    request_counts: RequestCounts {
+                        total: 2,
+                        completed: 2,
+                        failed: 0,
+                    },
+                    output_file_id: None,
+                    error_file_id: None,
+                })
+            }
+            async fn cancel(&self, _: &BatchJob) -> Result<(), BatchAdapterError> {
+                Ok(())
+            }
+            async fn fetch_results(&self, _: &BatchJob) -> Result<BatchResults, BatchAdapterError> {
+                Ok(BatchResults {
+                    output: vec![
+                        BatchResultLine {
+                            custom_id: "a".into(),
+                            response_status: 200,
+                            response_body: serde_json::json!({"choices": []}),
+                            error: None,
+                        },
+                        BatchResultLine {
+                            custom_id: "b".into(),
+                            response_status: 200,
+                            response_body: serde_json::json!({"choices": []}),
+                            error: None,
+                        },
+                    ],
+                    errors: Vec::new(),
+                })
+            }
+        }
+        let store = Arc::new(BatchStore::open_memory().unwrap());
+        let mut job = sample_job("job-mat");
+        // The state machine restricts Completed entries to Finalizing
+        // or Cancelling sources; put the row in Finalizing so the
+        // transition is legal under poll_once.
+        job.status = BatchStatus::Finalizing;
+        job.finalizing_at = Some(job.created_at);
+        store.insert(job.clone()).await.unwrap();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let files: Arc<dyn FileStore> =
+            Arc::new(crate::files::LocalFileStore::new(tmp.path()).unwrap());
+        let factory = Arc::new(StaticFactory(
+            Arc::new(ResultsAdapter) as Arc<dyn BatchAdapter>
+        ));
+        let runtime = BatchRuntime::with_file_store(store.clone(), factory, Some(files.clone()));
+
+        let step = runtime.poll_once("job-mat").await;
+        assert_eq!(step, PollStep::ExitTerminal);
+
+        let loaded = store.get("job-mat").await.unwrap().unwrap();
+        assert_eq!(loaded.status, BatchStatus::Completed);
+        let file_id = loaded
+            .output_file_id
+            .as_deref()
+            .expect("output_file_id materialised");
+        // FileStore must contain the gateway-shaped JSONL with both
+        // lines, in `{custom_id, response{status_code,body}}` form.
+        let bytes = files.content(file_id).await.unwrap();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        let mut lines = body.lines();
+        let l1: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(l1["custom_id"], "a");
+        assert_eq!(l1["response"]["status_code"], 200);
+        let l2: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(l2["custom_id"], "b");
+    }
+
+    #[tokio::test]
+    async fn terminal_completion_skips_materialisation_when_upstream_id_present() {
+        // OpenAI passthrough path: outcome already carries
+        // output_file_id (upstream-owned). The materialisation step
+        // must short-circuit so we don't double-write.
+        struct UpstreamFileAdapter;
+        #[async_trait]
+        impl BatchAdapter for UpstreamFileAdapter {
+            async fn submit(&self, _: &BatchJob) -> Result<SubmitOutcome, BatchAdapterError> {
+                Err(BatchAdapterError::Unsupported)
+            }
+            async fn poll(&self, _: &BatchJob) -> Result<PollOutcome, BatchAdapterError> {
+                Ok(PollOutcome {
+                    status: BatchStatus::Completed,
+                    request_counts: RequestCounts {
+                        total: 1,
+                        completed: 1,
+                        failed: 0,
+                    },
+                    output_file_id: Some("file-upstream-owned".into()),
+                    error_file_id: None,
+                })
+            }
+            async fn cancel(&self, _: &BatchJob) -> Result<(), BatchAdapterError> {
+                Ok(())
+            }
+            async fn fetch_results(&self, _: &BatchJob) -> Result<BatchResults, BatchAdapterError> {
+                // Should NEVER be reached on the OpenAI path.
+                panic!("fetch_results must not be called when output_file_id is upstream-supplied");
+            }
+        }
+        let store = Arc::new(BatchStore::open_memory().unwrap());
+        let mut job = sample_job("job-passthrough");
+        job.status = BatchStatus::Finalizing;
+        job.finalizing_at = Some(job.created_at);
+        store.insert(job.clone()).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let files: Arc<dyn FileStore> =
+            Arc::new(crate::files::LocalFileStore::new(tmp.path()).unwrap());
+        let factory = Arc::new(StaticFactory(
+            Arc::new(UpstreamFileAdapter) as Arc<dyn BatchAdapter>
+        ));
+        let runtime = BatchRuntime::with_file_store(store.clone(), factory, Some(files));
+        let _ = runtime.poll_once("job-passthrough").await;
+        let loaded = store.get("job-passthrough").await.unwrap().unwrap();
+        assert_eq!(
+            loaded.output_file_id.as_deref(),
+            Some("file-upstream-owned")
+        );
     }
 }

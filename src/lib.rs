@@ -360,7 +360,15 @@ pub async fn run_with_provider(
             gateway.clone(),
             resources.clone(),
         ));
-        let batch_runtime = std::sync::Arc::new(batches::BatchRuntime::new(bs, factory));
+        let batch_runtime = std::sync::Arc::new(batches::BatchRuntime::with_file_store(
+            bs,
+            factory,
+            // Materialise Anthropic/Bedrock outputs into the gateway's
+            // FileStore. OpenAI passthrough sets output_file_id from
+            // upstream and the materialisation step short-circuits
+            // when that field is already populated.
+            Some(app_state.files().clone()),
+        ));
         match batch_runtime.replay_pending().await {
             Ok(0) => log::info!("batch runtime: no in-flight jobs to replay"),
             Ok(n) => log::info!("batch runtime: replayed {n} in-flight jobs"),

@@ -36,7 +36,9 @@ use http::Method;
 use llmrails_core::provider_instance::ProviderInstance;
 use serde_json::Value;
 
-use super::adapter::{BatchAdapter, BatchAdapterError, BatchResults, PollOutcome, SubmitOutcome};
+use super::adapter::{
+    BatchAdapter, BatchAdapterError, BatchResultLine, BatchResults, PollOutcome, SubmitOutcome,
+};
 use super::types::{BatchInputError, BatchJob, BatchStatus, RequestCounts};
 use crate::gateway::Gateway;
 
@@ -170,10 +172,139 @@ impl BatchAdapter for AnthropicMessageBatchesAdapter {
         Ok(())
     }
 
-    async fn fetch_results(&self, _job: &BatchJob) -> Result<BatchResults, BatchAdapterError> {
-        // Phase 3b — fetch from `results_url` and parse JSONL.
-        Err(BatchAdapterError::Unsupported)
+    async fn fetch_results(&self, job: &BatchJob) -> Result<BatchResults, BatchAdapterError> {
+        // Anthropic publishes a `results_url` on the batch object
+        // when processing ends. The convention is a same-host path
+        // (`/v1/messages/batches/{id}/results`); we resolve the
+        // batch first to read the URL, then fetch it as JSONL.
+        let upstream_id = job
+            .upstream_id
+            .as_deref()
+            .ok_or_else(|| BatchAdapterError::Hard("fetch_results: missing upstream_id".into()))?;
+        let value = self
+            .call(
+                Method::GET,
+                &format!("/v1/messages/batches/{upstream_id}"),
+                None,
+            )
+            .await?;
+        let results_url = value
+            .get("results_url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                BatchAdapterError::Hard(format!(
+                    "fetch_results: batch {upstream_id} has no results_url; \
+                     job may not be terminal yet"
+                ))
+            })?;
+        // Strip any scheme/host prefix to feed back into
+        // passthrough_bytes which appends to the provider base url.
+        // Defensive: real responses use a same-host absolute URL.
+        let path = if let Some(rest) = results_url.split_once("://") {
+            match rest.1.find('/') {
+                Some(i) => &rest.1[i..],
+                None => "/",
+            }
+        } else {
+            results_url
+        };
+        let (status, bytes) = self
+            .gateway
+            .passthrough_bytes(&self.instance, Method::GET, path, None)
+            .await
+            .map_err(|e| BatchAdapterError::Transient(e.to_string()))?;
+        if !status.is_success() {
+            let msg = String::from_utf8_lossy(&bytes);
+            return Err(if status.is_server_error() {
+                BatchAdapterError::Transient(format!("anthropic results {status}: {msg}"))
+            } else {
+                BatchAdapterError::Hard(format!("anthropic results {status}: {msg}"))
+            });
+        }
+        parse_anthropic_results_jsonl(&bytes)
     }
+}
+
+/// Parse Anthropic's `results_url` JSONL body.
+///
+/// Each line is `{"custom_id": ..., "result": {...}}` where `result`
+/// is one of:
+/// * `{"type": "succeeded", "message": {...}}` — folded into
+///   [`BatchResultLine`] with the message body as the response.
+/// * `{"type": "errored" | "canceled" | "expired", "error": {...}}` —
+///   surfaced as a [`BatchInputError`] (Anthropic's "errored" carries
+///   `{"type": "...", "error": {...}}`).
+pub(crate) fn parse_anthropic_results_jsonl(
+    bytes: &[u8],
+) -> Result<BatchResults, BatchAdapterError> {
+    let s = std::str::from_utf8(bytes)
+        .map_err(|e| BatchAdapterError::Hard(format!("anthropic results not utf-8: {e}")))?;
+    let mut out = BatchResults::default();
+    for (line_no, line) in s.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed: Value = serde_json::from_str(trimmed).map_err(|e| {
+            BatchAdapterError::Hard(format!(
+                "anthropic results line {} not JSON: {e}",
+                line_no + 1
+            ))
+        })?;
+        let custom_id = parsed
+            .get("custom_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let result = parsed.get("result");
+        let kind = result
+            .and_then(|r| r.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match kind {
+            "succeeded" => {
+                let message = result
+                    .and_then(|r| r.get("message"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                out.output.push(BatchResultLine {
+                    custom_id,
+                    response_status: 200,
+                    response_body: message,
+                    error: None,
+                });
+            }
+            "errored" | "canceled" | "expired" => {
+                let err_obj = result.and_then(|r| r.get("error"));
+                let code = err_obj
+                    .and_then(|e| e.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(kind)
+                    .to_string();
+                let message = err_obj
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                out.errors.push(BatchInputError {
+                    code,
+                    message,
+                    param: Some(custom_id),
+                    line: Some((line_no + 1) as u64),
+                });
+            }
+            _ => {
+                // Unknown shape — fold into errors so we don't lose it.
+                out.errors.push(BatchInputError {
+                    code: "unknown_result_type".to_string(),
+                    message: trimmed.to_string(),
+                    param: Some(custom_id),
+                    line: Some((line_no + 1) as u64),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Translate an Anthropic batch status payload into the gateway's
@@ -442,5 +573,72 @@ mod tests {
         let input: &[u8] = &[0xff, 0xfe, 0xfd];
         let err = parse_jsonl_to_anthropic_requests(input).unwrap_err();
         assert!(err.to_string().contains("not utf-8"));
+    }
+
+    #[test]
+    fn parse_results_succeeded_lines() {
+        let input = br#"{"custom_id":"a","result":{"type":"succeeded","message":{"content":[{"text":"hi"}]}}}
+{"custom_id":"b","result":{"type":"succeeded","message":{"content":[{"text":"yo"}]}}}
+"#;
+        let r = parse_anthropic_results_jsonl(input).unwrap();
+        assert_eq!(r.output.len(), 2);
+        assert_eq!(r.errors.len(), 0);
+        assert_eq!(r.output[0].custom_id, "a");
+        assert_eq!(r.output[0].response_status, 200);
+        assert_eq!(r.output[0].response_body["content"][0]["text"], "hi");
+    }
+
+    #[test]
+    fn parse_results_errored_lines_collected_with_code() {
+        let input = br#"{"custom_id":"a","result":{"type":"errored","error":{"type":"invalid_request","message":"bad"}}}
+{"custom_id":"b","result":{"type":"succeeded","message":{}}}
+"#;
+        let r = parse_anthropic_results_jsonl(input).unwrap();
+        assert_eq!(r.output.len(), 1);
+        assert_eq!(r.errors.len(), 1);
+        assert_eq!(r.errors[0].code, "invalid_request");
+        assert_eq!(r.errors[0].message, "bad");
+        assert_eq!(r.errors[0].param.as_deref(), Some("a"));
+        assert_eq!(r.errors[0].line, Some(1));
+    }
+
+    #[test]
+    fn parse_results_canceled_and_expired_are_errors() {
+        let input = br#"{"custom_id":"a","result":{"type":"canceled"}}
+{"custom_id":"b","result":{"type":"expired"}}
+"#;
+        let r = parse_anthropic_results_jsonl(input).unwrap();
+        assert_eq!(r.output.len(), 0);
+        assert_eq!(r.errors.len(), 2);
+        // Code falls back to result.type when no nested error object.
+        assert_eq!(r.errors[0].code, "canceled");
+        assert_eq!(r.errors[1].code, "expired");
+    }
+
+    #[test]
+    fn parse_results_unknown_kind_falls_into_errors() {
+        // Defensive: a future result shape we haven't mapped lands
+        // in errors so the caller doesn't silently lose the record.
+        let input = br#"{"custom_id":"a","result":{"type":"future_kind"}}
+"#;
+        let r = parse_anthropic_results_jsonl(input).unwrap();
+        assert_eq!(r.errors.len(), 1);
+        assert_eq!(r.errors[0].code, "unknown_result_type");
+    }
+
+    #[test]
+    fn parse_results_skips_blank_lines() {
+        let input = br#"{"custom_id":"a","result":{"type":"succeeded","message":{}}}
+
+{"custom_id":"b","result":{"type":"succeeded","message":{}}}
+"#;
+        let r = parse_anthropic_results_jsonl(input).unwrap();
+        assert_eq!(r.output.len(), 2);
+    }
+
+    #[test]
+    fn parse_results_rejects_malformed_line() {
+        let err = parse_anthropic_results_jsonl(b"not json\n").unwrap_err();
+        assert!(err.to_string().contains("not JSON"));
     }
 }

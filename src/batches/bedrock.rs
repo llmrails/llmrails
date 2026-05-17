@@ -130,18 +130,21 @@ impl BedrockBatchAdapter {
     }
 
     fn s3_url(&self, bucket: &str, key: &str) -> Result<Url, BatchAdapterError> {
-        // Override form (tests): operator points at a path-style
-        // endpoint that already encodes the bucket
-        // (`http://localhost:9000/<bucket>`); we just append the key.
-        // Default form: virtual-hosted-style host with the key as
-        // the only path segment.
-        let base = self.config.s3_endpoint.clone().unwrap_or_else(|| {
-            format!("https://{bucket}.s3.{}.amazonaws.com", self.creds.region)
-        });
-        let url = format!(
-            "{base}/{}",
-            utf8_percent_encode(key, PATH_SEGMENT_ENCODE_SET)
-        );
+        // Two addressing styles:
+        //   * **Virtual-hosted** (default): bucket lives in the host
+        //     (`<bucket>.s3.<region>.amazonaws.com/<key>`).
+        //   * **Path-style** (operator override): bucket is the first
+        //     path segment under the endpoint
+        //     (`http://localhost:9000/<bucket>/<key>`). MinIO,
+        //     LocalStack, and S3-compatible services need this form.
+        let encoded_key = utf8_percent_encode(key, PATH_SEGMENT_ENCODE_SET).to_string();
+        let url = match self.config.s3_endpoint.as_deref() {
+            Some(endpoint) => format!("{}/{bucket}/{encoded_key}", endpoint.trim_end_matches('/')),
+            None => format!(
+                "https://{bucket}.s3.{}.amazonaws.com/{encoded_key}",
+                self.creds.region
+            ),
+        };
         Url::parse(&url)
             .map_err(|e| BatchAdapterError::Hard(format!("bedrock batch: bad s3 url: {e}")))
     }
@@ -836,6 +839,338 @@ mod tests {
         match map_bedrock_error(http::StatusCode::TOO_MANY_REQUESTS, body, "poll") {
             BatchAdapterError::Transient(_) => {}
             _ => panic!("429 must be Transient"),
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_poll_fetch_full_lifecycle_against_mock() {
+        // End-to-end exercise of the adapter against a single in-
+        // process HTTP mock that plays both the Bedrock control plane
+        // and the S3 data plane. The mock doesn't verify SigV4 — we
+        // assert the wire-level behaviour the adapter relies on:
+        // input PUT, CreateModelInvocationJob, status polling, and
+        // output GET. SigV4 itself is exercised by the guardrail
+        // adapter's dedicated unit test.
+        use std::sync::Mutex;
+
+        use axum::{
+            Json, Router,
+            extract::{Path, State},
+            http::StatusCode,
+            response::IntoResponse,
+            routing::{get, post, put},
+        };
+        use serde_json::json;
+        use tokio::net::TcpListener;
+
+        #[derive(Default)]
+        struct MockState {
+            input_objects: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+            output_objects: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+            jobs: Mutex<std::collections::HashMap<String, String>>, // job_arn → status
+            submitted_bodies: Mutex<Vec<serde_json::Value>>,
+            poll_calls: Mutex<u32>,
+        }
+
+        async fn put_object(
+            State(state): State<std::sync::Arc<MockState>>,
+            Path((bucket, key)): Path<(String, String)>,
+            body: axum::body::Bytes,
+        ) -> impl IntoResponse {
+            state
+                .input_objects
+                .lock()
+                .unwrap()
+                .insert(format!("{bucket}/{key}"), body.to_vec());
+            StatusCode::OK
+        }
+
+        async fn get_object(
+            State(state): State<std::sync::Arc<MockState>>,
+            Path((bucket, key)): Path<(String, String)>,
+        ) -> impl IntoResponse {
+            let map = state.output_objects.lock().unwrap();
+            match map.get(&format!("{bucket}/{key}")) {
+                Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        async fn create_job(
+            State(state): State<std::sync::Arc<MockState>>,
+            Json(body): Json<serde_json::Value>,
+        ) -> impl IntoResponse {
+            let job_arn = format!(
+                "arn:aws:bedrock:us-east-1:000000000000:model-invocation-job/{}",
+                uuid::Uuid::new_v4().simple()
+            );
+            state
+                .jobs
+                .lock()
+                .unwrap()
+                .insert(job_arn.clone(), "InProgress".into());
+            state.submitted_bodies.lock().unwrap().push(body);
+            (StatusCode::OK, Json(json!({ "jobArn": job_arn })))
+        }
+
+        async fn get_job(
+            State(state): State<std::sync::Arc<MockState>>,
+            Path(arn): Path<String>,
+        ) -> impl IntoResponse {
+            let polls = {
+                let mut p = state.poll_calls.lock().unwrap();
+                *p += 1;
+                *p
+            };
+            // Second poll onward: flip the status before reading so
+            // the caller sees the terminal value on the same call.
+            if polls >= 2
+                && let Some(s) = state.jobs.lock().unwrap().get_mut(&arn)
+            {
+                *s = "Completed".into();
+            }
+            let status = state
+                .jobs
+                .lock()
+                .unwrap()
+                .get(&arn)
+                .cloned()
+                .unwrap_or_else(|| "Failed".into());
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "jobArn": arn,
+                    "status": status,
+                })),
+            )
+                .into_response()
+        }
+
+        let state = std::sync::Arc::new(MockState::default());
+        // Pre-stage the output object so fetch_results has bytes.
+        // Output key matches the adapter's canonical derivation:
+        // `llmrails/batches/output/<job_id>/<input-file-name>.out`.
+        // The test fixes the job id ahead of time so we know where
+        // to plant the bytes.
+        let job_id = "llmrails-batch-mock";
+        state.output_objects.lock().unwrap().insert(
+            format!("out-bucket/llmrails/batches/output/{job_id}/{job_id}.jsonl.out"),
+            b"{\"recordId\":\"a\",\"modelOutput\":{\"content\":[{\"text\":\"ok\"}]}}\n".to_vec(),
+        );
+
+        // Single router serves both S3 (bucket as first path segment,
+        // key may contain percent-encoded slashes that decode into
+        // additional path segments) and Bedrock control endpoints.
+        // Route disambiguation: `/{bucket}/{*key}` is S3 (the
+        // `*key` wildcard captures rest-of-path so multi-segment keys
+        // work); Bedrock control routes are explicit so axum's
+        // matcher binds them before the wildcard catch-all.
+        let app = Router::new()
+            .route("/model-invocation-jobs", post(create_job))
+            .route("/model-invocation-jobs/{arn}", get(get_job))
+            .route("/{bucket}/{*key}", put(put_object).get(get_object))
+            .with_state(state.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        // Give the listener a tick to come up. axum::serve resolves
+        // its accept loop synchronously but we yield to make the
+        // first connect deterministic on a busy CI host.
+        tokio::task::yield_now().await;
+
+        let cfg = BedrockBatchConfig {
+            s3_input_bucket: "in-bucket".into(),
+            s3_output_bucket: "out-bucket".into(),
+            s3_role_arn: "arn:aws:iam::000000000000:role/bedrock".into(),
+            model_id: "anthropic.claude-3-sonnet-20240229-v1:0".into(),
+            s3_input_prefix: None,
+            s3_output_prefix: None,
+            control_endpoint: Some(format!("http://127.0.0.1:{port}")),
+            s3_endpoint: Some(format!("http://127.0.0.1:{port}")),
+        };
+        let adapter = BedrockBatchAdapter {
+            creds: AwsStaticCredentials {
+                access_key_id: "AKIAEXAMPLE".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+                region: "us-east-1".into(),
+            },
+            config: cfg,
+            http: reqwest::Client::new(),
+            input_bytes: Some(Bytes::from_static(
+                b"{\"recordId\":\"a\",\"modelInput\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}}\n",
+            )),
+        };
+
+        let mut job = sample_job_with_id(job_id);
+        // submit
+        let outcome = adapter.submit(&job).await.unwrap();
+        assert!(
+            outcome
+                .upstream_id
+                .starts_with("arn:aws:bedrock:us-east-1:000000000000:model-invocation-job/")
+        );
+        assert_eq!(outcome.status, BatchStatus::InProgress);
+        job.upstream_id = Some(outcome.upstream_id);
+
+        // Mock S3 received the input file under the derived key.
+        // Scope the lock guards in blocks so clippy's
+        // `await_holding_lock` lint doesn't trip on the awaits below
+        // — explicit drops aren't always enough to convince the lint.
+        {
+            let inputs = state.input_objects.lock().unwrap();
+            assert!(
+                inputs.contains_key(&format!("in-bucket/llmrails/batches/input/{job_id}.jsonl"))
+            );
+        }
+        {
+            let bodies = state.submitted_bodies.lock().unwrap();
+            assert_eq!(bodies.len(), 1);
+            let body = &bodies[0];
+            assert_eq!(body["modelId"], "anthropic.claude-3-sonnet-20240229-v1:0");
+            assert_eq!(
+                body["inputDataConfig"]["s3InputDataConfig"]["s3InputFormat"],
+                "JSONL"
+            );
+        }
+
+        // poll: first call returns InProgress, second returns Completed.
+        let p1 = adapter.poll(&job).await.unwrap();
+        assert_eq!(p1.status, BatchStatus::InProgress);
+        let p2 = adapter.poll(&job).await.unwrap();
+        assert_eq!(p2.status, BatchStatus::Completed);
+
+        // fetch_results: parses the staged S3 output.
+        let results = adapter.fetch_results(&job).await.unwrap();
+        assert_eq!(results.output.len(), 1);
+        assert_eq!(results.output[0].custom_id, "a");
+        assert_eq!(results.output[0].response_body["content"][0]["text"], "ok");
+    }
+
+    #[tokio::test]
+    async fn submit_propagates_s3_4xx_as_hard_error() {
+        // Mock S3 that rejects every PUT with 403 to verify the
+        // adapter classifies it correctly. Control plane never gets
+        // called because submit short-circuits on the S3 failure.
+        use axum::{Router, http::StatusCode, routing::put};
+        use tokio::net::TcpListener;
+
+        async fn forbid() -> StatusCode {
+            StatusCode::FORBIDDEN
+        }
+
+        let app = Router::new().route("/{bucket}/{*key}", put(forbid));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::task::yield_now().await;
+
+        let cfg = BedrockBatchConfig {
+            s3_input_bucket: "in".into(),
+            s3_output_bucket: "out".into(),
+            s3_role_arn: "arn".into(),
+            model_id: "m".into(),
+            s3_input_prefix: None,
+            s3_output_prefix: None,
+            control_endpoint: Some(format!("http://127.0.0.1:{port}")),
+            s3_endpoint: Some(format!("http://127.0.0.1:{port}")),
+        };
+        let adapter = BedrockBatchAdapter {
+            creds: AwsStaticCredentials {
+                access_key_id: "x".into(),
+                secret_access_key: "y".into(),
+                session_token: None,
+                region: "us-east-1".into(),
+            },
+            config: cfg,
+            http: reqwest::Client::new(),
+            input_bytes: Some(Bytes::from_static(
+                b"{\"recordId\":\"a\",\"modelInput\":{}}\n",
+            )),
+        };
+        let job = sample_job_with_id("job-z");
+        let err = adapter.submit(&job).await.unwrap_err();
+        match err {
+            BatchAdapterError::Hard(msg) => {
+                assert!(msg.contains("403"), "expected 403 in error: {msg}");
+                assert!(msg.contains("input PUT"));
+            }
+            other => panic!("expected Hard, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_5xx_is_transient() {
+        use axum::{Router, http::StatusCode, routing::get};
+        use tokio::net::TcpListener;
+        async fn bad_gateway() -> StatusCode {
+            StatusCode::BAD_GATEWAY
+        }
+        let app = Router::new().route("/model-invocation-jobs/{arn}", get(bad_gateway));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::task::yield_now().await;
+        let cfg = BedrockBatchConfig {
+            s3_input_bucket: "in".into(),
+            s3_output_bucket: "out".into(),
+            s3_role_arn: "arn".into(),
+            model_id: "m".into(),
+            s3_input_prefix: None,
+            s3_output_prefix: None,
+            control_endpoint: Some(format!("http://127.0.0.1:{port}")),
+            s3_endpoint: Some(format!("http://127.0.0.1:{port}")),
+        };
+        let adapter = BedrockBatchAdapter {
+            creds: AwsStaticCredentials {
+                access_key_id: "x".into(),
+                secret_access_key: "y".into(),
+                session_token: None,
+                region: "us-east-1".into(),
+            },
+            config: cfg,
+            http: reqwest::Client::new(),
+            input_bytes: None,
+        };
+        let mut job = sample_job_with_id("job-poll-5xx");
+        job.upstream_id =
+            Some("arn:aws:bedrock:us-east-1:000000000000:model-invocation-job/abc".into());
+        let err = adapter.poll(&job).await.unwrap_err();
+        match err {
+            BatchAdapterError::Transient(_) => {}
+            other => panic!("expected Transient, got {other:?}"),
+        }
+    }
+
+    fn sample_job_with_id(id: &str) -> BatchJob {
+        let now = SystemTime::UNIX_EPOCH;
+        BatchJob {
+            id: id.to_string(),
+            upstream_id: None,
+            provider: "bedrock".into(),
+            api_key_id: "key-1".into(),
+            endpoint: super::super::types::BatchEndpoint::ChatCompletions,
+            completion_window: super::super::types::CompletionWindow::default(),
+            input_file_id: "file-x".into(),
+            output_file_id: None,
+            error_file_id: None,
+            status: BatchStatus::Validating,
+            request_counts: RequestCounts::default(),
+            metadata: None,
+            created_at: now,
+            updated_at: now,
+            in_progress_at: None,
+            finalizing_at: None,
+            completed_at: None,
+            failed_at: None,
+            cancelling_at: None,
+            cancelled_at: None,
+            expired_at: None,
+            expires_at: now + std::time::Duration::from_secs(86_400),
+            errors: Vec::new(),
         }
     }
 

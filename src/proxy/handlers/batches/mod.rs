@@ -41,10 +41,10 @@ use serde_json::Value;
 
 use crate::{
     batches::{
-        BatchAdapter, BatchAdapterError, BatchJob, BatchStatus, CreateBatchRequest,
-        OpenAiBatchAdapter,
+        BatchAdapter, BatchAdapterError, BatchJob, BatchStatus, BedrockBatchAdapter,
+        CreateBatchRequest, OpenAiBatchAdapter,
     },
-    config::entities::{ApiKey, ResourceEntry},
+    config::entities::{ApiKey, ResourceEntry, providers::Provider},
     gateway::error::GatewayError,
     proxy::{AppState, provider::create_provider_instance},
 };
@@ -130,6 +130,18 @@ fn pick_provider_instance(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(String, ProviderInstance), BatchesError> {
+    let (provider_type, instance, _entry) = pick_provider_entry(state, headers)?;
+    Ok((provider_type, instance))
+}
+
+/// Same selection rule as [`pick_provider_instance`] but also returns
+/// the [`ResourceEntry<Provider>`] so callers needing provider-typed
+/// config (e.g. Bedrock's `BatchCapability`) can read it without a
+/// second registry lookup.
+fn pick_provider_entry(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, ProviderInstance, ResourceEntry<Provider>), BatchesError> {
     let providers = state.resources().providers.list();
     let explicit = headers.get(HEADER_PROVIDER).and_then(|v| v.to_str().ok());
     let entry = if let Some(id_or_name) = explicit {
@@ -147,7 +159,21 @@ fn pick_provider_instance(
     let provider_type = entry.provider_type().to_string();
     let instance = create_provider_instance(state.gateway().as_ref(), &entry)
         .map_err(BatchesError::Gateway)?;
-    Ok((provider_type, instance))
+    Ok((provider_type, instance, entry))
+}
+
+/// Extract Bedrock's per-provider batch config off a provider entry.
+/// Local-only because the match on `ProviderConfig` is otherwise
+/// invisible to the rest of the handler. Returns `None` for non-
+/// Bedrock providers or Bedrock providers without a `batch:` block.
+fn bedrock_batch_config_for(
+    entry: &ResourceEntry<Provider>,
+) -> Option<llmrails_core::providers::bedrock::BedrockBatchConfig> {
+    use crate::config::entities::providers::ProviderConfig;
+    match &entry.provider {
+        ProviderConfig::Bedrock(c) => c.batch.as_deref().cloned(),
+        _ => None,
+    }
 }
 
 async fn passthrough(
@@ -206,8 +232,36 @@ fn make_openai_adapter(state: &AppState, instance: ProviderInstance) -> Arc<Open
     Arc::new(OpenAiBatchAdapter::new(state.gateway(), instance))
 }
 
-fn make_adapter(state: &AppState, instance: ProviderInstance) -> Arc<dyn BatchAdapter> {
-    make_openai_adapter(state, instance) as Arc<dyn BatchAdapter>
+/// Build a poll/cancel-capable adapter for the given provider.
+/// Submission requires inline bytes for Anthropic and Bedrock — the
+/// `create` handler constructs those bytes-bearing adapters inline
+/// rather than going through this helper.
+fn make_adapter(
+    state: &AppState,
+    provider_type: &str,
+    instance: ProviderInstance,
+    entry: &ResourceEntry<Provider>,
+) -> Result<Arc<dyn BatchAdapter>, BatchesError> {
+    match provider_type {
+        "openai" => Ok(make_openai_adapter(state, instance) as Arc<dyn BatchAdapter>),
+        "anthropic" => Ok(
+            Arc::new(crate::batches::AnthropicMessageBatchesAdapter::new(
+                state.gateway(),
+                instance,
+            )) as Arc<dyn BatchAdapter>,
+        ),
+        "bedrock" => {
+            let batch_cfg = bedrock_batch_config_for(entry).ok_or_else(|| {
+                BatchesError::Adapter("bedrock provider missing `batch` config block".to_string())
+            })?;
+            let adapter = BedrockBatchAdapter::try_from_instance(&instance, batch_cfg)
+                .map_err(|e| BatchesError::Adapter(format!("bedrock adapter construction: {e}")))?;
+            Ok(Arc::new(adapter) as Arc<dyn BatchAdapter>)
+        }
+        other => Err(BatchesError::Adapter(format!(
+            "provider type {other:?} not supported for /v1/batches"
+        ))),
+    }
 }
 
 /// Metadata key the bridged input's original gateway file id is
@@ -220,7 +274,7 @@ pub async fn create(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, BatchesError> {
-    let (provider_type, instance) = pick_provider_instance(&state, &headers)?;
+    let (provider_type, instance, entry) = pick_provider_entry(&state, &headers)?;
     let Some(store) = state.batches().cloned() else {
         return passthrough(&state, &instance, Method::POST, "/v1/batches", Some(&body)).await;
     };
@@ -258,6 +312,29 @@ pub async fn create(
                 req.input_file_id.clone(),
                 Some(req.input_file_id.clone()),
                 adapter,
+            )
+        }
+        "bedrock" => {
+            // Bedrock has no upstream file API — the gateway must
+            // PUT the input JSONL to S3 itself, so we need the raw
+            // bytes from `/v1/files` exactly like Anthropic.
+            let (_filename, bytes) = bridged_input.ok_or_else(|| {
+                BatchesError::Adapter(
+                    "bedrock batches require a gateway-managed input file (the upstream stages inputs in S3); upload via /v1/files first".into(),
+                )
+            })?;
+            let batch_cfg = bedrock_batch_config_for(&entry).ok_or_else(|| {
+                BatchesError::Adapter(
+                    "bedrock provider missing `batch` config block — set `s3_input_bucket`, `s3_output_bucket`, `s3_role_arn`, and `model_id` on the provider definition".to_string(),
+                )
+            })?;
+            let adapter = BedrockBatchAdapter::try_from_instance(&instance, batch_cfg)
+                .map_err(|e| BatchesError::Adapter(format!("bedrock adapter construction: {e}")))?
+                .with_input_bytes(bytes);
+            (
+                req.input_file_id.clone(),
+                Some(req.input_file_id.clone()),
+                Arc::new(adapter) as Arc<dyn BatchAdapter>,
             )
         }
         _ => {
@@ -432,8 +509,8 @@ pub async fn cancel(
         if job.api_key_id != api_key.id {
             return Err(BatchesError::BatchForbidden(id));
         }
-        let (_, instance) = pick_provider_instance(&state, &headers)?;
-        let adapter = make_adapter(&state, instance);
+        let (provider_type, instance, entry) = pick_provider_entry(&state, &headers)?;
+        let adapter = make_adapter(&state, &provider_type, instance, &entry)?;
         match adapter.cancel(&job).await {
             Ok(()) => {}
             Err(BatchAdapterError::Hard(msg)) => return Err(BatchesError::Adapter(msg)),
