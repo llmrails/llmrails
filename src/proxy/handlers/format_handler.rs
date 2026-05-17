@@ -149,11 +149,19 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
     // keeps the adapter trait flat instead of forcing a
     // `Box<PluginRejection>` on every override.
     #[allow(clippy::result_large_err)]
-    fn resolve_prompt_ref(
-        _request: &mut Self::Request,
-        _prompts: &crate::config::entities::prompts::PromptsStore,
-    ) -> Result<Option<crate::prompts::ResolvedPrompt>, PluginRejection> {
-        Ok(None)
+    fn resolve_prompt_ref<'a>(
+        request: &'a mut Self::Request,
+        prompts: &'a crate::config::entities::prompts::PromptsStore,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Option<crate::prompts::ResolvedPrompt>, PluginRejection>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        let _ = (request, prompts);
+        Box::pin(async { Ok(None) })
     }
 
     /// Merge a list of MCP-resolved tools into the request, in the
@@ -349,7 +357,9 @@ where
     // Guardrails then evaluate the resolved content (not the raw
     // variables) and the cache key hashes the final messages, so a
     // re-issue of the same `prompt + variables` is a cache hit.
-    if let Some(resolved_prompt) = A::resolve_prompt_ref(&mut request_data, &resources.prompts)? {
+    if let Some(resolved_prompt) =
+        A::resolve_prompt_ref(&mut request_data, &resources.prompts).await?
+    {
         log::debug!(
             "resolved prompt '{}' v{} for request",
             resolved_prompt.prompt_name,

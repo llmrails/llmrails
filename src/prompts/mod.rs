@@ -179,7 +179,18 @@ pub fn render_template(
 
 /// Look the prompt up in `store`, validate the version pin if any,
 /// and render the body with the caller-supplied variables.
-pub fn resolve(
+///
+/// Version-pin behaviour:
+/// - No `version` in the [`PromptRef`] → render against the current
+///   prompt content.
+/// - `version` matches the current prompt → render against current.
+/// - `version` differs from current → fetch the past snapshot from
+///   `/prompt_versions/{id}/{N}` via [`PromptsStore::get_versioned`]
+///   (added by 3.A.3 Phase 2B). On hit, render against that past
+///   version's body and declared variables. On miss (snapshot was
+///   pruned past the retention cap, or the pinned version was
+///   never written) return [`ResolveError::VersionMismatch`].
+pub async fn resolve(
     store: &PromptsStore,
     prompt_ref: &PromptRef,
 ) -> Result<ResolvedPrompt, ResolveError> {
@@ -187,17 +198,22 @@ pub fn resolve(
     let entry = store
         .get_by_name(name)
         .ok_or_else(|| ResolveError::NotFound(name.into()))?;
-    let prompt: &Prompt = &entry;
+    let current: &Prompt = &entry;
 
-    if let Some(requested) = prompt_ref.version()
-        && requested != prompt.version
-    {
-        return Err(ResolveError::VersionMismatch {
-            prompt: prompt.name.clone(),
-            requested,
-            actual: prompt.version,
-        });
-    }
+    let requested_version = prompt_ref.version();
+    let prompt: Prompt = match requested_version {
+        Some(v) if v != current.version => match store.get_versioned(&entry.id, v).await {
+            Some(past) => past,
+            None => {
+                return Err(ResolveError::VersionMismatch {
+                    prompt: current.name.clone(),
+                    requested: v,
+                    actual: current.version,
+                });
+            }
+        },
+        _ => current.clone(),
+    };
 
     let empty = HashMap::new();
     let variables = prompt_ref.variables().unwrap_or(&empty);

@@ -60,33 +60,41 @@ impl FormatHandlerAdapter for ResponsesAdapter {
         request.model = model;
     }
 
-    fn resolve_prompt_ref(
-        request: &mut Self::Request,
-        prompts: &crate::config::entities::prompts::PromptsStore,
-    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection> {
-        // Read the gateway-only `llmrails_prompt` field. The OpenAI
-        // `prompt` field on this same request shape is reserved for
-        // OpenAI's own server-side hosted-prompts feature — we don't
-        // touch it. Strip our field whether or not we use it.
-        let Some(raw) = request.llmrails_prompt.take() else {
-            return Ok(None);
-        };
-        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw).map_err(|err| {
-            crate::proxy::plugin::PluginRejection::BadRequest(format!(
-                "invalid `llmrails_prompt` field: {err}"
-            ))
-        })?;
-        let resolved = crate::prompts::resolve(prompts, &prompt_ref)
-            .map_err(|err| crate::proxy::plugin::PluginRejection::BadRequest(err.to_string()))?;
-        // Responses API has `instructions: Option<String>` for
-        // system-level guidance. Set when absent; prepend with a
-        // \n\n separator when present so the resolved template
-        // leads (model attends to leading instructions more).
-        request.instructions = Some(match request.instructions.take() {
-            None => resolved.rendered.clone(),
-            Some(existing) => format!("{}\n\n{}", resolved.rendered, existing),
-        });
-        Ok(Some(resolved))
+    fn resolve_prompt_ref<'a>(
+        request: &'a mut Self::Request,
+        prompts: &'a crate::config::entities::prompts::PromptsStore,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Option<crate::prompts::ResolvedPrompt>,
+                        crate::proxy::plugin::PluginRejection,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let Some(raw) = request.llmrails_prompt.take() else {
+                return Ok(None);
+            };
+            let prompt_ref: crate::prompts::PromptRef =
+                serde_json::from_value(raw).map_err(|err| {
+                    crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                        "invalid `llmrails_prompt` field: {err}"
+                    ))
+                })?;
+            let resolved = crate::prompts::resolve(prompts, &prompt_ref)
+                .await
+                .map_err(|err| {
+                    crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+                })?;
+            request.instructions = Some(match request.instructions.take() {
+                None => resolved.rendered.clone(),
+                Some(existing) => format!("{}\n\n{}", resolved.rendered, existing),
+            });
+            Ok(Some(resolved))
+        })
     }
 
     fn is_streaming(request: &Self::Request) -> bool {
@@ -679,7 +687,9 @@ mod prompt_resolution_tests {
         let mut req = empty_request();
         req.llmrails_prompt = Some(json!("be-concise"));
 
-        let resolved = ResponsesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        let resolved = ResponsesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap();
         assert!(resolved.is_some());
         assert_eq!(req.instructions.as_deref(), Some("Be concise."));
         assert!(
@@ -700,7 +710,9 @@ mod prompt_resolution_tests {
         req.instructions = Some("Existing operator guidance.".into());
         req.llmrails_prompt = Some(json!("be-concise"));
 
-        ResponsesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        ResponsesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap();
         assert_eq!(
             req.instructions.as_deref(),
             Some("Be concise.\n\nExisting operator guidance.")
@@ -718,7 +730,9 @@ mod prompt_resolution_tests {
         let mut req = empty_request();
         req.llmrails_prompt = Some(json!("p"));
 
-        let err = ResponsesAdapter::resolve_prompt_ref(&mut req, &store).unwrap_err();
+        let err = ResponsesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap_err();
         assert!(matches!(err, PluginRejection::BadRequest(_)));
     }
 }

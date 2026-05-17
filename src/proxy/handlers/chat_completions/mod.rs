@@ -77,42 +77,52 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         request.model = model;
     }
 
-    fn resolve_prompt_ref(
-        request: &mut Self::Request,
-        prompts: &crate::config::entities::prompts::PromptsStore,
-    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection> {
-        // The `prompt` field isn't part of the OpenAI ChatCompletion
-        // schema, so it lands in the `extra` flatten map. Take it
-        // out so it never leaks to the upstream provider — they
-        // would reject the unknown field on strict-schema endpoints.
-        let Some(raw) = request.extra.remove("prompt") else {
-            return Ok(None);
-        };
-        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw).map_err(|err| {
-            crate::proxy::plugin::PluginRejection::BadRequest(format!(
-                "invalid `prompt` field: {err}"
-            ))
-        })?;
-        let resolved = crate::prompts::resolve(prompts, &prompt_ref)
-            .map_err(|err| crate::proxy::plugin::PluginRejection::BadRequest(err.to_string()))?;
-        // Prepend the rendered template as a `system` message. Doing
-        // it at index 0 (rather than appending) matches the
-        // conventional "system prompt first" shape that most models
-        // pay closer attention to and avoids fighting an
-        // already-present caller-supplied system message — the model
-        // sees both, with the stored prompt taking precedence by
-        // position.
-        request.messages.insert(
-            0,
-            ChatMessage {
-                role: "system".into(),
-                content: Some(MessageContent::Text(resolved.rendered.clone())),
-                name: None,
-                tool_calls: None,
-                tool_call_id: None,
-            },
-        );
-        Ok(Some(resolved))
+    fn resolve_prompt_ref<'a>(
+        request: &'a mut Self::Request,
+        prompts: &'a crate::config::entities::prompts::PromptsStore,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Option<crate::prompts::ResolvedPrompt>,
+                        crate::proxy::plugin::PluginRejection,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            // The `prompt` field isn't part of the OpenAI ChatCompletion
+            // schema, so it lands in the `extra` flatten map. Take it
+            // out so it never leaks to the upstream provider — they
+            // would reject the unknown field on strict-schema endpoints.
+            let Some(raw) = request.extra.remove("prompt") else {
+                return Ok(None);
+            };
+            let prompt_ref: crate::prompts::PromptRef =
+                serde_json::from_value(raw).map_err(|err| {
+                    crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                        "invalid `prompt` field: {err}"
+                    ))
+                })?;
+            let resolved = crate::prompts::resolve(prompts, &prompt_ref)
+                .await
+                .map_err(|err| {
+                    crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+                })?;
+            // Prepend the rendered template as a `system` message.
+            request.messages.insert(
+                0,
+                ChatMessage {
+                    role: "system".into(),
+                    content: Some(MessageContent::Text(resolved.rendered.clone())),
+                    name: None,
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+            );
+            Ok(Some(resolved))
+        })
     }
 
     fn extract_and_record_tool_calls(
@@ -495,7 +505,9 @@ mod prompt_resolution_tests {
         request.messages.push(user_msg("hi"));
         request.extra.insert("prompt".into(), json!("be-concise"));
 
-        let resolved = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        let resolved = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store)
+            .await
+            .unwrap();
         let resolved = resolved.expect("prompt should resolve");
         assert_eq!(resolved.prompt_name, "be-concise");
         assert_eq!(resolved.prompt_version, 1);
@@ -535,7 +547,9 @@ mod prompt_resolution_tests {
             }),
         );
 
-        let _ = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        let _ = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store)
+            .await
+            .unwrap();
         match request.messages[0].content.as_ref().unwrap() {
             MessageContent::Text(s) => assert_eq!(s, "Translate hello to fr"),
             other => panic!("unexpected content: {other:?}"),
@@ -553,7 +567,9 @@ mod prompt_resolution_tests {
         let mut request = ChatCompletionRequest::default();
         request.extra.insert("prompt".into(), json!("translate"));
 
-        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store)
+            .await
+            .unwrap_err();
         let PluginRejection::BadRequest(msg) = err else {
             panic!("expected BadRequest, got {err:?}");
         };
@@ -580,7 +596,9 @@ mod prompt_resolution_tests {
             .extra
             .insert("prompt".into(), json!("does-not-exist"));
 
-        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store)
+            .await
+            .unwrap_err();
         let PluginRejection::BadRequest(msg) = err else {
             panic!("expected BadRequest, got {err:?}");
         };
@@ -593,7 +611,9 @@ mod prompt_resolution_tests {
         let mut request = ChatCompletionRequest::default();
         request.messages.push(user_msg("hello"));
 
-        let resolved = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap();
+        let resolved = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store)
+            .await
+            .unwrap();
         assert!(resolved.is_none(), "absent prompt field returns None");
         // Messages untouched.
         assert_eq!(request.messages.len(), 1);
@@ -613,7 +633,9 @@ mod prompt_resolution_tests {
             .extra
             .insert("prompt".into(), json!({ "id": "p", "version": 5 }));
 
-        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store).unwrap_err();
+        let err = ChatCompletionsAdapter::resolve_prompt_ref(&mut request, &store)
+            .await
+            .unwrap_err();
         let PluginRejection::BadRequest(msg) = err else {
             panic!("expected BadRequest, got {err:?}");
         };

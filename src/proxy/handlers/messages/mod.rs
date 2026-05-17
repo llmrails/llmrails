@@ -77,48 +77,54 @@ impl FormatHandlerAdapter for MessagesAdapter {
         request.model = model;
     }
 
-    fn resolve_prompt_ref(
-        request: &mut Self::Request,
-        prompts: &crate::config::entities::prompts::PromptsStore,
-    ) -> Result<Option<crate::prompts::ResolvedPrompt>, crate::proxy::plugin::PluginRejection> {
-        // The `prompt` field is gateway-only; strip whether or not
-        // we end up using it so Anthropic's strict schema never
-        // sees it.
-        let Some(raw) = request.prompt.take() else {
-            return Ok(None);
-        };
-        let prompt_ref: crate::prompts::PromptRef = serde_json::from_value(raw).map_err(|err| {
-            crate::proxy::plugin::PluginRejection::BadRequest(format!(
-                "invalid `prompt` field: {err}"
-            ))
-        })?;
-        let resolved = crate::prompts::resolve(prompts, &prompt_ref)
-            .map_err(|err| crate::proxy::plugin::PluginRejection::BadRequest(err.to_string()))?;
-        // Anthropic's `system` lives at the top level (NOT in
-        // `messages`). When the caller already supplied a system,
-        // prepend the resolved template + a blank-line separator so
-        // both signals reach the model with the stored prompt taking
-        // precedence by position. Cache_control on a caller-supplied
-        // SystemBlock chain is preserved; we add the new content as a
-        // plain leading block.
-        request.system = Some(match request.system.take() {
-            None => SystemPrompt::Text(resolved.rendered.clone()),
-            Some(SystemPrompt::Text(existing)) => {
-                SystemPrompt::Text(format!("{}\n\n{}", resolved.rendered, existing))
-            }
-            Some(SystemPrompt::Blocks(mut blocks)) => {
-                blocks.insert(
-                    0,
-                    SystemBlock {
-                        r#type: "text".into(),
-                        text: resolved.rendered.clone(),
-                        cache_control: None,
-                    },
-                );
-                SystemPrompt::Blocks(blocks)
-            }
-        });
-        Ok(Some(resolved))
+    fn resolve_prompt_ref<'a>(
+        request: &'a mut Self::Request,
+        prompts: &'a crate::config::entities::prompts::PromptsStore,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Option<crate::prompts::ResolvedPrompt>,
+                        crate::proxy::plugin::PluginRejection,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let Some(raw) = request.prompt.take() else {
+                return Ok(None);
+            };
+            let prompt_ref: crate::prompts::PromptRef =
+                serde_json::from_value(raw).map_err(|err| {
+                    crate::proxy::plugin::PluginRejection::BadRequest(format!(
+                        "invalid `prompt` field: {err}"
+                    ))
+                })?;
+            let resolved = crate::prompts::resolve(prompts, &prompt_ref)
+                .await
+                .map_err(|err| {
+                    crate::proxy::plugin::PluginRejection::BadRequest(err.to_string())
+                })?;
+            request.system = Some(match request.system.take() {
+                None => SystemPrompt::Text(resolved.rendered.clone()),
+                Some(SystemPrompt::Text(existing)) => {
+                    SystemPrompt::Text(format!("{}\n\n{}", resolved.rendered, existing))
+                }
+                Some(SystemPrompt::Blocks(mut blocks)) => {
+                    blocks.insert(
+                        0,
+                        SystemBlock {
+                            r#type: "text".into(),
+                            text: resolved.rendered.clone(),
+                            cache_control: None,
+                        },
+                    );
+                    SystemPrompt::Blocks(blocks)
+                }
+            });
+            Ok(Some(resolved))
+        })
     }
 
     fn is_streaming(request: &Self::Request) -> bool {
@@ -668,7 +674,9 @@ mod prompt_resolution_tests {
         let mut req = empty_request();
         req.prompt = Some(json!("be-precise"));
 
-        let resolved = MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        let resolved = MessagesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap();
         assert!(resolved.is_some());
         assert!(
             matches!(req.system, Some(SystemPrompt::Text(ref s)) if s == "Be precise and quote sources.")
@@ -689,7 +697,9 @@ mod prompt_resolution_tests {
         req.system = Some(SystemPrompt::Text("Caller-supplied instructions.".into()));
         req.prompt = Some(json!("be-precise"));
 
-        MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        MessagesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap();
         let Some(SystemPrompt::Text(combined)) = req.system else {
             panic!("expected Text variant");
         };
@@ -715,7 +725,9 @@ mod prompt_resolution_tests {
         }]));
         req.prompt = Some(json!("be-precise"));
 
-        MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        MessagesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap();
         let Some(SystemPrompt::Blocks(blocks)) = req.system else {
             panic!("expected Blocks variant");
         };
@@ -735,7 +747,9 @@ mod prompt_resolution_tests {
         let mut req = empty_request();
         req.prompt = Some(json!("p"));
 
-        let err = MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap_err();
+        let err = MessagesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap_err();
         assert!(matches!(err, PluginRejection::BadRequest(_)));
     }
 
@@ -743,7 +757,9 @@ mod prompt_resolution_tests {
     async fn no_prompt_field_is_a_noop() {
         let store = store_with(json!({ "name": "x", "body": "hi" })).await;
         let mut req = empty_request();
-        let resolved = MessagesAdapter::resolve_prompt_ref(&mut req, &store).unwrap();
+        let resolved = MessagesAdapter::resolve_prompt_ref(&mut req, &store)
+            .await
+            .unwrap();
         assert!(resolved.is_none());
         assert!(req.system.is_none());
     }

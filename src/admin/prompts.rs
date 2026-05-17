@@ -172,7 +172,7 @@ pub async fn preview(
     Path(name): Path<String>,
     Json(body): Json<PreviewRequest>,
 ) -> Response {
-    match render_preview(&state.resources.prompts, name, body) {
+    match render_preview(&state.resources.prompts, name, body).await {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => err.into_response(),
     }
@@ -182,7 +182,7 @@ pub async fn preview(
 /// state, so unit tests can exercise the full happy / error
 /// matrix without spinning up a Router or constructing an
 /// [`AppState`].
-pub(super) fn render_preview(
+pub(super) async fn render_preview(
     store: &crate::config::entities::prompts::PromptsStore,
     name: String,
     body: PreviewRequest,
@@ -192,7 +192,7 @@ pub(super) fn render_preview(
         version: body.version,
         variables: body.variables,
     };
-    match resolve(store, &prompt_ref) {
+    match resolve(store, &prompt_ref).await {
         Ok(resolved) => Ok(PreviewResponse {
             rendered: resolved.rendered,
             prompt_name: resolved.prompt_name,
@@ -432,6 +432,7 @@ mod tests {
                 version: None,
             },
         )
+        .await
         .unwrap_or_else(|_| panic!("preview should succeed"));
         assert_eq!(resp.rendered, "Translate hello to fr");
         assert_eq!(resp.prompt_name, "translate");
@@ -454,6 +455,7 @@ mod tests {
                 version: None,
             },
         )
+        .await
         .expect_err("missing required variable must error");
         assert!(matches!(err, APIError::BadRequest(_)));
     }
@@ -469,6 +471,7 @@ mod tests {
                 version: None,
             },
         )
+        .await
         .expect_err("unknown prompt must error");
         assert!(matches!(err, APIError::NotFound(_)));
     }

@@ -77,6 +77,14 @@ fn validate(key: &str, value: &Prompt) -> Result<(), String> {
 #[derive(Clone)]
 pub struct PromptsStore {
     store: EntityStore<Prompt>,
+    /// Kept alongside the in-memory store so the resolver can do
+    /// pin-to-old-version reads against `/prompt_versions/{id}/{N}`
+    /// without re-plumbing the provider through every call site.
+    /// `ConfigProvider: Send + Sync` is part of the trait so the
+    /// trait object is implicitly Send + Sync — no need for the
+    /// explicit `+ Send + Sync` bound that would break method
+    /// resolution against `impl dyn ConfigProvider`.
+    provider: Arc<dyn ConfigProvider>,
 }
 
 static INDEX_FNS: &[IndexFn<Prompt>] = &[("by_name", |p: &Prompt| Some(p.name.clone()))];
@@ -84,13 +92,40 @@ static INDEX_FNS: &[IndexFn<Prompt>] = &[("by_name", |p: &Prompt| Some(p.name.cl
 impl PromptsStore {
     pub async fn new(provider: Arc<dyn ConfigProvider + Send + Sync>) -> Self {
         Self {
-            store: EntityStore::new(provider, "/prompts/", "prompts", Some(validate), INDEX_FNS)
-                .await,
+            store: EntityStore::new(
+                provider.clone(),
+                "/prompts/",
+                "prompts",
+                Some(validate),
+                INDEX_FNS,
+            )
+            .await,
+            provider,
         }
     }
 
     pub fn list(&self) -> Arc<HashMap<String, ResourceEntry<Prompt>>> {
         self.store.list()
+    }
+
+    /// Fetch a prompt at a specific past version from the
+    /// `/prompt_versions/{id}/{N}` audit trail written by the admin
+    /// PUT handler. Returns `None` when the version doesn't exist
+    /// (either it was pruned past the retention cap or the
+    /// pinned version is newer than what's stored). Errors from
+    /// the provider are logged and swallowed — the caller treats
+    /// "no result" as "version not found" so a flaky etcd doesn't
+    /// surface as a confusing 500.
+    pub async fn get_versioned(&self, id: &str, version: u64) -> Option<Prompt> {
+        let key = format!("/prompt_versions/{id}/{version}");
+        match self.provider.get::<Prompt>(&key).await {
+            Ok(Some(entry)) => Some(entry.value),
+            Ok(None) => None,
+            Err(err) => {
+                log::warn!("prompts: get_versioned({id}, {version}) failed: {err}; returning None",);
+                None
+            }
+        }
     }
 
     pub fn get_by_name(&self, name: &str) -> Option<ResourceEntry<Prompt>> {
