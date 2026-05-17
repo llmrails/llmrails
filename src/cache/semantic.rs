@@ -654,3 +654,154 @@ mod tests {
         assert_eq!(idx.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod adversarial_fixture_tests {
+    //! Structural validation for `tests/fixtures/semantic-adversarial.jsonl`.
+    //!
+    //! This is the **ship gate** for Item 2 — the fixture captures
+    //! ~50 prompt/paraphrase pairs with human-labelled hit/miss
+    //! ground truth. The live similarity-evaluation gate (<2% false
+    //! positives at threshold 0.92) requires a real embedding model
+    //! and isn't run from `cargo test` (no credentials in CI by
+    //! default). This module only enforces the file's shape so a
+    //! drift between the fixture and the schema gets caught early.
+    //!
+    //! Operators running the live gate locally:
+    //!
+    //!   export LLMRAILS_ADVERSARIAL_PROVIDER=openai
+    //!   export LLMRAILS_ADVERSARIAL_MODEL=text-embedding-3-small
+    //!   cargo run --example semantic_eval -- --threshold 0.92
+    //!
+    //! (Example tool lands separately — the fixture is the
+    //! load-bearing artefact; the runner can iterate.)
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct AdversarialPair {
+        prompt: String,
+        paraphrase: String,
+        expected: String,
+        rationale: String,
+    }
+
+    /// Total count operators expect from the fixture. Hard-pinned
+    /// so a sloppy append goes red in CI.
+    const EXPECTED_PAIRS: usize = 50;
+
+    /// Minimum count of `miss` cases. Adversarial signal comes from
+    /// these — if someone strips the harder pairs, the gate goes
+    /// soft. Pinned at 20 (the file ships with 25; this leaves room
+    /// for ~5 retirements without forcing a doc update).
+    const MIN_MISS_CASES: usize = 20;
+
+    fn load() -> Vec<AdversarialPair> {
+        let raw = include_str!("../../tests/fixtures/semantic-adversarial.jsonl");
+        raw.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str::<AdversarialPair>(l).expect("valid JSON per line"))
+            .collect()
+    }
+
+    #[test]
+    fn fixture_loads_at_expected_count() {
+        let pairs = load();
+        assert_eq!(
+            pairs.len(),
+            EXPECTED_PAIRS,
+            "tests/fixtures/semantic-adversarial.jsonl has drifted from the documented count"
+        );
+    }
+
+    #[test]
+    fn every_entry_has_non_empty_fields() {
+        for (i, p) in load().iter().enumerate() {
+            assert!(!p.prompt.is_empty(), "line {} prompt empty", i + 1);
+            assert!(!p.paraphrase.is_empty(), "line {} paraphrase empty", i + 1);
+            assert!(!p.rationale.is_empty(), "line {} rationale empty", i + 1);
+            assert!(
+                matches!(p.expected.as_str(), "hit" | "miss"),
+                "line {} expected must be 'hit' or 'miss', got '{}'",
+                i + 1,
+                p.expected,
+            );
+        }
+    }
+
+    #[test]
+    fn adversarial_balance_holds() {
+        let pairs = load();
+        let miss_count = pairs.iter().filter(|p| p.expected == "miss").count();
+        let hit_count = pairs.len() - miss_count;
+        assert!(
+            miss_count >= MIN_MISS_CASES,
+            "adversarial set has eroded — only {miss_count} miss cases (require >= {MIN_MISS_CASES})",
+        );
+        assert!(
+            hit_count >= MIN_MISS_CASES,
+            "fixture is miss-heavy — hits ({hit_count}) should roughly balance misses ({miss_count})",
+        );
+    }
+
+    #[test]
+    fn rationale_brevity_caps_at_120_chars() {
+        // The rationale is a code-review aid, not a thesis. Keep it
+        // one sentence so reviewers actually read every line on the
+        // next adversarial-set audit.
+        for (i, p) in load().iter().enumerate() {
+            assert!(
+                p.rationale.chars().count() <= 120,
+                "line {} rationale exceeds 120 chars: '{}'",
+                i + 1,
+                p.rationale,
+            );
+        }
+    }
+
+    #[test]
+    fn miss_cases_are_not_trivially_different() {
+        // A meaningful miss pair must share enough surface to be a
+        // realistic adversarial case. We check a cheap proxy: the
+        // two strings must share at least one common token.
+        // Trivially-different pairs ("hello" / "quantum mechanics")
+        // add no signal — the embedding model gets them right
+        // without thinking. The actual cosine-similarity check is
+        // out of scope for unit tests; this guards against the
+        // fixture being silently corrupted by an over-aggressive
+        // tidy-up.
+        for (i, p) in load()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.expected == "miss")
+        {
+            let prompt_tokens: std::collections::HashSet<String> = p
+                .prompt
+                .split_whitespace()
+                .map(|t| {
+                    t.to_lowercase()
+                        .trim_matches(|c: char| !c.is_alphanumeric())
+                        .to_string()
+                })
+                .filter(|t| !t.is_empty() && t.len() >= 3)
+                .collect();
+            let paraphrase_tokens: std::collections::HashSet<String> = p
+                .paraphrase
+                .split_whitespace()
+                .map(|t| {
+                    t.to_lowercase()
+                        .trim_matches(|c: char| !c.is_alphanumeric())
+                        .to_string()
+                })
+                .filter(|t| !t.is_empty() && t.len() >= 3)
+                .collect();
+            let overlap = prompt_tokens.intersection(&paraphrase_tokens).count();
+            assert!(
+                overlap >= 1,
+                "miss pair on line {} shares no significant tokens — too trivial to be adversarial: '{}' vs '{}'",
+                i + 1,
+                p.prompt,
+                p.paraphrase,
+            );
+        }
+    }
+}

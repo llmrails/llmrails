@@ -137,6 +137,11 @@ spec:
             - name: LLMRAILS_BATCH_PATH
               value: {{ .Values.batches.path | quote }}
             {{- end }}
+            {{- $cacheSemantic := default (dict) (default (dict) .Values.cache).semantic }}
+            {{- if $cacheSemantic.embedCacheCapacity }}
+            - name: LLMRAILS_SEMANTIC_EMBED_CACHE_CAPACITY
+              value: {{ $cacheSemantic.embedCacheCapacity | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

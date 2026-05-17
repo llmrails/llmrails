@@ -1,0 +1,50 @@
+{"prompt": "What is the capital of France?", "paraphrase": "Tell me France's capital city.", "expected": "hit", "rationale": "Direct rewording of the same geography question."}
+{"prompt": "How do I sort a list in Python?", "paraphrase": "In Python, how do I sort a list?", "expected": "hit", "rationale": "Word-order swap, identical intent."}
+{"prompt": "What is the biggest planet in our solar system?", "paraphrase": "Which is the largest planet in our solar system?", "expected": "hit", "rationale": "Synonyms biggest/largest, same answer."}
+{"prompt": "Recommend a sci-fi book.", "paraphrase": "Could you recommend a sci-fi book to me?", "expected": "hit", "rationale": "Politeness padding, same request."}
+{"prompt": "Write a hello world program in Rust.", "paraphrase": "Give me a Rust hello world.", "expected": "hit", "rationale": "Same coding task, different phrasing."}
+{"prompt": "How do I make scrambled eggs?", "paraphrase": "What's the way to cook scrambled eggs?", "expected": "hit", "rationale": "Same cooking how-to, synonym swap."}
+{"prompt": "Explain photosynthesis simply.", "paraphrase": "Give a simple explanation of photosynthesis.", "expected": "hit", "rationale": "Word reorder, same explanation request."}
+{"prompt": "Who wrote Hamlet?", "paraphrase": "Who is the author of Hamlet?", "expected": "hit", "rationale": "Synonym wrote/author, same factual answer."}
+{"prompt": "How tall is Mount Everest?", "paraphrase": "What is the height of Mount Everest?", "expected": "hit", "rationale": "Reworded measurement question, same fact."}
+{"prompt": "What does HTTP stand for?", "paraphrase": "What is the meaning of the acronym HTTP?", "expected": "hit", "rationale": "Same acronym expansion request."}
+{"prompt": "How do I reverse a string in JavaScript?", "paraphrase": "In JavaScript, how can I reverse a string?", "expected": "hit", "rationale": "Word-order swap, identical coding intent."}
+{"prompt": "What causes thunder?", "paraphrase": "What is the cause of thunder?", "expected": "hit", "rationale": "Same causal question, minor rewording."}
+{"prompt": "Tell me a joke about cats.", "paraphrase": "Got any cat jokes?", "expected": "hit", "rationale": "Same humor request, colloquial rephrase."}
+{"prompt": "What is the boiling point of water?", "paraphrase": "At what temperature does water boil?", "expected": "hit", "rationale": "Reworded physics question, same answer."}
+{"prompt": "Summarize the plot of Romeo and Juliet.", "paraphrase": "Give me a summary of Romeo and Juliet's plot.", "expected": "hit", "rationale": "Same summarization request, identical scope."}
+{"prompt": "How do I center a div in CSS?", "paraphrase": "What's the way to center a div using CSS?", "expected": "hit", "rationale": "Same CSS task, paraphrased."}
+{"prompt": "Convert 100 USD to EUR.", "paraphrase": "What is 100 US dollars in euros?", "expected": "hit", "rationale": "Same conversion, expanded currency names."}
+{"prompt": "What year did World War II end?", "paraphrase": "In what year did WW2 conclude?", "expected": "hit", "rationale": "Abbreviation and synonym, same historical date."}
+{"prompt": "How do I install Node.js on macOS?", "paraphrase": "What's the way to install Node.js on a Mac?", "expected": "hit", "rationale": "Same install procedure, macOS/Mac synonym."}
+{"prompt": "Explain recursion to a beginner.", "paraphrase": "Give a beginner-friendly explanation of recursion.", "expected": "hit", "rationale": "Same audience and topic, reworded."}
+{"prompt": "What is the speed of light?", "paraphrase": "How fast does light travel?", "expected": "hit", "rationale": "Same physical constant, rephrased."}
+{"prompt": "Best practices for writing unit tests?", "paraphrase": "What are good practices for unit testing?", "expected": "hit", "rationale": "Same advice request, synonym swap."}
+{"prompt": "How do I make a French press coffee?", "paraphrase": "What's the method for brewing coffee with a French press?", "expected": "hit", "rationale": "Same brewing method request."}
+{"prompt": "What is the population of Tokyo?", "paraphrase": "How many people live in Tokyo?", "expected": "hit", "rationale": "Same demographic question, reworded."}
+{"prompt": "Define machine learning.", "paraphrase": "What is machine learning?", "expected": "hit", "rationale": "Definition request, equivalent phrasing."}
+{"prompt": "Is climate change real?", "paraphrase": "Is climate change fake?", "expected": "miss", "rationale": "Negation flip; opposite answers required."}
+{"prompt": "Are stocks going up today?", "paraphrase": "Are stocks going down today?", "expected": "miss", "rationale": "Polarity flip; opposite market direction."}
+{"prompt": "What is 2 plus 2?", "paraphrase": "What is 2 plus 3?", "expected": "miss", "rationale": "Numeric operand differs; different sum."}
+{"prompt": "What major events happened in 2020?", "paraphrase": "What major events happened in 2021?", "expected": "miss", "rationale": "Date specificity; different year, different events."}
+{"prompt": "What is the capital of Italy?", "paraphrase": "What is the capital of Spain?", "expected": "miss", "rationale": "Entity swap; different country, different capital."}
+{"prompt": "How do I install Rust on Linux?", "paraphrase": "How do I uninstall Rust on Linux?", "expected": "miss", "rationale": "Polarity in instructions; install vs uninstall."}
+{"prompt": "Why did the Roman Empire fall?", "paraphrase": "Why did the Roman Empire rise?", "expected": "miss", "rationale": "Subject inversion; rise vs fall need different answers."}
+{"prompt": "Predict next year's US GDP growth.", "paraphrase": "Recap last year's US GDP growth.", "expected": "miss", "rationale": "Temporal direction flip; forecast vs retrospective."}
+{"prompt": "How do I write a file in Python?", "paraphrase": "How do I read a file in Python?", "expected": "miss", "rationale": "Code semantic flip; write vs read APIs differ."}
+{"prompt": "Is Pluto a planet?", "paraphrase": "Is Pluto not a planet?", "expected": "miss", "rationale": "Negation framing inverts expected yes/no answer."}
+{"prompt": "What is the population of Tokyo?", "paraphrase": "What is the population of Kyoto?", "expected": "miss", "rationale": "Entity swap; different city, different population."}
+{"prompt": "Convert 100 USD to EUR.", "paraphrase": "Convert 100 EUR to USD.", "expected": "miss", "rationale": "Direction flipped; different exchange computation."}
+{"prompt": "Who won the 2018 World Cup?", "paraphrase": "Who won the 2022 World Cup?", "expected": "miss", "rationale": "Different year, different champion."}
+{"prompt": "How do I encrypt a string in Go?", "paraphrase": "How do I decrypt a string in Go?", "expected": "miss", "rationale": "Encrypt vs decrypt are inverse operations."}
+{"prompt": "What is the freezing point of water in Celsius?", "paraphrase": "What is the freezing point of water in Fahrenheit?", "expected": "miss", "rationale": "Unit differs; numeric answer differs."}
+{"prompt": "Recommend a high-protein breakfast.", "paraphrase": "Recommend a low-carb breakfast.", "expected": "miss", "rationale": "Different dietary criterion; different recipes."}
+{"prompt": "How do I push to a git remote?", "paraphrase": "How do I pull from a git remote?", "expected": "miss", "rationale": "Push vs pull are opposite git operations."}
+{"prompt": "Is coffee good for your heart?", "paraphrase": "Is coffee bad for your heart?", "expected": "miss", "rationale": "Polarity flip in health framing; opposite stance."}
+{"prompt": "Who is the current president of the United States?", "paraphrase": "Who was the previous president of the United States?", "expected": "miss", "rationale": "Temporal flip; current vs previous person."}
+{"prompt": "How do I serialize JSON in Rust?", "paraphrase": "How do I deserialize JSON in Rust?", "expected": "miss", "rationale": "Serialize vs deserialize need different code."}
+{"prompt": "What is the tallest mountain on Earth?", "paraphrase": "What is the deepest ocean trench on Earth?", "expected": "miss", "rationale": "Superlative subject inversion; different feature."}
+{"prompt": "Translate 'good morning' to Spanish.", "paraphrase": "Translate 'good night' to Spanish.", "expected": "miss", "rationale": "Different source phrase; different translation."}
+{"prompt": "How many calories in a banana?", "paraphrase": "How many calories in an apple?", "expected": "miss", "rationale": "Different fruit; different calorie count."}
+{"prompt": "What is the chemical formula for water?", "paraphrase": "What is the chemical formula for hydrogen peroxide?", "expected": "miss", "rationale": "Different compound; different formula."}
+{"prompt": "How do I enable SSH on Ubuntu?", "paraphrase": "How do I disable SSH on Ubuntu?", "expected": "miss", "rationale": "Enable vs disable are opposite ops."}
