@@ -397,42 +397,70 @@ pub async fn speech(
         None
     };
 
-    if let Some(key) = cache_key.as_deref() {
-        match state.cache().lookup(key).await {
-            Some(hit) => {
-                if let Some(binary) = hit.bytes_body.as_ref() {
-                    crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
-                    if let Some(primary) = resolved.attempts.first() {
-                        prepare_attempt_context(&mut request_ctx, primary).await;
-                    }
-                    plugins
-                        .post_upstream(&mut request_ctx, &hit.usage, false)
-                        .await;
-                    let mut resp = Response::builder()
-                        .status(200)
-                        .header(CONTENT_TYPE, binary.content_type.clone())
-                        .body(Body::from(binary.bytes.clone()))
-                        .map_err(|e| {
-                            AudioError::GatewayError(GatewayError::Internal(format!(
-                                "build audio response: {e}"
-                            )))
-                        })?;
-                    resp.headers_mut()
-                        .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
-                    plugins
-                        .inject_response_headers(&mut request_ctx, resp.headers_mut())
-                        .await;
-                    return Ok(resp);
+    // Cache lookup with singleflight dedup. See format_handler /
+    // embeddings for the long-form rationale; same shape applies
+    // to /v1/audio/speech (the only audio endpoint that caches).
+    // Non-binary cache entries fall through to the upstream path
+    // and are treated as a miss for both the lookup metric and the
+    // singleflight decision.
+    use crate::cache::singleflight::{Acquired, LeaderGuard};
+    let _sf_leader_guard: Option<LeaderGuard> = if let Some(key) = cache_key.as_deref() {
+        loop {
+            if let Some(hit) = state.cache().lookup(key).await
+                && let Some(binary) = hit.bytes_body.as_ref()
+            {
+                crate::cache::record_lookup(crate::cache::CACHE_RESULT_HIT);
+                metrics::counter!(
+                    "llmrails_cache_singleflight_total",
+                    "role" => "follower_hit"
+                )
+                .increment(1);
+                if let Some(primary) = resolved.attempts.first() {
+                    prepare_attempt_context(&mut request_ctx, primary).await;
                 }
-                // Legacy/wrong-kind entry — count as miss and fall
-                // through to the live upstream path.
-                crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
+                plugins
+                    .post_upstream(&mut request_ctx, &hit.usage, false)
+                    .await;
+                let mut resp = Response::builder()
+                    .status(200)
+                    .header(CONTENT_TYPE, binary.content_type.clone())
+                    .body(Body::from(binary.bytes.clone()))
+                    .map_err(|e| {
+                        AudioError::GatewayError(GatewayError::Internal(format!(
+                            "build audio response: {e}"
+                        )))
+                    })?;
+                resp.headers_mut()
+                    .insert("x-llmrails-cache", http::HeaderValue::from_static("hit"));
+                plugins
+                    .inject_response_headers(&mut request_ctx, resp.headers_mut())
+                    .await;
+                return Ok(resp);
             }
-            None => crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS),
+            match state.singleflight().acquire(key) {
+                Acquired::Leader(guard) => {
+                    crate::cache::record_lookup(crate::cache::CACHE_RESULT_MISS);
+                    metrics::counter!(
+                        "llmrails_cache_singleflight_total",
+                        "role" => "leader"
+                    )
+                    .increment(1);
+                    break Some(guard);
+                }
+                Acquired::Follower(follower) => {
+                    metrics::counter!(
+                        "llmrails_cache_singleflight_total",
+                        "role" => "follower_wait"
+                    )
+                    .increment(1);
+                    follower.wait().await;
+                }
+            }
         }
     } else {
         crate::cache::record_lookup(crate::cache::CACHE_RESULT_SKIP);
-    }
+        None
+    };
 
     let gateway = state.gateway();
     let mut last_error: Option<AudioError> = None;
