@@ -1,14 +1,15 @@
 {{- /*
-  When `outbox.persistence.enabled` is true the workload is rendered
-  as a StatefulSet (see statefulset.yaml) so each replica owns a
-  PVC. Skip the Deployment in that mode.
+  When `outbox.persistence.enabled` OR `batches.persistence.enabled`
+  is true the workload is rendered as a StatefulSet (see
+  statefulset.yaml) so each replica owns a PVC. Skip the Deployment
+  in that mode.
 */ -}}
-{{- /* Defensive default walk so `helm upgrade --reuse-values` from a
-       chart version that pre-dates the outbox block (v0.2.x → 0.3+)
-       doesn't nil-pointer here. */ -}}
-{{- $outbox := default (dict) .Values.outbox -}}
-{{- $persistence := default (dict) $outbox.persistence -}}
-{{- if not $persistence.enabled }}
+{{- /* Defensive default walks so `helm upgrade --reuse-values` from a
+       chart version that pre-dates the outbox/batches blocks (v0.2.x
+       → 0.3+) doesn't nil-pointer here. */ -}}
+{{- $outboxPersist := default (dict) (default (dict) .Values.outbox).persistence -}}
+{{- $batchesPersist := default (dict) (default (dict) .Values.batches).persistence -}}
+{{- if not (or $outboxPersist.enabled $batchesPersist.enabled) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -128,6 +129,10 @@ spec:
             - name: LLMRAILS_OUTBOX_PATH
               value: {{ .Values.outbox.path | quote }}
             {{- end }}
+            {{- if .Values.batches.enabled }}
+            - name: LLMRAILS_BATCH_PATH
+              value: {{ .Values.batches.path | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -168,6 +173,10 @@ spec:
               # configured path.
               mountPath: {{ .Values.outbox.path | dir | quote }}
             {{- end }}
+            {{- if .Values.batches.enabled }}
+            - name: batches
+              mountPath: {{ .Values.batches.path | dir | quote }}
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -180,6 +189,12 @@ spec:
         # set `outbox.persistence.enabled=true` (switches workload
         # to StatefulSet with a PVC).
         - name: outbox
+          emptyDir: {}
+        {{- end }}
+        {{- if .Values.batches.enabled }}
+        # Same tier rationale as the outbox volume — set
+        # `batches.persistence.enabled=true` for reschedule durability.
+        - name: batches
           emptyDir: {}
         {{- end }}
       {{- with .Values.nodeSelector }}

@@ -49,6 +49,9 @@ operators must populate:
 | `outbox.enabled` | `false` | Crash-durable event delivery — bus persists each batch to a local SQLite outbox before fan-out, replays on boot. |
 | `outbox.persistence.enabled` | `false` | When true, switches the workload to **StatefulSet** with a PVC per replica so the outbox survives pod reschedule. Without it, the outbox mounts an `emptyDir` and is lost on reschedule. |
 | `outbox.path` | `/var/lib/llmrails/outbox/outbox.sqlite` | File path inside the pod. Chart mounts the parent directory as the outbox volume. |
+| `batches.enabled` | `false` | Cross-provider batch runtime — `/v1/batches` mirrors per-job state to local SQLite and a supervised poller advances each job. Default is the stateless OpenAI passthrough (no gateway-side state). |
+| `batches.persistence.enabled` | `false` | When true, switches the workload to **StatefulSet** with a per-replica PVC so batch state survives pod reschedule. Without it, the batches state mounts an `emptyDir` and is lost on reschedule. Either persistence flag (outbox or batches) triggers StatefulSet mode; enabling both yields two PVC claim templates. |
+| `batches.path` | `/var/lib/llmrails/batches/batches.sqlite` | File path inside the pod. Chart mounts the parent directory as the batches volume. |
 
 ## Secret strategies
 

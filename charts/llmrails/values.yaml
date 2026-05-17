@@ -313,6 +313,52 @@ outbox:
     accessModes:
       - ReadWriteOnce
 
+# -----------------------------------------------------------------------------
+# Cross-provider batch runtime (Tier 4 Item 1)
+# -----------------------------------------------------------------------------
+# When enabled, /v1/batches mirrors per-job state to a local SQLite
+# file and runs a supervised poller that advances each job's status
+# without waiting for the client to GET. Boot replays in-flight rows
+# from a prior process incarnation so a pod restart doesn't lose
+# tracking for jobs the upstream is still working on.
+#
+# Stateless mode (default, `batches.enabled=false`) keeps the
+# pre-Tier-4 behaviour: /v1/batches is a thin OpenAI passthrough,
+# input/output file ids are upstream-managed, and there's no
+# gateway-side persistence.
+#
+# Two persistence tiers, mirroring the outbox layout:
+#
+#   • `batches.enabled=true` + `persistence.enabled=false`
+#       Mounts an `emptyDir`. State survives container restarts within
+#       the pod, but a pod reschedule drops the SQLite file with the
+#       node. Useful for dev / single-replica deployments.
+#
+#   • `batches.enabled=true` + `persistence.enabled=true`
+#       Switches the workload from Deployment to StatefulSet and
+#       attaches a PersistentVolumeClaim via `volumeClaimTemplates`.
+#       Survives pod reschedule. The outbox and batches state share
+#       the same StatefulSet switch — enabling either flips it on.
+#       NOTE: switching `persistence.enabled` on an existing release
+#       leaves the previous workload type behind — delete it manually
+#       (`kubectl delete deploy <release>` or `kubectl delete sts
+#       <release>`) before/after `helm upgrade`.
+batches:
+  enabled: false
+  # Path inside the pod. The container mounts the batches volume here
+  # and the binary opens `<path>` directly. Distinct mount from the
+  # outbox so the two subsystems can evolve their persistence story
+  # independently.
+  path: /var/lib/llmrails/batches/batches.sqlite
+  persistence:
+    enabled: false
+    # Per-replica volume size. Each row is ~2 KiB; 1 Gi holds ~500K
+    # job rows which is well beyond any realistic workload.
+    size: 1Gi
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+
 # Free-form env passthrough. Use for OTEL_EXPORTER_OTLP_ENDPOINT and
 # friends, or any binary-recognized LLMRAILS_* flag.
 extraEnv: []

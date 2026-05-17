@@ -1,21 +1,22 @@
 {{- /*
-  Rendered only when `outbox.persistence.enabled=true`. Mirrors the
-  Deployment template but switches the workload to a StatefulSet so
-  each replica owns a PersistentVolumeClaim for the local outbox.
-  When this template renders, templates/deployment.yaml suppresses
-  itself.
+  Rendered when `outbox.persistence.enabled=true` OR
+  `batches.persistence.enabled=true`. Mirrors the Deployment template
+  but switches the workload to a StatefulSet so each replica owns its
+  own PersistentVolumeClaim for whichever local SQLite stores are
+  enabled. When this template renders, templates/deployment.yaml
+  suppresses itself.
 
-  Switching `outbox.persistence.enabled` on an existing release does
-  NOT auto-migrate the prior workload — operators must delete the
+  Switching the persistence flags on an existing release does NOT
+  auto-migrate the prior workload — operators must delete the
   obsolete Deployment / StatefulSet by hand.
 */ -}}
-{{- /* Defensive default-then-index walk so `helm upgrade --reuse-values`
-       from a chart version that pre-dates the outbox block (v0.2.x →
-       0.3+) doesn't nil-pointer on missing keys. .Values isn't a plain
-       map so `dig` rejects it. */ -}}
-{{- $outbox := default (dict) .Values.outbox -}}
-{{- $persistence := default (dict) $outbox.persistence -}}
-{{- if $persistence.enabled }}
+{{- /* Defensive default walks so `helm upgrade --reuse-values` from
+       a chart version that pre-dates the outbox/batches blocks (v0.2.x
+       → 0.3+) doesn't nil-pointer on missing keys. .Values isn't a
+       plain map so `dig` rejects it. */ -}}
+{{- $outboxPersist := default (dict) (default (dict) .Values.outbox).persistence -}}
+{{- $batchesPersist := default (dict) (default (dict) .Values.batches).persistence -}}
+{{- if or $outboxPersist.enabled $batchesPersist.enabled }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -128,8 +129,14 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- if .Values.outbox.enabled }}
             - name: LLMRAILS_OUTBOX_PATH
               value: {{ .Values.outbox.path | quote }}
+            {{- end }}
+            {{- if .Values.batches.enabled }}
+            - name: LLMRAILS_BATCH_PATH
+              value: {{ .Values.batches.path | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -161,17 +168,37 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.outbox.enabled }}
             - name: outbox
               # Mount the parent directory so the binary can create
               # the SQLite file (and its WAL/SHM siblings) at the
               # configured path.
               mountPath: {{ .Values.outbox.path | dir | quote }}
+            {{- end }}
+            {{- if .Values.batches.enabled }}
+            - name: batches
+              mountPath: {{ .Values.batches.path | dir | quote }}
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "llmrails.fullname" . }}
         - name: tmp
           emptyDir: {}
+        {{- /*
+          Subsystems enabled WITHOUT their own persistence get
+          emptyDir here — only the persistence-enabled ones use the
+          volumeClaimTemplates below. Lets operators pick PVC per
+          subsystem (e.g. persistent outbox + ephemeral batches state).
+        */ -}}
+        {{- if and .Values.outbox.enabled (not .Values.outbox.persistence.enabled) }}
+        - name: outbox
+          emptyDir: {}
+        {{- end }}
+        {{- if and .Values.batches.enabled (not .Values.batches.persistence.enabled) }}
+        - name: batches
+          emptyDir: {}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -185,6 +212,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   volumeClaimTemplates:
+    {{- if .Values.outbox.persistence.enabled }}
     - metadata:
         name: outbox
       spec:
@@ -196,4 +224,18 @@ spec:
         resources:
           requests:
             storage: {{ .Values.outbox.persistence.size | quote }}
+    {{- end }}
+    {{- if .Values.batches.persistence.enabled }}
+    - metadata:
+        name: batches
+      spec:
+        accessModes:
+          {{- toYaml .Values.batches.persistence.accessModes | nindent 10 }}
+        {{- if .Values.batches.persistence.storageClass }}
+        storageClassName: {{ .Values.batches.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.batches.persistence.size | quote }}
+    {{- end }}
 {{- end }}
