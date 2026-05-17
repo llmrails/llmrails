@@ -209,6 +209,68 @@ impl FormatHandlerAdapter for ResponsesAdapter {
         request.input = ResponsesInput::Items(items);
     }
 
+    fn canonical_text(request: &Self::Request) -> Option<String> {
+        if request.tools.as_ref().is_some_and(|t| !t.is_empty()) {
+            return None;
+        }
+        let mut buf = String::new();
+        // `instructions` is the equivalent of a system message on
+        // this surface — weight it like the messages adapter does.
+        if let Some(s) = request.instructions.as_ref() {
+            buf.push_str(s);
+        }
+        match &request.input {
+            llmrails_core::types::openai::responses::ResponsesInput::Text(s) => {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(s);
+            }
+            llmrails_core::types::openai::responses::ResponsesInput::Items(items) => {
+                for item in items {
+                    if let llmrails_core::types::openai::responses::ResponsesInputItem::Message {
+                        role,
+                        content,
+                    } = item
+                    {
+                        if role != "user" && role != "system" {
+                            continue;
+                        }
+                        match content {
+                            llmrails_core::types::openai::responses::ResponsesContent::Text(s) => {
+                                if !buf.is_empty() {
+                                    buf.push('\n');
+                                }
+                                buf.push_str(s);
+                            }
+                            llmrails_core::types::openai::responses::ResponsesContent::Parts(
+                                parts,
+                            ) => {
+                                for part in parts {
+                                    if let llmrails_core::types::openai::responses::ResponsesContentPart::InputText { text } = part {
+                                        if !buf.is_empty() {
+                                            buf.push('\n');
+                                        }
+                                        buf.push_str(text);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // FunctionCallOutput items skipped: tool-result
+                    // content is orthogonal to natural-language
+                    // paraphrase, matching the chat-completions
+                    // skip-tool-messages rule.
+                }
+            }
+        }
+        if buf.is_empty() {
+            None
+        } else {
+            Some(crate::cache::truncate_canonical(&buf))
+        }
+    }
+
     fn request_span_properties(
         request: &Self::Request,
         provider: &dyn ProviderCapabilities,
@@ -777,7 +839,6 @@ mod streaming_gating_tests {
     //! and non-text frames are skipped.
 
     use super::*;
-    use crate::proxy::handlers::format_handler::FormatHandlerAdapter;
 
     #[test]
     fn chunk_text_extracts_output_text_delta() {
@@ -824,5 +885,102 @@ mod streaming_gating_tests {
         assert!(s.contains("error"));
         assert!(s.contains("topic blocked"));
         assert!(s.contains("guardrail_violation"));
+    }
+}
+
+#[cfg(test)]
+mod canonical_text_tests {
+    use llmrails_core::types::openai::responses::ResponsesApiRequest;
+    use serde_json::json;
+
+    use super::*;
+    use crate::proxy::handlers::format_handler::FormatHandlerAdapter;
+
+    fn req_from(value: serde_json::Value) -> ResponsesApiRequest {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn text_input_returned_with_instructions_prefix() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "input": "What is 2+2?",
+            "instructions": "Be terse."
+        }));
+        let txt = ResponsesAdapter::canonical_text(&r).unwrap();
+        assert!(txt.starts_with("Be terse."));
+        assert!(txt.contains("What is 2+2?"));
+    }
+
+    #[test]
+    fn items_extract_input_text_only_drops_image_and_function_output() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "describe"},
+                        {"type": "input_image", "image_url": "https://example.invalid/cat.png"}
+                    ]
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "{\"result\":42}"
+                }
+            ]
+        }));
+        let txt = ResponsesAdapter::canonical_text(&r).unwrap();
+        assert!(txt.contains("describe"));
+        assert!(!txt.contains("example.invalid"));
+        assert!(!txt.contains("call_1"));
+        assert!(!txt.contains("42"));
+    }
+
+    #[test]
+    fn skips_assistant_role_in_items() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "U"}]
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "input_text", "text": "A"}]
+                }
+            ]
+        }));
+        let txt = ResponsesAdapter::canonical_text(&r).unwrap();
+        assert!(txt.contains("U"));
+        assert!(!txt.contains('A'));
+    }
+
+    #[test]
+    fn skips_semantic_when_tools_present() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "input": "go",
+            "tools": [{"type": "function", "name": "f", "parameters": {}}]
+        }));
+        assert!(ResponsesAdapter::canonical_text(&r).is_none());
+    }
+
+    #[test]
+    fn empty_returns_none_when_no_instructions_and_only_assistant() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "input": [{
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "input_text", "text": "A"}]
+            }]
+        }));
+        assert!(ResponsesAdapter::canonical_text(&r).is_none());
     }
 }

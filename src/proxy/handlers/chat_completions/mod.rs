@@ -162,6 +162,52 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         true
     }
 
+    fn canonical_text(request: &Self::Request) -> Option<String> {
+        // Skip when the caller is doing tool-calling: the args part
+        // of a tool request is orthogonal to natural-language
+        // paraphrase, so embedding the prose would silently hit
+        // wrong-tool-args responses.
+        if request.tools.as_ref().is_some_and(|t| !t.is_empty()) {
+            return None;
+        }
+        let mut buf = String::new();
+        for msg in &request.messages {
+            // Only the conversational roles contribute. `tool` /
+            // `function` messages carry call results that aren't
+            // semantically meaningful for cache-key matching.
+            if msg.role != "user" && msg.role != "system" {
+                continue;
+            }
+            match msg.content.as_ref() {
+                Some(llmrails_core::types::openai::MessageContent::Text(s)) => {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(s);
+                }
+                Some(llmrails_core::types::openai::MessageContent::Parts(parts)) => {
+                    for part in parts {
+                        if let llmrails_core::types::openai::ContentPart::Text { text } = part {
+                            if !buf.is_empty() {
+                                buf.push('\n');
+                            }
+                            buf.push_str(text);
+                        }
+                        // ImageUrl parts are dropped: image embeddings
+                        // would need a separate multimodal embedding
+                        // model; phase-1 semantic cache is text-only.
+                    }
+                }
+                None => {}
+            }
+        }
+        if buf.is_empty() {
+            None
+        } else {
+            Some(crate::cache::truncate_canonical(&buf))
+        }
+    }
+
     fn finished_with_tool_calls(collector: &Self::Collector) -> bool {
         collector.finished_with_tool_calls()
     }
@@ -747,5 +793,103 @@ mod streaming_gating_tests {
         assert!(s.contains("guardrail_violation"));
         assert!(s.contains("topic blocked"));
         assert!(s.contains("invalid_request_error"));
+    }
+}
+
+#[cfg(test)]
+mod canonical_text_tests {
+    use llmrails_core::types::openai::{
+        ChatCompletionRequest, ChatMessage, ContentPart, ImageUrl, MessageContent,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::proxy::handlers::format_handler::FormatHandlerAdapter;
+
+    fn req_from(value: serde_json::Value) -> ChatCompletionRequest {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn concatenates_user_and_system_text() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "You are helpful."},
+                {"role": "user", "content": "What is the capital of France?"}
+            ]
+        }));
+        let txt = ChatCompletionsAdapter::canonical_text(&r).expect("expected text");
+        assert!(txt.contains("You are helpful."));
+        assert!(txt.contains("What is the capital of France?"));
+    }
+
+    #[test]
+    fn skips_assistant_and_tool_messages() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": "U"},
+                {"role": "assistant", "content": "A"},
+                {"role": "tool", "content": "T", "tool_call_id": "x"}
+            ]
+        }));
+        let txt = ChatCompletionsAdapter::canonical_text(&r).unwrap();
+        assert!(txt.contains("S"));
+        assert!(txt.contains("U"));
+        assert!(!txt.contains('A'), "assistant content should be excluded");
+        assert!(!txt.contains('T'), "tool content should be excluded");
+    }
+
+    #[test]
+    fn parts_extract_only_text_drops_image() {
+        // JSON construction — the structs don't derive Default, so a
+        // plain literal would touch every field. Serde keeps it terse
+        // and exercises the same parser the real handler uses.
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe this"},
+                    {"type": "image_url", "image_url": {"url": "https://example.invalid/cat.png"}}
+                ]
+            }]
+        }));
+        let txt = ChatCompletionsAdapter::canonical_text(&r).unwrap();
+        assert_eq!(txt, "describe this");
+        // Touch the imported types so the unused-import lint stays
+        // quiet on the JSON-only test path.
+        let _ = (
+            std::mem::size_of::<ChatMessage>(),
+            std::mem::size_of::<ContentPart>(),
+            std::mem::size_of::<ImageUrl>(),
+            std::mem::size_of::<MessageContent>(),
+        );
+    }
+
+    #[test]
+    fn skips_semantic_when_tools_present() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": "use a tool"}],
+            "tools": [{
+                "type": "function",
+                "function": {"name": "get_weather", "parameters": {}}
+            }]
+        }));
+        // Tools => skip semantic entirely.
+        assert!(ChatCompletionsAdapter::canonical_text(&r).is_none());
+    }
+
+    #[test]
+    fn empty_returns_none() {
+        let r = req_from(json!({
+            "model": "gpt-4o",
+            "messages": [{"role": "assistant", "content": "only assistant"}]
+        }));
+        // No user/system content -> no canonical text.
+        assert!(ChatCompletionsAdapter::canonical_text(&r).is_none());
     }
 }

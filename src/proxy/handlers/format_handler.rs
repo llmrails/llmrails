@@ -210,6 +210,27 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
         false
     }
 
+    /// Canonical request text for the semantic cache (Tier 4 Item 2).
+    ///
+    /// Returns the natural-language portion of the request that an
+    /// embedding model should map to a vector — typically user + system
+    /// message text, concatenated in encounter order, truncated to
+    /// `crate::cache::SEMANTIC_TRUNCATE_CHARS`.
+    ///
+    /// Returning `None` signals "skip the semantic step for this
+    /// request." Adapters return `None` when:
+    /// * The request carries a `tools` field (tool args are orthogonal
+    ///   to natural-language paraphrase).
+    /// * No meaningful natural-language portion exists (e.g. an
+    ///   image-only or document-only request).
+    ///
+    /// Default: `None`. Adapters that haven't been ported to semantic
+    /// caching just skip — behaviour identical to pre-Item-2 releases.
+    #[allow(dead_code)] // wired in P3c (handler integration)
+    fn canonical_text(_request: &Self::Request) -> Option<String> {
+        None
+    }
+
     /// True when the streaming collector saw a complete `tool_calls`
     /// turn (finish_reason="tool_calls" + at least one assembled
     /// call). Drives the loop's "iterate or end" decision. Default

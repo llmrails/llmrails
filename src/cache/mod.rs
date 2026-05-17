@@ -24,10 +24,12 @@ use std::{
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
+pub mod canonical;
 pub mod embed;
 pub mod semantic;
 pub mod singleflight;
 
+pub use canonical::{TRUNCATE_CHARS as SEMANTIC_TRUNCATE_CHARS, truncate as truncate_canonical};
 pub use embed::{DEFAULT_EMBED_CACHE_CAPACITY, EmbedAttempt, EmbedCache, EmbedSkipped};
 pub use semantic::{
     DimMismatch, Entry as SemanticEntry, LookupResult as SemanticLookup, Match as SemanticMatch,
