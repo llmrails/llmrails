@@ -172,6 +172,7 @@ pub(crate) fn parse_anthropic_sse_to_openai(
             }
             AnthropicContentBlock::Text { .. }
             | AnthropicContentBlock::Image { .. }
+            | AnthropicContentBlock::Document { .. }
             | AnthropicContentBlock::ToolResult { .. } => Ok(vec![]),
         },
         AnthropicStreamEvent::ContentBlockDelta { index, delta } => match delta {
@@ -500,12 +501,25 @@ fn anthropic_blocks_to_openai_message(
             }
             AnthropicContentBlock::Image { source, .. } => {
                 has_non_text_part = true;
-                rich_parts.push(ContentPart::ImageUrl {
-                    image_url: ImageUrl {
-                        url: format!("data:{};base64,{}", source.media_type, source.data),
+                let image_url = match source {
+                    ImageSource::Base64 { media_type, data } => ImageUrl {
+                        url: format!("data:{media_type};base64,{data}"),
                         detail: None,
                     },
-                });
+                    ImageSource::Url { url } => ImageUrl {
+                        url: url.clone(),
+                        detail: None,
+                    },
+                };
+                rich_parts.push(ContentPart::ImageUrl { image_url });
+            }
+            AnthropicContentBlock::Document { .. } => {
+                // Anthropic Document blocks have no OpenAI hub
+                // equivalent today — drop quietly so a Document-
+                // bearing response doesn't break hub-to-OpenAI
+                // bridging. A future iteration can extend OpenAI's
+                // ContentPart with a document variant.
+                has_non_text_part = true;
             }
             AnthropicContentBlock::ToolUse {
                 id, name, input, ..
@@ -712,9 +726,18 @@ fn initial_tool_arguments(input: &Value) -> Result<Option<String>> {
 }
 
 fn image_url_to_source(url: &str) -> Result<ImageSource> {
+    // Pass external URLs straight through — Anthropic fetches them
+    // server-side and supports the `{type:"url", url:...}` shape.
+    // The handler is responsible for SSRF policy (Phase 0
+    // `RouteMultimodal::allow_external_urls`); by the time we get
+    // here the policy check has passed.
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return Ok(ImageSource::Url { url: url.into() });
+    }
     let Some(payload) = url.strip_prefix("data:") else {
         return Err(GatewayError::Bridge(
-            "Anthropic provider only supports image_url data URLs for image content".into(),
+            "Anthropic provider only supports image_url data URLs or http(s)://-prefixed URLs"
+                .into(),
         ));
     };
     let Some((metadata, data)) = payload.split_once(',') else {
@@ -727,9 +750,7 @@ fn image_url_to_source(url: &str) -> Result<ImageSource> {
             "Anthropic image content requires base64 data URLs".into(),
         ));
     };
-
-    Ok(ImageSource {
-        r#type: "base64".into(),
+    Ok(ImageSource::Base64 {
         media_type: media_type.into(),
         data: data.into(),
     })

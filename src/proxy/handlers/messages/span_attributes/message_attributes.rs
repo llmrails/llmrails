@@ -79,10 +79,11 @@ pub(super) fn message_view_from_blocks(
 }
 
 pub(super) fn image_source_to_data_url(source: &ImageSource) -> String {
-    if source.r#type == "base64" {
-        format!("data:{};base64,{}", source.media_type, source.data)
-    } else {
-        source.data.clone()
+    match source {
+        ImageSource::Base64 { media_type, data } => {
+            format!("data:{media_type};base64,{data}")
+        }
+        ImageSource::Url { url } => url.clone(),
     }
 }
 
@@ -149,6 +150,7 @@ fn user_message_views_from_blocks(blocks: &[AnthropicContentBlock]) -> Vec<Messa
         match block {
             AnthropicContentBlock::Text { .. }
             | AnthropicContentBlock::Image { .. }
+            | AnthropicContentBlock::Document { .. }
             | AnthropicContentBlock::ToolUse { .. } => pending_blocks.push(block.clone()),
             AnthropicContentBlock::ToolResult {
                 tool_use_id,
@@ -221,9 +223,9 @@ fn content_parts_from_blocks(blocks: &[AnthropicContentBlock]) -> Vec<ContentPar
             AnthropicContentBlock::Image { source, .. } => Some(ContentPartView::ImageUrl {
                 url: image_source_to_data_url(source),
             }),
-            AnthropicContentBlock::ToolUse { .. } | AnthropicContentBlock::ToolResult { .. } => {
-                None
-            }
+            AnthropicContentBlock::Document { .. }
+            | AnthropicContentBlock::ToolUse { .. }
+            | AnthropicContentBlock::ToolResult { .. } => None,
         })
         .collect()
 }

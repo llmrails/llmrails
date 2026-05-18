@@ -83,6 +83,19 @@
     },
     "mcp_streaming_passthrough": {
       "type": "boolean"
+    },
+    "multimodal": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "max_inline_bytes_per_request": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allow_external_urls": { "type": "boolean" },
+        "allow_file_refs": { "type": "boolean" }
+      },
+      "additionalProperties": false
     }
   },
   "$defs": {

@@ -65,7 +65,8 @@ impl StreamOutputCollector {
                         },
                     );
                 }
-                AnthropicContentBlock::ToolResult { .. } => {}
+                AnthropicContentBlock::Document { .. }
+                | AnthropicContentBlock::ToolResult { .. } => {}
             },
             AnthropicStreamEvent::ContentBlockDelta { index, delta } => match delta {
                 ContentDelta::TextDelta { text } => match self.blocks.get_mut(index) {

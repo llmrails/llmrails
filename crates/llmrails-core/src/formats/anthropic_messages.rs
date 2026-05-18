@@ -311,7 +311,9 @@ fn anthropic_user_blocks_to_hub_messages(
 
     for block in blocks {
         match block {
-            AnthropicContentBlock::Text { .. } | AnthropicContentBlock::Image { .. } => {
+            AnthropicContentBlock::Text { .. }
+            | AnthropicContentBlock::Image { .. }
+            | AnthropicContentBlock::Document { .. } => {
                 pending_blocks.push(block.clone());
             }
             AnthropicContentBlock::ToolResult {
@@ -396,6 +398,13 @@ fn anthropic_assistant_blocks_to_hub(
                     image_url: anthropic_source_to_openai_image_url(source)?,
                 });
             }
+            AnthropicContentBlock::Document { .. } => {
+                // No OpenAI ContentPart equivalent today — drop on
+                // the bridge. The Anthropic side keeps the block; a
+                // future extension to OpenAI's content surface would
+                // round-trip it.
+                has_non_text_part = true;
+            }
             AnthropicContentBlock::ToolUse {
                 id, name, input, ..
             } => {
@@ -452,6 +461,10 @@ fn anthropic_blocks_to_openai_content(
                 rich_parts.push(ContentPart::ImageUrl {
                     image_url: anthropic_source_to_openai_image_url(source)?,
                 });
+            }
+            AnthropicContentBlock::Document { .. } => {
+                // Drop on the bridge — no OpenAI equivalent today.
+                has_non_text_part = true;
             }
             AnthropicContentBlock::ToolUse { .. } | AnthropicContentBlock::ToolResult { .. } => {
                 return Err(GatewayError::Bridge(
@@ -718,6 +731,7 @@ fn anthropic_block_cache_control(block: &AnthropicContentBlock) -> Option<&Cache
     match block {
         AnthropicContentBlock::Text { cache_control, .. }
         | AnthropicContentBlock::Image { cache_control, .. }
+        | AnthropicContentBlock::Document { cache_control, .. }
         | AnthropicContentBlock::ToolUse { cache_control, .. }
         | AnthropicContentBlock::ToolResult { cache_control, .. } => cache_control.as_ref(),
     }
@@ -750,23 +764,30 @@ fn openai_finish_reason_to_anthropic(finish_reason: Option<&str>) -> Option<Stri
 }
 
 fn anthropic_source_to_openai_image_url(source: &ImageSource) -> Result<ImageUrl> {
-    if source.r#type != "base64" {
-        return Err(GatewayError::Bridge(format!(
-            "Anthropic image source type {} is not supported by hub bridging",
-            source.r#type
-        )));
-    }
-
-    Ok(ImageUrl {
-        url: format!("data:{};base64,{}", source.media_type, source.data),
-        detail: None,
+    Ok(match source {
+        ImageSource::Base64 { media_type, data } => ImageUrl {
+            url: format!("data:{media_type};base64,{data}"),
+            detail: None,
+        },
+        ImageSource::Url { url } => ImageUrl {
+            url: url.clone(),
+            detail: None,
+        },
     })
 }
 
 fn openai_image_url_to_anthropic_source(url: &str) -> Result<ImageSource> {
+    // Two recognised forms:
+    //   * `data:<media_type>;base64,<payload>` → Base64 variant
+    //   * `http(s)://...` → Url variant (Anthropic resolves
+    //     server-side, so we forward verbatim — preserving any
+    //     query string for signed URLs).
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return Ok(ImageSource::Url { url: url.into() });
+    }
     let Some(payload) = url.strip_prefix("data:") else {
         return Err(GatewayError::Bridge(
-            "Anthropic format only supports image_url data URLs when bridging from OpenAI".into(),
+            "Anthropic format requires image_url to be a data:, http://, or https:// URL".into(),
         ));
     };
     let Some((metadata, data)) = payload.split_once(',') else {
@@ -779,9 +800,7 @@ fn openai_image_url_to_anthropic_source(url: &str) -> Result<ImageSource> {
             "Anthropic image content requires base64 data URLs".into(),
         ));
     };
-
-    Ok(ImageSource {
-        r#type: "base64".into(),
+    Ok(ImageSource::Base64 {
         media_type: media_type.into(),
         data: data.into(),
     })

@@ -6,6 +6,7 @@ pub mod events;
 pub mod files;
 pub mod guardrails;
 pub mod mcp;
+pub mod multimodal;
 pub mod prompts;
 mod proxy;
 pub mod spend;
