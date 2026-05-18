@@ -129,7 +129,7 @@ spec:
             - name: LLMRAILS_OUTBOX_PATH
               value: {{ .Values.outbox.path | quote }}
             {{- end }}
-            {{- if .Values.batches.enabled }}
+            {{- if (default (dict) .Values.batches).enabled }}
             - name: LLMRAILS_BATCH_PATH
               value: {{ .Values.batches.path | quote }}
             {{- end }}
@@ -173,7 +173,7 @@ spec:
               # configured path.
               mountPath: {{ .Values.outbox.path | dir | quote }}
             {{- end }}
-            {{- if .Values.batches.enabled }}
+            {{- if (default (dict) .Values.batches).enabled }}
             - name: batches
               mountPath: {{ .Values.batches.path | dir | quote }}
             {{- end }}
@@ -191,7 +191,7 @@ spec:
         - name: outbox
           emptyDir: {}
         {{- end }}
-        {{- if .Values.batches.enabled }}
+        {{- if (default (dict) .Values.batches).enabled }}
         # Same tier rationale as the outbox volume — set
         # `batches.persistence.enabled=true` for reschedule durability.
         - name: batches
