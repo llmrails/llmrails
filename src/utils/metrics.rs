@@ -34,6 +34,11 @@ pub const BATCH_JOBS_ACTIVE_KEY: &str = "llmrails_batch_jobs_active";
 pub const BATCH_POLL_TOTAL_KEY: &str = "llmrails_batch_poll_total";
 pub const BATCH_JOB_DURATION_KEY: &str = "llmrails_batch_job_duration_seconds";
 
+pub const CACHE_SEMANTIC_LOOKUP_KEY: &str = "llmrails_cache_semantic_lookup_total";
+pub const CACHE_SEMANTIC_SIMILARITY_KEY: &str = "llmrails_cache_semantic_similarity";
+pub const CACHE_SEMANTIC_EMBED_DURATION_KEY: &str =
+    "llmrails_cache_semantic_embed_duration_seconds";
+
 /// Stable outcome label values for [`record_upstream_attempt`]. New
 /// values can be added without breaking dashboards because consumers
 /// always group by `outcome` rather than enumerate exhaustively.
@@ -110,6 +115,20 @@ pub fn record_batch_poll(provider: &str, result: &'static str) {
     .increment(1);
 }
 
+/// Record one semantic-cache lookup outcome. `result` is bounded to
+/// the constants in `cache::semantic_handler::RESULT_*` so cardinality
+/// stays at 8 series total. The label vocabulary captures every
+/// branch of the lookup state machine — adversarial-rollout dashboards
+/// can compute hit-rate from `hit / (hit + below_threshold + empty)`
+/// and surface `embed_failed` / `recursion` as alertable conditions.
+pub fn record_cache_semantic_lookup(result: &'static str) {
+    metrics::counter!(
+        CACHE_SEMANTIC_LOOKUP_KEY,
+        "result" => result,
+    )
+    .increment(1);
+}
+
 /// Add `bytes` to the per-provider cumulative inlined-bytes counter.
 /// `provider` cardinality is bounded by the configured provider set
 /// (~5 in practice). Called after a successful resolution.
@@ -157,6 +176,22 @@ pub fn observe_batch_job_duration(
     .record(duration_seconds);
 }
 
+/// Observe the top-candidate similarity score from a semantic
+/// lookup. Emitted on every lookup that reached the scan stage
+/// (hit + below_threshold), NOT on empty/embed_failed/recursion.
+/// The histogram is what operators tune the threshold against.
+pub fn observe_cache_semantic_similarity(score: f32) {
+    metrics::histogram!(CACHE_SEMANTIC_SIMILARITY_KEY).record(score as f64);
+}
+
+/// Observe the wall-time of one embed-call within the semantic-cache
+/// hot path. Includes the cache lookup attempt — a hit returns
+/// near-instantly; a miss spends most of its time waiting on the
+/// upstream embedding model.
+pub fn observe_cache_semantic_embed_duration(duration_seconds: f64) {
+    metrics::histogram!(CACHE_SEMANTIC_EMBED_DURATION_KEY).record(duration_seconds);
+}
+
 pub const EVENT_BUS_QUEUE_DEPTH_KEY: &str = "llmrails_event_bus_queue_depth";
 
 pub const GAUGE_METRICS: [MetricDef; 3] = [
@@ -177,7 +212,7 @@ pub const GAUGE_METRICS: [MetricDef; 3] = [
     },
 ];
 
-pub const COUNTER_METRICS: [MetricDef; 12] = [
+pub const COUNTER_METRICS: [MetricDef; 13] = [
     MetricDef {
         key: BATCH_JOBS_TOTAL_KEY,
         description: "Terminal batch-job transitions, labelled `provider` and `terminal_status={completed,failed,cancelled,expired}`. Sum over time = total batches processed.",
@@ -186,6 +221,11 @@ pub const COUNTER_METRICS: [MetricDef; 12] = [
     MetricDef {
         key: BATCH_POLL_TOTAL_KEY,
         description: "Batch-poller upstream observations, labelled `provider` and `result={success,transient_failure,hard_failure,unsupported}`. Sustained transient_failure indicates upstream churn; hard_failure is a job-level fatal.",
+        unit: Unit::Count,
+    },
+    MetricDef {
+        key: CACHE_SEMANTIC_LOOKUP_KEY,
+        description: "Semantic-cache lookup outcomes, labelled `result={hit,below_threshold,empty,dim_mismatch,embed_failed,recursion,disabled,shadow_hit}`. Hit rate = hit / (hit + below_threshold + empty). `embed_failed` / `recursion` are alertable conditions.",
         unit: Unit::Count,
     },
     MetricDef {
@@ -240,7 +280,17 @@ pub const COUNTER_METRICS: [MetricDef; 12] = [
     },
 ];
 
-pub const HISTOGRAM_METRICS: [MetricDef; 8] = [
+pub const HISTOGRAM_METRICS: [MetricDef; 10] = [
+    MetricDef {
+        key: CACHE_SEMANTIC_SIMILARITY_KEY,
+        description: "Top-candidate cosine similarity score (0.0–1.0) on every scan-stage semantic-cache lookup (hit + below_threshold). Surface the distribution to operators tuning `RouteCacheConfig.semantic.threshold`.",
+        unit: Unit::Count,
+    },
+    MetricDef {
+        key: CACHE_SEMANTIC_EMBED_DURATION_KEY,
+        description: "Wall time for one embed call within the semantic-cache hot path, in seconds. Hits return ~instantly; misses dominate the histogram with upstream embedding-model latency.",
+        unit: Unit::Seconds,
+    },
     MetricDef {
         key: MULTIMODAL_RESOLVE_DURATION_KEY,
         description: "Wall time for one multimodal resolution, labelled by `kind` (file_id | http_url). Histograms split here help separate FileStore latency from external-URL fetch latency.",

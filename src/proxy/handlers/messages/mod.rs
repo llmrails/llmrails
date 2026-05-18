@@ -216,6 +216,59 @@ impl FormatHandlerAdapter for MessagesAdapter {
         });
     }
 
+    fn canonical_text(request: &Self::Request) -> Option<String> {
+        if request.tools.as_ref().is_some_and(|t| !t.is_empty()) {
+            return None;
+        }
+        let mut buf = String::new();
+        // System prompt comes first when present — it shapes the
+        // conversation and should weigh toward similarity.
+        match request.system.as_ref() {
+            Some(SystemPrompt::Text(s)) => buf.push_str(s),
+            Some(SystemPrompt::Blocks(blocks)) => {
+                for b in blocks {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(&b.text);
+                }
+            }
+            None => {}
+        }
+        for msg in &request.messages {
+            if msg.role != "user" {
+                continue;
+            }
+            match &msg.content {
+                AnthropicContent::Text(s) => {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(s);
+                }
+                AnthropicContent::Blocks(blocks) => {
+                    for block in blocks {
+                        // Text blocks contribute; Image/Document/
+                        // ToolUse/ToolResult are dropped — non-text
+                        // content can't share an embedding model with
+                        // the prose part.
+                        if let AnthropicContentBlock::Text { text, .. } = block {
+                            if !buf.is_empty() {
+                                buf.push('\n');
+                            }
+                            buf.push_str(text);
+                        }
+                    }
+                }
+            }
+        }
+        if buf.is_empty() {
+            None
+        } else {
+            Some(crate::cache::truncate_canonical(&buf))
+        }
+    }
+
     fn request_span_properties(
         request: &Self::Request,
         provider: &dyn ProviderCapabilities,
@@ -867,5 +920,104 @@ mod streaming_gating_tests {
         assert!(s.contains("error"));
         assert!(s.contains("topic blocked"));
         assert!(s.contains("api_error"));
+    }
+}
+
+#[cfg(test)]
+mod canonical_text_tests {
+    use llmrails_core::types::anthropic::AnthropicMessagesRequest;
+    use serde_json::json;
+
+    use super::*;
+    use crate::proxy::handlers::format_handler::FormatHandlerAdapter;
+
+    fn req_from(value: serde_json::Value) -> AnthropicMessagesRequest {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn includes_system_prompt_then_user_text() {
+        let r = req_from(json!({
+            "model": "claude-3-5-sonnet-latest",
+            "max_tokens": 100,
+            "system": "You are helpful.",
+            "messages": [
+                {"role": "user", "content": "What is the capital of France?"}
+            ]
+        }));
+        let txt = MessagesAdapter::canonical_text(&r).unwrap();
+        assert!(txt.contains("You are helpful."));
+        assert!(txt.contains("What is the capital of France?"));
+        // System should come first, exercising the system-weights-
+        // first ordering that affects similarity scoring.
+        assert!(txt.starts_with("You are helpful."));
+    }
+
+    #[test]
+    fn system_blocks_concatenated() {
+        let r = req_from(json!({
+            "model": "claude-3-5-sonnet-latest",
+            "max_tokens": 100,
+            "system": [
+                {"type": "text", "text": "Block A."},
+                {"type": "text", "text": "Block B."}
+            ],
+            "messages": [{"role": "user", "content": "Q"}]
+        }));
+        let txt = MessagesAdapter::canonical_text(&r).unwrap();
+        assert!(txt.contains("Block A."));
+        assert!(txt.contains("Block B."));
+        assert!(txt.contains("Q"));
+    }
+
+    #[test]
+    fn blocks_extract_text_drops_image_and_tool_use() {
+        let r = req_from(json!({
+            "model": "claude-3-5-sonnet-latest",
+            "max_tokens": 100,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "describe"},
+                    {"type": "image", "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": "iVBOR..."
+                    }}
+                ]
+            }]
+        }));
+        let txt = MessagesAdapter::canonical_text(&r).unwrap();
+        assert_eq!(txt, "describe");
+    }
+
+    #[test]
+    fn skips_assistant_role_messages() {
+        let r = req_from(json!({
+            "model": "claude-3-5-sonnet-latest",
+            "max_tokens": 100,
+            "messages": [
+                {"role": "user", "content": "U"},
+                {"role": "assistant", "content": "A"}
+            ]
+        }));
+        let txt = MessagesAdapter::canonical_text(&r).unwrap();
+        assert!(txt.contains("U"));
+        assert!(!txt.contains('A'));
+    }
+
+    #[test]
+    fn skips_semantic_when_tools_present() {
+        let r = req_from(json!({
+            "model": "claude-3-5-sonnet-latest",
+            "max_tokens": 100,
+            "messages": [{"role": "user", "content": "go"}],
+            "tools": [{
+                "name": "get_weather",
+                "description": "Get weather",
+                "input_schema": {"type": "object"}
+            }]
+        }));
+        assert!(MessagesAdapter::canonical_text(&r).is_none());
     }
 }

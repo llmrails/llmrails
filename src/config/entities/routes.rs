@@ -186,6 +186,102 @@ pub struct RouteCacheConfig {
     /// directly via the admin API.
     #[serde(default, skip_serializing_if = "CacheScope::is_default")]
     pub scope: CacheScope,
+
+    /// Opt-in semantic cache settings. When present + `enabled=true`,
+    /// the response cache falls through to an embedding-similarity
+    /// lookup on exact-key miss. Default `None` keeps the route at
+    /// pre-Item-2 behaviour. See [`SemanticConfig`] for full
+    /// risk + tuning notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<SemanticConfig>,
+}
+
+/// Semantic cache settings for one route.
+///
+/// Each opt-in route owns its own `SemanticIndex` (created lazily on
+/// first store). The index is keyed by the canonical request text's
+/// embedding from `embedding_provider`/`embedding_model`; on miss,
+/// the handler scans for the highest-similarity entry above
+/// `threshold` and serves its cached response if found.
+///
+/// Risk profile: a paraphrase-near-but-factually-distinct prompt
+/// will hit the cached answer to the *original* prompt. The
+/// adversarial-test gate (`tests/fixtures/semantic-adversarial.jsonl`)
+/// asserts <2% false-positive at the default threshold before each
+/// release. Operators tune via `threshold` + the
+/// `llmrails_cache_semantic_similarity` histogram (top-candidate
+/// score on every lookup, hit or miss). Shadow mode disables hits
+/// but still records the distribution — recommended for first
+/// rollout.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SemanticConfig {
+    /// Master switch. When false, the semantic step is skipped
+    /// entirely — even if `shadow` is true. (`enabled=false +
+    /// shadow=true` is meaningless; the master switch takes
+    /// precedence.)
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// Record-only mode. When true, the handler still performs the
+    /// lookup + emits metrics (similarity distribution, hit-rate)
+    /// but does NOT return the matched cache entry — the request
+    /// proceeds to upstream as if semantic was disabled. Recommended
+    /// for the initial rollout so operators can observe what the
+    /// hit rate would have been before flipping the live switch.
+    #[serde(default)]
+    pub shadow: bool,
+
+    /// Cosine-similarity cutoff (0.0–1.0). A match is returned only
+    /// if its top-candidate similarity is >= this value. Default
+    /// 0.92 — calibrated to the adversarial regression set; bump to
+    /// 0.95 if the false-positive rate exceeds 2% in CI.
+    #[serde(default = "default_semantic_threshold")]
+    pub threshold: f32,
+
+    /// Provider name (or id) to call for embeddings. Must be a
+    /// provider that exposes `as_embed_transform()` — i.e. supports
+    /// `/v1/embeddings`. The chart resolves this name via
+    /// `ResourceRegistry` at request time.
+    pub embedding_provider: String,
+
+    /// Embedding model. Stable across the route's lifetime; a
+    /// change-then-reload requires `drop_route()` on the registry
+    /// because vectors from different models aren't comparable.
+    pub embedding_model: String,
+
+    /// Maximum entries the per-route index will hold before FIFO
+    /// eviction. 5K × 1536-dim f32 ≈ 30 MiB per route — fine for
+    /// the default. Operators with very wide prompt distributions
+    /// can bump this; the linear-scan cost grows linearly.
+    #[serde(default = "default_semantic_max_index_size")]
+    pub max_index_size: u32,
+
+    /// Embed-call timeout. On timeout the semantic step is skipped
+    /// and the request falls through to upstream — fail-open is
+    /// preferred over an extra 5xx propagated to the caller for
+    /// what's an opportunistic cache layer.
+    #[serde(default = "default_semantic_embed_timeout_ms")]
+    pub embed_timeout_ms: u64,
+}
+
+impl SemanticConfig {
+    /// True iff this config will make the handler do anything at
+    /// all. Centralised so the format handler stays terse.
+    pub fn is_active(&self) -> bool {
+        self.enabled
+    }
+}
+
+fn default_semantic_threshold() -> f32 {
+    0.92
+}
+
+fn default_semantic_max_index_size() -> u32 {
+    5_000
+}
+
+fn default_semantic_embed_timeout_ms() -> u64 {
+    500
 }
 
 /// Cache key namespace.
@@ -489,6 +585,49 @@ mod tests {
         "attempts": [{"model_name": "m"}],
         "extra": "no"
     }), false, Some(r#"property "/" validation failed: Additional properties are not allowed ('extra' was unexpected)"#.to_string()))]
+    #[case::ok_with_semantic_cache(json!({
+        "name": "smart",
+        "attempts": [{"model_name": "gpt-4o"}],
+        "cache": {
+            "enabled": true,
+            "semantic": {
+                "enabled": true,
+                "threshold": 0.92,
+                "embedding_provider": "openai",
+                "embedding_model": "text-embedding-3-small"
+            }
+        }
+    }), true, None)]
+    #[case::ok_semantic_minimum(json!({
+        "name": "x",
+        "attempts": [{"model_name": "m"}],
+        "cache": {
+            "semantic": {
+                "embedding_provider": "openai",
+                "embedding_model": "text-embedding-3-small"
+            }
+        }
+    }), true, None)]
+    #[case::semantic_threshold_out_of_range(json!({
+        "name": "x",
+        "attempts": [{"model_name": "m"}],
+        "cache": {
+            "semantic": {
+                "threshold": 1.5,
+                "embedding_provider": "openai",
+                "embedding_model": "text-embedding-3-small"
+            }
+        }
+    }), false, Some(r#"property "/cache/semantic/threshold" validation failed: 1.5 is greater than the maximum of 1.0"#.to_string()))]
+    #[case::semantic_missing_provider(json!({
+        "name": "x",
+        "attempts": [{"model_name": "m"}],
+        "cache": {
+            "semantic": {
+                "embedding_model": "text-embedding-3-small"
+            }
+        }
+    }), false, Some(r#"property "/cache/semantic" validation failed: "embedding_provider" is a required property"#.to_string()))]
     fn schema_cases(
         #[case] input: serde_json::Value,
         #[case] ok: bool,

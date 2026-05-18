@@ -37,7 +37,7 @@ use axum::{
 
 use crate::{
     batches::{BatchRuntime, BatchStore},
-    cache::{ResponseCache, singleflight::Singleflight},
+    cache::{ResponseCache, SemanticRegistry, singleflight::Singleflight},
     config::{
         Config, ConfigProvider,
         entities::{ResourceRegistry, RuntimeStore},
@@ -64,6 +64,11 @@ pub struct AppState {
     files: Arc<dyn FileStore>,
     batches: Option<Arc<BatchStore>>,
     batch_runtime: Option<Arc<BatchRuntime>>,
+    // Wired in Phase 3 of Item 2 (handler integration). Phase 1
+    // ships the infrastructure; the field stays plumbed-but-inert
+    // until format_handler learns about it.
+    #[allow(dead_code)]
+    semantic: Option<Arc<SemanticRegistry>>,
 }
 
 impl AppState {
@@ -95,6 +100,7 @@ impl AppState {
             files,
             batches: None,
             batch_runtime: None,
+            semantic: None,
         }
     }
 
@@ -121,6 +127,21 @@ impl AppState {
 
     pub fn batch_runtime(&self) -> Option<&Arc<BatchRuntime>> {
         self.batch_runtime.as_ref()
+    }
+
+    /// Attach a [`SemanticRegistry`] so opt-in routes can perform
+    /// semantic-similarity lookups on cache miss. When absent the
+    /// semantic step is skipped entirely — behaviour identical to
+    /// pre-Item-2 releases. (Wired in Phase 3.)
+    #[allow(dead_code)]
+    pub fn with_semantic(mut self, registry: Arc<SemanticRegistry>) -> Self {
+        self.semantic = Some(registry);
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn semantic(&self) -> Option<&Arc<SemanticRegistry>> {
+        self.semantic.as_ref()
     }
 
     pub fn config_provider(&self) -> &Arc<dyn ConfigProvider> {

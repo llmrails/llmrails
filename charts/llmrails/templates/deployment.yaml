@@ -133,6 +133,14 @@ spec:
             - name: LLMRAILS_BATCH_PATH
               value: {{ .Values.batches.path | quote }}
             {{- end }}
+            {{- /* Defensive walk so `helm upgrade --reuse-values` from a
+                   chart version that pre-dates the cache.semantic block
+                   (v0.2.x → 0.3+) doesn't nil-pointer here. */}}
+            {{- $cacheSemantic := default (dict) (default (dict) .Values.cache).semantic }}
+            {{- if $cacheSemantic.embedCacheCapacity }}
+            - name: LLMRAILS_SEMANTIC_EMBED_CACHE_CAPACITY
+              value: {{ $cacheSemantic.embedCacheCapacity | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

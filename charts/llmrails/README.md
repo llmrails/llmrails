@@ -52,6 +52,7 @@ operators must populate:
 | `batches.enabled` | `false` | Cross-provider batch runtime — `/v1/batches` mirrors per-job state to local SQLite and a supervised poller advances each job. Default is the stateless OpenAI passthrough (no gateway-side state). |
 | `batches.persistence.enabled` | `false` | When true, switches the workload to **StatefulSet** with a per-replica PVC so batch state survives pod reschedule. Without it, the batches state mounts an `emptyDir` and is lost on reschedule. Either persistence flag (outbox or batches) triggers StatefulSet mode; enabling both yields two PVC claim templates. |
 | `batches.path` | `/var/lib/llmrails/batches/batches.sqlite` | File path inside the pod. Chart mounts the parent directory as the batches volume. |
+| `cache.semantic.embedCacheCapacity` | `1024` | Process-wide SLRU of embedding vectors keyed by `(provider, model, text)`. Per-route enable + threshold lives in etcd (`route.cache.semantic.*`); this is the only process-level knob. See `docs/features/semantic-cache.md`. |
 
 ## Secret strategies
 

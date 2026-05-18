@@ -359,6 +359,39 @@ batches:
     accessModes:
       - ReadWriteOnce
 
+# -----------------------------------------------------------------------------
+# Semantic cache (Tier 4 Item 2)
+# -----------------------------------------------------------------------------
+# The actual enable + threshold + embedding-provider knobs live on
+# each Route's etcd entity (`route.cache.semantic.*`) since they're
+# per-route. This Helm block only carries process-wide defaults the
+# operator might want to override via env: the embed-vector SLRU
+# capacity (~1024 entries × 1536-dim f32 = ~6 MiB default).
+#
+# The semantic cache is **off by default** on every route. Operators
+# opt routes in via the admin API + work through the rollout in the
+# `docs/features/semantic-cache.md` guide (shadow mode first;
+# observe `llmrails_cache_semantic_lookup_total{result="shadow_hit"}`
+# and the `llmrails_cache_semantic_similarity` histogram; flip
+# `shadow: false` only after the false-positive distribution looks
+# acceptable on your traffic).
+#
+# Adversarial-fixture ship gate: `tests/fixtures/semantic-adversarial.jsonl`
+# captures ~50 prompt/paraphrase pairs (hit/miss labels). The default
+# threshold of 0.92 is calibrated against this set; CI guards the
+# rate at <2% false positives. Routes that need a tighter cutoff
+# bump threshold to 0.95 per-route, not here.
+cache:
+  semantic:
+    # Process-wide embed-vector SLRU capacity. Per-`(provider, model,
+    # text)` keys, so cross-route + cross-tenant duplicate canonical
+    # texts dedupe in one slot. Bump if you have many routes opted
+    # in and observe the cache-miss rate in
+    # `llmrails_cache_semantic_lookup_total{result="embed_failed"}`
+    # climbing during traffic ramps (indicating SLRU thrash).
+    embedCacheCapacity: 1024
+
+
 # Free-form env passthrough. Use for OTEL_EXPORTER_OTLP_ENDPOINT and
 # friends, or any binary-recognized LLMRAILS_* flag.
 extraEnv: []

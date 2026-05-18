@@ -53,6 +53,24 @@
         "scope": {
           "type": "string",
           "enum": ["per_api_key", "global"]
+        },
+        "semantic": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "shadow": { "type": "boolean" },
+            "threshold": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "embedding_provider": { "type": "string", "minLength": 1 },
+            "embedding_model": { "type": "string", "minLength": 1 },
+            "max_index_size": { "type": "integer", "minimum": 1 },
+            "embed_timeout_ms": { "type": "integer", "minimum": 1 }
+          },
+          "required": ["embedding_provider", "embedding_model"],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
