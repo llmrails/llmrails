@@ -321,8 +321,7 @@ mod tests {
         let result = with_guard(async {
             // Parent task: guarded.
             assert!(would_recurse());
-            let spawned = tokio::spawn(async { would_recurse() }).await.unwrap();
-            spawned
+            tokio::spawn(async { would_recurse() }).await.unwrap()
         })
         .await;
         assert!(
