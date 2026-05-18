@@ -29,6 +29,11 @@ pub const MULTIMODAL_RESOLVE_TOTAL_KEY: &str = "llmrails_multimodal_resolve_tota
 pub const MULTIMODAL_INLINED_BYTES_KEY: &str = "llmrails_multimodal_inlined_bytes_total";
 pub const MULTIMODAL_RESOLVE_DURATION_KEY: &str = "llmrails_multimodal_resolve_duration_seconds";
 
+pub const BATCH_JOBS_TOTAL_KEY: &str = "llmrails_batch_jobs_total";
+pub const BATCH_JOBS_ACTIVE_KEY: &str = "llmrails_batch_jobs_active";
+pub const BATCH_POLL_TOTAL_KEY: &str = "llmrails_batch_poll_total";
+pub const BATCH_JOB_DURATION_KEY: &str = "llmrails_batch_job_duration_seconds";
+
 /// Stable outcome label values for [`record_upstream_attempt`]. New
 /// values can be added without breaking dashboards because consumers
 /// always group by `outcome` rather than enumerate exhaustively.
@@ -81,6 +86,30 @@ pub fn record_multimodal_resolve(kind: &'static str, result: &'static str) {
     .increment(1);
 }
 
+/// Increment the terminal-status counter for a batch job. Called by
+/// the poller exactly once per job, on the transition into a terminal
+/// state. `provider` cardinality is bounded by the configured
+/// provider set (~5); `terminal_status` cardinality is fixed at 4.
+pub fn record_batch_terminal(provider: &str, terminal_status: &'static str) {
+    metrics::counter!(
+        BATCH_JOBS_TOTAL_KEY,
+        "provider" => provider.to_string(),
+        "terminal_status" => terminal_status,
+    )
+    .increment(1);
+}
+
+/// Increment the per-poll observation counter. `result` is bounded:
+/// `success` | `transient_failure` | `hard_failure` | `unsupported`.
+pub fn record_batch_poll(provider: &str, result: &'static str) {
+    metrics::counter!(
+        BATCH_POLL_TOTAL_KEY,
+        "provider" => provider.to_string(),
+        "result" => result,
+    )
+    .increment(1);
+}
+
 /// Add `bytes` to the per-provider cumulative inlined-bytes counter.
 /// `provider` cardinality is bounded by the configured provider set
 /// (~5 in practice). Called after a successful resolution.
@@ -103,9 +132,39 @@ pub fn observe_multimodal_resolve_duration(kind: &'static str, duration_seconds:
     .record(duration_seconds);
 }
 
+/// Set the active-jobs gauge for `provider`. Called by the runtime
+/// after every add/remove from its poller registry.
+pub fn set_batch_jobs_active(provider: &str, count: u64) {
+    metrics::gauge!(
+        BATCH_JOBS_ACTIVE_KEY,
+        "provider" => provider.to_string(),
+    )
+    .set(count as f64);
+}
+
+/// Record a terminal-status wall-time observation. `duration_seconds`
+/// is the gap between `created_at` and the terminal-state timestamp.
+pub fn observe_batch_job_duration(
+    provider: &str,
+    terminal_status: &'static str,
+    duration_seconds: f64,
+) {
+    metrics::histogram!(
+        BATCH_JOB_DURATION_KEY,
+        "provider" => provider.to_string(),
+        "terminal_status" => terminal_status,
+    )
+    .record(duration_seconds);
+}
+
 pub const EVENT_BUS_QUEUE_DEPTH_KEY: &str = "llmrails_event_bus_queue_depth";
 
-pub const GAUGE_METRICS: [MetricDef; 2] = [
+pub const GAUGE_METRICS: [MetricDef; 3] = [
+    MetricDef {
+        key: BATCH_JOBS_ACTIVE_KEY,
+        description: "In-flight batch jobs the poller is currently watching, labelled `provider`. Drops to zero when no jobs are pre-terminal; non-zero indicates pending upstream work.",
+        unit: Unit::Count,
+    },
     MetricDef {
         key: RATELIMIT_CONSUMPTION_PCT_KEY,
         description: "Current ratelimit consumption (0-100) per (scope, metric). Sampled when the admin stats endpoint is hit; otherwise stale.",
@@ -118,7 +177,17 @@ pub const GAUGE_METRICS: [MetricDef; 2] = [
     },
 ];
 
-pub const COUNTER_METRICS: [MetricDef; 10] = [
+pub const COUNTER_METRICS: [MetricDef; 12] = [
+    MetricDef {
+        key: BATCH_JOBS_TOTAL_KEY,
+        description: "Terminal batch-job transitions, labelled `provider` and `terminal_status={completed,failed,cancelled,expired}`. Sum over time = total batches processed.",
+        unit: Unit::Count,
+    },
+    MetricDef {
+        key: BATCH_POLL_TOTAL_KEY,
+        description: "Batch-poller upstream observations, labelled `provider` and `result={success,transient_failure,hard_failure,unsupported}`. Sustained transient_failure indicates upstream churn; hard_failure is a job-level fatal.",
+        unit: Unit::Count,
+    },
     MetricDef {
         key: BACKGROUND_TASK_PANICS_KEY,
         description: "Total panics in supervised long-running background tasks, by `task` label. Should normally be 0 — any increase points to a bug worth investigating.",
@@ -171,10 +240,15 @@ pub const COUNTER_METRICS: [MetricDef; 10] = [
     },
 ];
 
-pub const HISTOGRAM_METRICS: [MetricDef; 7] = [
+pub const HISTOGRAM_METRICS: [MetricDef; 8] = [
     MetricDef {
         key: MULTIMODAL_RESOLVE_DURATION_KEY,
         description: "Wall time for one multimodal resolution, labelled by `kind` (file_id | http_url). Histograms split here help separate FileStore latency from external-URL fetch latency.",
+        unit: Unit::Seconds,
+    },
+    MetricDef {
+        key: BATCH_JOB_DURATION_KEY,
+        description: "Batch-job wall time from validating → terminal status, in seconds. Labelled `provider` and `terminal_status`. Buckets reflect OpenAI's 24h batch window.",
         unit: Unit::Seconds,
     },
     MetricDef {

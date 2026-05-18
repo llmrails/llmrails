@@ -1,5 +1,7 @@
 pub mod transform;
 
+pub use transform::openai_to_anthropic_request;
+
 use std::borrow::Cow;
 
 use http::{HeaderMap, HeaderValue};
@@ -7,8 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use self::transform::{
-    anthropic_to_openai_response, openai_to_anthropic_request, parse_anthropic_native_sse,
-    parse_anthropic_sse_to_openai,
+    anthropic_to_openai_response, parse_anthropic_native_sse, parse_anthropic_sse_to_openai,
 };
 use crate::{
     error::{GatewayError, Result},

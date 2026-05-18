@@ -486,6 +486,7 @@ mod tests {
             secret_access_key: "secret".into(),
             session_token: Some("token".into()),
             endpoint: Some("https://bedrock-runtime.us-east-1.amazonaws.com".into()),
+            batch: None,
         });
 
         let (auth, base_url_override) = provider_auth_and_base_url(&config).unwrap();
@@ -509,6 +510,7 @@ mod tests {
             secret_access_key: "secret".into(),
             session_token: None,
             endpoint: None,
+            batch: None,
         });
 
         let (auth, base_url_override) = provider_auth_and_base_url(&config).unwrap();
@@ -529,6 +531,7 @@ mod tests {
             secret_access_key: "secret".into(),
             session_token: None,
             endpoint: Some("ftp://bedrock-runtime.us-east-1.amazonaws.com".into()),
+            batch: None,
         });
 
         let error = provider_auth_and_base_url(&config).unwrap_err();

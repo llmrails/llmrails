@@ -1,5 +1,6 @@
 mod admin;
 pub mod audit;
+pub mod batches;
 pub mod cache;
 pub mod config;
 pub mod events;
@@ -308,11 +309,40 @@ pub async fn run_with_provider(
     // (S3, GCS) is a one-line swap in this block.
     let files_store: std::sync::Arc<dyn files::FileStore> = build_files_store().await;
 
-    let proxy_router = proxy::create_router(proxy::AppState::new(
+    // Cross-provider batch runtime — Tier 4 Phase 1. Off by default;
+    // operator opts in by setting LLMRAILS_BATCH_PATH to a writable
+    // SQLite file (a PVC mount in k8s). When unset the /v1/batches
+    // handlers stay in the pre-Tier-4 stateless-passthrough mode.
+    let batch_store: Option<std::sync::Arc<batches::BatchStore>> = match std::env::var(
+        "LLMRAILS_BATCH_PATH",
+    ) {
+        Ok(path) if !path.is_empty() => match batches::BatchStore::open(&path) {
+            Ok(store) => {
+                log::info!(
+                    "batch runtime online at {path}; state-mirroring enabled for /v1/batches"
+                );
+                Some(std::sync::Arc::new(store))
+            }
+            Err(err) => {
+                log::error!(
+                    "failed to open batch store at {path}: {err:#}; falling back to stateless passthrough"
+                );
+                None
+            }
+        },
+        _ => {
+            log::info!(
+                "batch runtime disabled (set LLMRAILS_BATCH_PATH=/var/lib/llmrails/batches.sqlite to enable crash-durable batch state)"
+            );
+            None
+        }
+    };
+
+    let mut app_state = proxy::AppState::new(
         config.clone(),
         config_provider.clone(),
         resources.clone(),
-        gateway,
+        gateway.clone(),
         event_bus,
         plugins,
         response_cache.clone(),
@@ -320,8 +350,35 @@ pub async fn run_with_provider(
         mcp_manager.clone(),
         runtime_store.clone(),
         files_store,
-    ))
-    .context("failed to create proxy router")?;
+    );
+    if let Some(bs) = batch_store.clone() {
+        app_state = app_state.with_batches(bs.clone());
+        // Construct the supervised poller and replay any rows
+        // belonging to a prior process incarnation before accepting
+        // new traffic — same shape as EventBus::replay_pending.
+        let factory = std::sync::Arc::new(batches::ProviderRegistryFactory::new(
+            gateway.clone(),
+            resources.clone(),
+        ));
+        let batch_runtime = std::sync::Arc::new(batches::BatchRuntime::with_file_store(
+            bs,
+            factory,
+            // Materialise Anthropic/Bedrock outputs into the gateway's
+            // FileStore. OpenAI passthrough sets output_file_id from
+            // upstream and the materialisation step short-circuits
+            // when that field is already populated.
+            Some(app_state.files().clone()),
+        ));
+        match batch_runtime.replay_pending().await {
+            Ok(0) => log::info!("batch runtime: no in-flight jobs to replay"),
+            Ok(n) => log::info!("batch runtime: replayed {n} in-flight jobs"),
+            Err(err) => log::warn!(
+                "batch runtime: replay_pending failed: {err:#}; pollers will start lazily on next submit"
+            ),
+        }
+        app_state = app_state.with_batch_runtime(batch_runtime);
+    }
+    let proxy_router = proxy::create_router(app_state).context("failed to create proxy router")?;
 
     let admin_state = admin::AppState::new(
         config.clone(),

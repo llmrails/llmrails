@@ -25,7 +25,12 @@ use crate::{
 
 const DEFAULT_MAX_TOKENS: u32 = 4096;
 
-pub(crate) fn openai_to_anthropic_request(
+/// Convert an OpenAI [`ChatCompletionRequest`] into an Anthropic
+/// `AnthropicMessagesRequest`. Public surface — the cross-provider
+/// batch runtime reuses this translator to convert OpenAI-shaped
+/// batch input lines into Anthropic-shaped `modelInput` blobs for
+/// Bedrock's `CreateModelInvocationJob`.
+pub fn openai_to_anthropic_request(
     request: &ChatCompletionRequest,
 ) -> Result<AnthropicMessagesRequest> {
     if let Some(n) = request.n
