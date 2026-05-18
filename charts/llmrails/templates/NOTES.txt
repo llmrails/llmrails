@@ -21,11 +21,11 @@ Next steps:
   • For OIDC admin auth — set `oidc.enabled=true` and provide an
     IdP issuer URL + client credentials (see chart README).
 {{- end }}
-{{- if not .Values.outbox.enabled }}
+{{- if not (default (dict) .Values.outbox).enabled }}
   • For crash-durable event delivery — set `outbox.enabled=true`.
     Enable `outbox.persistence.enabled=true` as well to survive pod
     reschedule (switches the workload to StatefulSet + PVC).
-{{- else if not .Values.outbox.persistence.enabled }}
+{{- else if not (default (dict) (default (dict) .Values.outbox).persistence).enabled }}
   • Outbox is on (emptyDir tier). Crash-recovery works across
     container restarts within a pod but the file is lost when a pod
     reschedules. Set `outbox.persistence.enabled=true` for a PVC.

@@ -3,7 +3,12 @@
   as a StatefulSet (see statefulset.yaml) so each replica owns a
   PVC. Skip the Deployment in that mode.
 */ -}}
-{{- if not .Values.outbox.persistence.enabled }}
+{{- /* Defensive default walk so `helm upgrade --reuse-values` from a
+       chart version that pre-dates the outbox block (v0.2.x → 0.3+)
+       doesn't nil-pointer here. */ -}}
+{{- $outbox := default (dict) .Values.outbox -}}
+{{- $persistence := default (dict) $outbox.persistence -}}
+{{- if not $persistence.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -93,38 +98,50 @@ spec:
                   name: {{ if .Values.secrets.existingSessionHmacSecret }}{{ .Values.secrets.existingSessionHmacSecret }}{{ else }}{{ include "llmrails.fullname" . }}-session{{ end }}
                   key: LLMRAILS_SESSION_HMAC_KEY
             {{- end }}
-            {{- if eq .Values.files.backend "local" }}
+            {{- /* `with` so `helm upgrade --reuse-values` from a chart
+                   version that pre-dates the files block (v0.2.x → 0.3+)
+                   skips this section cleanly instead of nil-pointering on
+                   the missing `files` key. Binary falls back to its
+                   built-in defaults when no env vars are injected. */}}
+            {{- with .Values.files }}
+            {{- if eq .backend "local" }}
             - name: LLMRAILS_FILES_ROOT
-              value: {{ .Values.files.local.root | quote }}
-            {{- else if eq .Values.files.backend "s3" }}
+              value: {{ .local.root | quote }}
+            {{- else if eq .backend "s3" }}
             - name: LLMRAILS_FILES_BACKEND
               value: "s3"
             - name: LLMRAILS_FILES_S3_BUCKET
-              value: {{ required "files.s3.bucket is required when files.backend=s3" .Values.files.s3.bucket | quote }}
+              value: {{ required "files.s3.bucket is required when files.backend=s3" .s3.bucket | quote }}
             - name: LLMRAILS_FILES_S3_PREFIX
-              value: {{ .Values.files.s3.prefix | quote }}
-            {{- if .Values.files.s3.region }}
+              value: {{ .s3.prefix | quote }}
+            {{- if .s3.region }}
             - name: LLMRAILS_FILES_S3_REGION
-              value: {{ .Values.files.s3.region | quote }}
+              value: {{ .s3.region | quote }}
             {{- end }}
-            {{- if .Values.files.s3.endpointUrl }}
+            {{- if .s3.endpointUrl }}
             - name: LLMRAILS_FILES_S3_ENDPOINT_URL
-              value: {{ .Values.files.s3.endpointUrl | quote }}
+              value: {{ .s3.endpointUrl | quote }}
             {{- end }}
             {{- end }}
-            {{- if .Values.outbox.enabled }}
+            {{- end }}
+            {{- if (default (dict) .Values.outbox).enabled }}
             - name: LLMRAILS_OUTBOX_PATH
               value: {{ .Values.outbox.path | quote }}
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- $s3Secret := (and (eq .Values.files.backend "s3") .Values.files.s3.credentialsSecretName) }}
+          {{- $s3Secret := "" }}
+          {{- with .Values.files }}
+          {{- if and (eq .backend "s3") .s3.credentialsSecretName }}
+          {{- $s3Secret = .s3.credentialsSecretName }}
+          {{- end }}
+          {{- end }}
           {{- if or .Values.extraEnvFrom $s3Secret }}
           envFrom:
             {{- if $s3Secret }}
             - secretRef:
-                name: {{ .Values.files.s3.credentialsSecretName }}
+                name: {{ $s3Secret }}
             {{- end }}
             {{- with .Values.extraEnvFrom }}
             {{- toYaml . | nindent 12 }}
@@ -144,7 +161,7 @@ spec:
             # `readOnlyRootFilesystem: true` is set.
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.outbox.enabled }}
+            {{- if (default (dict) .Values.outbox).enabled }}
             - name: outbox
               # Mount the parent directory so the binary can create
               # the SQLite file (and its WAL/SHM siblings) at the
@@ -157,7 +174,7 @@ spec:
             name: {{ include "llmrails.fullname" . }}
         - name: tmp
           emptyDir: {}
-        {{- if .Values.outbox.enabled }}
+        {{- if (default (dict) .Values.outbox).enabled }}
         # emptyDir tier: crash-safe across container restarts within
         # the pod, lost on pod reschedule. For reschedule durability
         # set `outbox.persistence.enabled=true` (switches workload
