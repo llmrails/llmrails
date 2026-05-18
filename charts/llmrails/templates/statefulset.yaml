@@ -9,7 +9,13 @@
   NOT auto-migrate the prior workload — operators must delete the
   obsolete Deployment / StatefulSet by hand.
 */ -}}
-{{- if .Values.outbox.persistence.enabled }}
+{{- /* Defensive default-then-index walk so `helm upgrade --reuse-values`
+       from a chart version that pre-dates the outbox block (v0.2.x →
+       0.3+) doesn't nil-pointer on missing keys. .Values isn't a plain
+       map so `dig` rejects it. */ -}}
+{{- $outbox := default (dict) .Values.outbox -}}
+{{- $persistence := default (dict) $outbox.persistence -}}
+{{- if $persistence.enabled }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:

@@ -3,7 +3,12 @@
   as a StatefulSet (see statefulset.yaml) so each replica owns a
   PVC. Skip the Deployment in that mode.
 */ -}}
-{{- if not .Values.outbox.persistence.enabled }}
+{{- /* Defensive default walk so `helm upgrade --reuse-values` from a
+       chart version that pre-dates the outbox block (v0.2.x → 0.3+)
+       doesn't nil-pointer here. */ -}}
+{{- $outbox := default (dict) .Values.outbox -}}
+{{- $persistence := default (dict) $outbox.persistence -}}
+{{- if not $persistence.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -112,7 +117,7 @@ spec:
               value: {{ .Values.files.s3.endpointUrl | quote }}
             {{- end }}
             {{- end }}
-            {{- if .Values.outbox.enabled }}
+            {{- if (default (dict) .Values.outbox).enabled }}
             - name: LLMRAILS_OUTBOX_PATH
               value: {{ .Values.outbox.path | quote }}
             {{- end }}
@@ -144,7 +149,7 @@ spec:
             # `readOnlyRootFilesystem: true` is set.
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.outbox.enabled }}
+            {{- if (default (dict) .Values.outbox).enabled }}
             - name: outbox
               # Mount the parent directory so the binary can create
               # the SQLite file (and its WAL/SHM siblings) at the
@@ -157,7 +162,7 @@ spec:
             name: {{ include "llmrails.fullname" . }}
         - name: tmp
           emptyDir: {}
-        {{- if .Values.outbox.enabled }}
+        {{- if (default (dict) .Values.outbox).enabled }}
         # emptyDir tier: crash-safe across container restarts within
         # the pod, lost on pod reschedule. For reschedule durability
         # set `outbox.persistence.enabled=true` (switches workload
