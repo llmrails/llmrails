@@ -30,6 +30,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   smoke:
@@ -223,6 +224,17 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # ghcr.io requires auth for both the docker image pull below and
+      # the `helm pull oci://…` further down. The workflow-scoped
+      # GITHUB_TOKEN has `packages: read` (declared at job level above),
+      # which is enough to fetch published artefacts owned by this repo.
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Pre-pull previous gateway image
         run: docker pull "ghcr.io/llmrails/llmrails:${PREV_CHART_VERSION}"
 
@@ -292,7 +304,12 @@ jobs:
           kubectl -n llmrails rollout status deployment/etcd --timeout 2m
 
       - name: Pull previous chart from OCI
+        # `docker login` above sets up Docker's keychain only; helm uses
+        # its own registry config under ~/.config/helm. Log in there too
+        # so the OCI pull resolves against the same GHCR credentials.
         run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" \
+            | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           rm -rf /tmp/prev-chart
           mkdir -p /tmp/prev-chart
           helm pull "oci://ghcr.io/llmrails/charts/llmrails" \
