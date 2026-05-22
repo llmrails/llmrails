@@ -43,6 +43,13 @@ pub enum PluginRejection {
     /// it from auth / rate-limit / circuit-open failures.
     #[error("invalid request: {0}")]
     BadRequest(String),
+    /// Multimodal pre-dispatch step (file:<id> resolution + external-
+    /// URL inlining) refused the request. Maps to the per-variant HTTP
+    /// status defined in [`crate::multimodal::MultimodalError`]
+    /// (404 / 403 / 413 / 400 / 502 / 500) so callers see status code
+    /// precision instead of every failure collapsing into a 400.
+    #[error(transparent)]
+    Multimodal(#[from] crate::multimodal::MultimodalError),
 }
 
 impl PluginRejection {
@@ -88,8 +95,91 @@ impl IntoResponse for PluginRejection {
                 })),
             )
                 .into_response(),
+            Self::Multimodal(err) => multimodal_into_response(err),
         }
     }
+}
+
+/// Map a [`crate::multimodal::MultimodalError`] to its intended HTTP
+/// response. Keeps the per-variant status / code table in a single
+/// place so a future variant can extend both error and response sides
+/// in one edit.
+fn multimodal_into_response(err: crate::multimodal::MultimodalError) -> Response {
+    use crate::multimodal::MultimodalError as M;
+    use axum::Json;
+    use http::StatusCode;
+    let (status, code, message, extra): (StatusCode, &'static str, String, serde_json::Value) =
+        match err {
+            M::NotFound(id) => (
+                StatusCode::NOT_FOUND,
+                "file_not_found",
+                format!("multimodal file {id:?} not found"),
+                serde_json::Value::Null,
+            ),
+            M::Forbidden(id) => (
+                StatusCode::FORBIDDEN,
+                "forbidden_file_access",
+                format!("multimodal file {id:?} is not accessible to this api key"),
+                serde_json::Value::Null,
+            ),
+            M::TooLarge {
+                actual,
+                next,
+                ceiling,
+            } => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "multimodal_payload_too_large",
+                format!("multimodal payload too large: {actual} + {next} > {ceiling} bytes"),
+                serde_json::json!({
+                    "actual": actual,
+                    "next": next,
+                    "ceiling": ceiling,
+                }),
+            ),
+            M::ExternalUrlBlocked(reason) => (
+                StatusCode::BAD_REQUEST,
+                "external_url_blocked",
+                format!("external url blocked: {reason}"),
+                serde_json::Value::Null,
+            ),
+            M::ExternalFetchFailed(reason) => (
+                StatusCode::BAD_GATEWAY,
+                "external_url_fetch_failed",
+                format!("external url fetch failed: {reason}"),
+                serde_json::Value::Null,
+            ),
+            M::Storage(reason) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_error",
+                format!("multimodal storage error: {reason}"),
+                serde_json::Value::Null,
+            ),
+            M::UnsupportedScheme(reason) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_url_scheme",
+                format!("unsupported multimodal url scheme: {reason}"),
+                serde_json::Value::Null,
+            ),
+            M::FileRefsDisabled => (
+                StatusCode::BAD_REQUEST,
+                "file_refs_disabled",
+                "file references disabled on this route".to_string(),
+                serde_json::Value::Null,
+            ),
+        };
+    let mut error_body = serde_json::json!({
+        "message": message,
+        "type": "invalid_request_error",
+        "code": code,
+    });
+    if let serde_json::Value::Object(extra) = extra
+        && let Some(obj) = error_body.as_object_mut()
+    {
+        for (k, v) in extra {
+            obj.insert(k, v);
+        }
+    }
+    (status, Json(serde_json::json!({ "error": error_body }))).into_response()
 }
 
 /// One stage of the request pipeline. All methods are optional —
