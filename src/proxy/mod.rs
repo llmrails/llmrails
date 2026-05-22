@@ -69,6 +69,11 @@ pub struct AppState {
     // until format_handler learns about it.
     #[allow(dead_code)]
     semantic: Option<Arc<SemanticRegistry>>,
+    /// SSRF-hardened fetcher for `http(s)://` image URLs when the
+    /// resolved provider can't fetch them server-side (Bedrock).
+    /// `None` keeps the inline-step a pure no-op — behaviour
+    /// identical to pre-Phase-2b releases.
+    external_fetcher: Option<Arc<crate::multimodal::ExternalFetcher>>,
 }
 
 impl AppState {
@@ -101,7 +106,24 @@ impl AppState {
             batches: None,
             batch_runtime: None,
             semantic: None,
+            external_fetcher: None,
         }
+    }
+
+    /// Attach a SSRF-hardened external fetcher so the multimodal
+    /// pre-dispatch step can inline `http(s)://` image URLs for
+    /// providers that can't fetch them server-side. When absent the
+    /// adapters leave external URLs untouched.
+    pub fn with_external_fetcher(
+        mut self,
+        fetcher: Arc<crate::multimodal::ExternalFetcher>,
+    ) -> Self {
+        self.external_fetcher = Some(fetcher);
+        self
+    }
+
+    pub fn external_fetcher(&self) -> Option<&Arc<crate::multimodal::ExternalFetcher>> {
+        self.external_fetcher.as_ref()
     }
 
     /// Attach a [`BatchStore`] so the `/v1/batches` handlers mirror

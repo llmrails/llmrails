@@ -392,6 +392,27 @@ pub async fn run_with_provider(
     );
     app_state = app_state.with_semantic(semantic_registry);
 
+    // SSRF-hardened fetcher for `http(s)://` image URLs (Bedrock-bound
+    // multimodal requests). Capacity is per-request body cap; the
+    // resolver's `max_inline_bytes_per_request` route policy gives the
+    // larger picture, but this hard ceiling stops a single misbehaving
+    // upstream from streaming gigabytes back. Env override for ops.
+    let multimodal_fetcher_cap = std::env::var("LLMRAILS_MULTIMODAL_FETCHER_MAX_BYTES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(10 * 1024 * 1024);
+    match multimodal::ExternalFetcher::new(multimodal_fetcher_cap) {
+        Ok(fetcher) => {
+            app_state = app_state.with_external_fetcher(std::sync::Arc::new(fetcher));
+        }
+        Err(err) => {
+            log::warn!(
+                "failed to build SSRF-hardened multimodal fetcher; \
+                 Bedrock-bound external image URLs will be rejected: {err}"
+            );
+        }
+    }
+
     let proxy_router = proxy::create_router(app_state).context("failed to create proxy router")?;
 
     let admin_state = admin::AppState::new(

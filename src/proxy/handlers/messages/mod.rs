@@ -81,7 +81,9 @@ impl FormatHandlerAdapter for MessagesAdapter {
         request: &'a mut Self::Request,
         resolver: &'a mut crate::multimodal::FileResolver,
         files: &'a std::sync::Arc<dyn crate::files::FileStore>,
+        fetcher: Option<&'a std::sync::Arc<crate::multimodal::ExternalFetcher>>,
         principal_api_key_id: &'a str,
+        needs_external_inline: bool,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<(), crate::proxy::plugin::PluginRejection>>
@@ -100,25 +102,38 @@ impl FormatHandlerAdapter for MessagesAdapter {
                             let ImageSource::Url { url } = source else {
                                 continue;
                             };
-                            let crate::multimodal::ImageUrlScheme::File(id) =
-                                crate::multimodal::parse_image_url_scheme(url)?
-                            else {
-                                // http(s):// is fetched server-side by
-                                // Anthropic; data: URLs are unusual in
-                                // the Url variant but pass through.
-                                continue;
+                            let scheme = crate::multimodal::parse_image_url_scheme(url)?;
+                            let (media_type, encoded) = match scheme {
+                                crate::multimodal::ImageUrlScheme::File(id) => {
+                                    let blob = resolver
+                                        .resolve_file(id, principal_api_key_id, files.as_ref())
+                                        .await?;
+                                    let mt = if blob.media_type.is_empty() {
+                                        "application/octet-stream".to_string()
+                                    } else {
+                                        blob.media_type.clone()
+                                    };
+                                    use base64::Engine as _;
+                                    (
+                                        mt,
+                                        base64::engine::general_purpose::STANDARD
+                                            .encode(&blob.bytes),
+                                    )
+                                }
+                                crate::multimodal::ImageUrlScheme::Http(url_str)
+                                    if needs_external_inline =>
+                                {
+                                    let owned = url_str.to_string();
+                                    let (bytes, fmt) =
+                                        resolver.fetch_external(&owned, fetcher).await?;
+                                    use base64::Engine as _;
+                                    (
+                                        format!("image/{fmt}"),
+                                        base64::engine::general_purpose::STANDARD.encode(&bytes),
+                                    )
+                                }
+                                _ => continue,
                             };
-                            let blob = resolver
-                                .resolve_file(id, principal_api_key_id, files.as_ref())
-                                .await?;
-                            let media_type = if blob.media_type.is_empty() {
-                                "application/octet-stream".to_string()
-                            } else {
-                                blob.media_type.clone()
-                            };
-                            use base64::Engine as _;
-                            let encoded =
-                                base64::engine::general_purpose::STANDARD.encode(&blob.bytes);
                             *source = ImageSource::Base64 {
                                 media_type,
                                 data: encoded,
@@ -128,6 +143,11 @@ impl FormatHandlerAdapter for MessagesAdapter {
                             let DocumentSource::Url { url } = source else {
                                 continue;
                             };
+                            // Documents only resolve gateway-managed
+                            // file: refs today. http(s):// document
+                            // URLs are passed through (Anthropic fetches
+                            // server-side); no Bedrock document support
+                            // either. Phase 2c may extend this.
                             let crate::multimodal::ImageUrlScheme::File(id) =
                                 crate::multimodal::parse_image_url_scheme(url)?
                             else {
@@ -1044,7 +1064,7 @@ mod multimodal_resolution_tests {
 
         let mut req = image_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
             .await
             .unwrap();
 
@@ -1066,10 +1086,16 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "secret.pdf", b"%PDF", Some("key-owner")).await;
         let mut req = image_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        let err =
-            MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-attacker")
-                .await
-                .unwrap_err();
+        let err = MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            "key-attacker",
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(
             err,
             PluginRejection::Multimodal(MultimodalError::Forbidden(_))
@@ -1083,9 +1109,16 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "big.png", b"0123456789", Some("key-1")).await;
         let mut req = image_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(8));
-        let err = MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
-            .await
-            .unwrap_err();
+        let err = MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            "key-1",
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(
             err,
             PluginRejection::Multimodal(MultimodalError::TooLarge { .. })
@@ -1098,9 +1131,16 @@ mod multimodal_resolution_tests {
         let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
         let mut req = image_request_with_url("file:file-does-not-exist");
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        let err = MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
-            .await
-            .unwrap_err();
+        let err = MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            "key-1",
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(
             err,
             PluginRejection::Multimodal(MultimodalError::NotFound(_))
@@ -1114,7 +1154,7 @@ mod multimodal_resolution_tests {
         let signed = "https://bucket.s3.example.com/key.png?X-Signature=xyz&Expires=1700000000";
         let mut req = image_request_with_url(signed);
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
             .await
             .unwrap();
         match extract_image_source(&req) {
@@ -1140,7 +1180,7 @@ mod multimodal_resolution_tests {
             }]),
         });
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
             .await
             .unwrap();
         match extract_image_source(&req) {
@@ -1160,7 +1200,7 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "report.pdf", b"%PDF-1.4", Some("key-1")).await;
         let mut req = document_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
             .await
             .unwrap();
         match extract_document_source(&req) {
@@ -1184,7 +1224,7 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "unlabelled", b"opaque", Some("key-1")).await;
         let mut req = document_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
             .await
             .unwrap();
         match extract_document_source(&req) {
@@ -1193,6 +1233,105 @@ mod multimodal_resolution_tests {
             }
             other => panic!("expected Base64, got {other:?}"),
         }
+    }
+
+    // ── Phase 2b: http(s):// external-URL inline tests ──
+
+    fn png_fixture() -> bytes::Bytes {
+        bytes::Bytes::from_static(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRtrailing")
+    }
+
+    async fn spawn_image_mock() -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{Router, routing::get};
+        let router = Router::new().route(
+            "/cat.png",
+            get(|| async { (axum::http::StatusCode::OK, png_fixture()) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let h = tokio::spawn(async move {
+            axum::serve(listener, router.into_make_service())
+                .await
+                .unwrap();
+        });
+        (base, h)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn external_url_inlined_when_provider_needs_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let (base, _h) = spawn_image_mock().await;
+        let url = format!("{base}/cat.png");
+        let mut req = image_request_with_url(&url);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
+        let fetcher = Arc::new(crate::multimodal::ExternalFetcher::for_tests(1024 * 1024).unwrap());
+        MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            Some(&fetcher),
+            "key-1",
+            true,
+        )
+        .await
+        .unwrap();
+        let expected = base64::engine::general_purpose::STANDARD.encode(png_fixture());
+        match extract_image_source(&req) {
+            ImageSource::Base64 { media_type, data } => {
+                assert_eq!(media_type, "image/png");
+                assert_eq!(data, &expected);
+            }
+            other => panic!("expected Base64, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn external_url_untouched_when_provider_doesnt_need_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let signed = "https://bucket.s3.example.com/key.png?X-Signature=xyz&Expires=1700000000";
+        let mut req = image_request_with_url(signed);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
+        let fetcher = Arc::new(crate::multimodal::ExternalFetcher::for_tests(1024 * 1024).unwrap());
+        MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            Some(&fetcher),
+            "key-1",
+            false,
+        )
+        .await
+        .unwrap();
+        match extract_image_source(&req) {
+            ImageSource::Url { url } => assert_eq!(url, signed),
+            other => panic!("Url source must round-trip untouched, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn external_fetch_to_private_address_resolves_to_400_via_external_url_blocked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let mut req = image_request_with_url("http://169.254.169.254/latest/meta-data/");
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
+        let fetcher = Arc::new(crate::multimodal::ExternalFetcher::new(1024 * 1024).unwrap());
+        let err = MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            Some(&fetcher),
+            "key-1",
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::ExternalUrlBlocked(_))
+        ));
     }
 }
 

@@ -224,15 +224,24 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
     /// (or that haven't been ported yet) keep today's behaviour —
     /// `file:<id>` references just flow through to upstream, where
     /// they'll be rejected.
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err, clippy::too_many_arguments)]
     fn resolve_multimodal<'a>(
         request: &'a mut Self::Request,
         resolver: &'a mut crate::multimodal::FileResolver,
         files: &'a std::sync::Arc<dyn crate::files::FileStore>,
+        fetcher: Option<&'a std::sync::Arc<crate::multimodal::ExternalFetcher>>,
         principal_api_key_id: &'a str,
+        needs_external_inline: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PluginRejection>> + Send + 'a>>
     {
-        let _ = (request, resolver, files, principal_api_key_id);
+        let _ = (
+            request,
+            resolver,
+            files,
+            fetcher,
+            principal_api_key_id,
+            needs_external_inline,
+        );
         Box::pin(async { Ok(()) })
     }
 
@@ -511,9 +520,27 @@ where
             .and_then(|m| m.provider(resources.as_ref()))
             .map(|p| p.provider_type().to_string())
             .unwrap_or_default();
+        // Pre-inline `http(s)://` URLs only when at least one route
+        // attempt's provider can't fetch them server-side (Bedrock).
+        // Anthropic-primary / Bedrock-fallback routes inline too;
+        // Anthropic accepts `data:` URLs, so the wasted-on-primary
+        // fetch cost is the price of fallback safety.
+        let needs_external_inline = resolved.attempts.iter().any(|m| {
+            m.provider(resources.as_ref())
+                .is_some_and(|p| !p.accepts_external_image_urls())
+        });
         let mut resolver = crate::multimodal::FileResolver::new(multimodal_policy);
         let pk = principal_key_id.as_deref().unwrap_or("");
-        A::resolve_multimodal(&mut request_data, &mut resolver, state.files(), pk).await?;
+        let fetcher = state.external_fetcher();
+        A::resolve_multimodal(
+            &mut request_data,
+            &mut resolver,
+            state.files(),
+            fetcher,
+            pk,
+            needs_external_inline,
+        )
+        .await?;
         if resolver.inlined_bytes() > 0 {
             crate::utils::metrics::add_multimodal_inlined_bytes(
                 &provider_label,

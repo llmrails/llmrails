@@ -164,6 +164,63 @@ impl FileResolver {
         Ok(blob)
     }
 
+    /// Fetch an external `http(s)://` URL via the SSRF-hardened
+    /// fetcher, charge the bytes against the per-request ceiling,
+    /// and cache by URL for in-request dedup. Returns the raw bytes
+    /// and the detected image format string (`png` / `jpeg` /
+    /// `gif` / `webp`).
+    ///
+    /// `fetcher` is the per-process shared client; `None` (or a
+    /// missing fetcher when the route allows external URLs) is a
+    /// configuration error that surfaces as
+    /// [`MultimodalError::Storage`] so the operator notices a
+    /// missing boot-time wiring.
+    pub async fn fetch_external(
+        &mut self,
+        url: &str,
+        fetcher: Option<&std::sync::Arc<crate::multimodal::ExternalFetcher>>,
+    ) -> Result<(bytes::Bytes, &'static str), MultimodalError> {
+        if !self.policy.allow_external_urls {
+            metrics::record_multimodal_resolve("http_url", "blocked");
+            return Err(MultimodalError::ExternalUrlBlocked(
+                "external URL inlining is disabled on this route".into(),
+            ));
+        }
+        // Cached within this request? Reuse the bytes.
+        if let Some(cached) = self.cache.get(url) {
+            metrics::record_multimodal_resolve("http_url", "cache_hit");
+            // Format is recovered from media_type since the cache
+            // entry stores both. The adapter only needs the trailing
+            // segment, not the full IANA type.
+            let fmt = match cached.media_type.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpeg",
+                "image/gif" => "gif",
+                "image/webp" => "webp",
+                _ => "png",
+            };
+            return Ok((cached.bytes.clone(), fmt));
+        }
+        let fetcher = fetcher.ok_or_else(|| {
+            MultimodalError::Storage(
+                "external image fetch requested but no fetcher is wired (boot config gap)".into(),
+            )
+        })?;
+        let start = std::time::Instant::now();
+        let (bytes, format) = fetcher.fetch(url).await?;
+        let size = bytes.len() as u64;
+        self.charge_against_ceiling(size)?;
+        let media_type = format!("image/{format}");
+        let blob = ResolvedBlob {
+            media_type,
+            bytes: bytes.clone(),
+        };
+        self.cache.insert(url.to_string(), blob);
+        metrics::observe_multimodal_resolve_duration("http_url", start.elapsed().as_secs_f64());
+        metrics::record_multimodal_resolve("http_url", "success");
+        Ok((bytes, format))
+    }
+
     fn charge_against_ceiling(&mut self, next: u64) -> Result<(), MultimodalError> {
         let ceiling = self.policy.max_inline_bytes_per_request;
         let projected = self.inlined_bytes.saturating_add(next);
