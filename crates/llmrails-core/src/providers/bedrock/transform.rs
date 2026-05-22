@@ -526,6 +526,15 @@ fn bedrock_message_to_openai(
                     "bedrock assistant response unexpectedly contained toolResult".into(),
                 ));
             }
+            BedrockContentBlock::Image { .. } => {
+                // Bedrock Converse defines image blocks for input
+                // (user-supplied vision content). Assistant responses
+                // emit text + tool_use, never image — but skip
+                // defensively so a future API extension doesn't break
+                // the response path. OpenAI ChatCompletion response
+                // content is text-only, so we have nowhere to surface
+                // an image block even if one arrived.
+            }
         }
     }
 
