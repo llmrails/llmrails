@@ -108,6 +108,36 @@ pub enum BedrockContentBlock {
         #[serde(rename = "toolResult")]
         tool_result: BedrockToolResultBlock,
     },
+    // Placed last so serde-untagged tries it after the established
+    // variants — `image` is a unique disambiguator vs. text /
+    // toolUse / toolResult, but tail position keeps the
+    // field-walk order identical for legacy payloads.
+    Image {
+        image: BedrockImageBlock,
+    },
+}
+
+/// Image content block in a Bedrock Converse message. Mirrors the
+/// wire shape AWS documents for the `image` content variant in
+/// `Converse` / `ConverseStream`:
+/// `{"image": {"format": "...", "source": {"bytes": "..."}}}`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BedrockImageBlock {
+    /// One of `"png"` | `"jpeg"` | `"gif"` | `"webp"`. The gateway
+    /// passes through whatever the caller / the Phase-2b magic-bytes
+    /// detector produces; AWS rejects unknown values.
+    pub format: String,
+    pub source: BedrockImageSource,
+}
+
+/// `source.bytes` is a base64-encoded image payload over the JSON
+/// wire. (The AWS SDK / Smithy binding uses a `Blob` type — we
+/// hand-roll the JSON in `providers/bedrock/transform.rs` and follow
+/// the JSON-API convention here.)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BedrockImageSource {
+    /// Base64-encoded image bytes.
+    pub bytes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -240,4 +270,130 @@ pub struct BedrockMessageStopEvent {
 pub struct BedrockConverseStreamMetadataEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<BedrockUsage>,
+}
+
+#[cfg(test)]
+mod tests {
+    //! Round-trip coverage for `BedrockContentBlock`. The enum uses
+    //! `#[serde(untagged)]` discrimination, so adding the new `Image`
+    //! variant (Phase 2a) requires regression coverage that text /
+    //! toolUse / toolResult payloads still route to their original
+    //! variants instead of being silently absorbed by `Image`.
+    use assert_matches::assert_matches;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    use super::*;
+
+    fn image_block_value() -> serde_json::Value {
+        json!({
+            "image": {
+                "format": "png",
+                "source": { "bytes": "AAA=" }
+            }
+        })
+    }
+
+    fn text_block_value() -> serde_json::Value {
+        json!({ "text": "hello" })
+    }
+
+    fn tool_use_block_value() -> serde_json::Value {
+        json!({
+            "toolUse": {
+                "toolUseId": "tu_1",
+                "name": "get_weather",
+                "input": { "city": "Tokyo" }
+            }
+        })
+    }
+
+    fn tool_result_block_value() -> serde_json::Value {
+        json!({
+            "toolResult": {
+                "toolUseId": "tu_1",
+                "content": [ { "text": "24°C" } ]
+            }
+        })
+    }
+
+    #[test]
+    fn image_block_serializes_to_canonical_aws_shape() {
+        let block = BedrockContentBlock::Image {
+            image: BedrockImageBlock {
+                format: "png".into(),
+                source: BedrockImageSource {
+                    bytes: "AAA=".into(),
+                },
+            },
+        };
+        let value = serde_json::to_value(&block).expect("serialise");
+        assert_eq!(value, image_block_value());
+    }
+
+    #[test]
+    fn image_block_deserializes_from_aws_shape() {
+        let block: BedrockContentBlock =
+            serde_json::from_value(image_block_value()).expect("deserialise");
+        assert_matches!(
+            block,
+            BedrockContentBlock::Image {
+                image: BedrockImageBlock { format, source: BedrockImageSource { bytes } }
+            } if format == "png" && bytes == "AAA="
+        );
+    }
+
+    #[test]
+    fn text_block_still_roundtrips_after_image_added() {
+        let block: BedrockContentBlock =
+            serde_json::from_value(text_block_value()).expect("deserialise");
+        assert_matches!(
+            block,
+            BedrockContentBlock::Text { ref text } if text == "hello"
+        );
+    }
+
+    #[test]
+    fn tool_use_block_still_roundtrips_after_image_added() {
+        let block: BedrockContentBlock =
+            serde_json::from_value(tool_use_block_value()).expect("deserialise");
+        assert_matches!(
+            block,
+            BedrockContentBlock::ToolUse { ref tool_use }
+                if tool_use.tool_use_id == "tu_1" && tool_use.name == "get_weather"
+        );
+    }
+
+    #[test]
+    fn tool_result_block_still_roundtrips_after_image_added() {
+        let block: BedrockContentBlock =
+            serde_json::from_value(tool_result_block_value()).expect("deserialise");
+        assert_matches!(
+            block,
+            BedrockContentBlock::ToolResult { ref tool_result }
+                if tool_result.tool_use_id == "tu_1"
+        );
+    }
+
+    #[test]
+    fn untagged_discrimination_is_unambiguous() {
+        // Every canonical shape must route to its intended variant —
+        // no silent coercion across variant boundaries.
+        for (label, value, want) in [
+            ("text", text_block_value(), "text"),
+            ("toolUse", tool_use_block_value(), "tool_use"),
+            ("toolResult", tool_result_block_value(), "tool_result"),
+            ("image", image_block_value(), "image"),
+        ] {
+            let decoded: BedrockContentBlock = serde_json::from_value(value)
+                .unwrap_or_else(|err| panic!("{label} payload must decode: {err}"));
+            let got = match decoded {
+                BedrockContentBlock::Text { .. } => "text",
+                BedrockContentBlock::ToolUse { .. } => "tool_use",
+                BedrockContentBlock::ToolResult { .. } => "tool_result",
+                BedrockContentBlock::Image { .. } => "image",
+            };
+            assert_eq!(got, want, "{label} payload routed to wrong variant");
+        }
+    }
 }
