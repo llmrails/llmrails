@@ -19,14 +19,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::error::{GatewayError, Result};
+use crate::traits::{ChatStreamState, ToolCallAccumulator};
 use crate::types::{
     gemini::{
-        GeminiContent, GeminiGenerateContentRequest, GeminiGenerateContentResponse,
-        GeminiGenerationConfig, GeminiInlineData, GeminiPart,
+        GeminiContent, GeminiFunctionCall, GeminiFunctionCallingConfig, GeminiFunctionDeclaration,
+        GeminiFunctionResponse, GeminiGenerateContentRequest, GeminiGenerateContentResponse,
+        GeminiGenerationConfig, GeminiInlineData, GeminiPart, GeminiTool, GeminiToolConfig,
     },
     openai::{
-        ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse, ChatCompletionUsage,
-        ChatMessage, ContentPart, MessageContent,
+        ChatCompletionChoice, ChatCompletionChunk, ChatCompletionChunkChoice,
+        ChatCompletionChunkDelta, ChatCompletionRequest, ChatCompletionResponse,
+        ChatCompletionUsage, ChatMessage, ChunkFunctionCall, ChunkToolCall, ContentPart,
+        FunctionCall, MessageContent, ToolCall, ToolChoice,
     },
 };
 
@@ -43,24 +47,6 @@ pub(super) fn openai_to_gemini_request(
     {
         return Err(GatewayError::Bridge(
             "gemini-native: n > 1 not supported".into(),
-        ));
-    }
-    if request
-        .tools
-        .as_ref()
-        .is_some_and(|tools| !tools.is_empty())
-    {
-        return Err(GatewayError::Bridge(
-            "gemini-native: function-calling tool use not yet supported — fall back \
-             to the `gemini` OpenAI-compat provider until Phase 3a follow-up lands"
-                .into(),
-        ));
-    }
-    if request.stream.unwrap_or(false) {
-        return Err(GatewayError::Bridge(
-            "gemini-native: streaming not yet supported — fall back to the `gemini` \
-             OpenAI-compat provider until Phase 3a follow-up lands"
-                .into(),
         ));
     }
 
@@ -84,19 +70,46 @@ pub(super) fn openai_to_gemini_request(
                 });
             }
             "assistant" => {
+                // Assistant turn carries text + emitted tool_calls.
+                // Both fold into a single contents[] entry with
+                // role="model" so the upstream sees them in order.
+                let mut parts = parts_from_message(message.content.as_ref(), "assistant")?;
+                if let Some(tool_calls) = message.tool_calls.as_ref() {
+                    for tc in tool_calls {
+                        let args: serde_json::Value = serde_json::from_str(&tc.function.arguments)
+                            .unwrap_or(serde_json::Value::Object(Default::default()));
+                        parts.push(GeminiPart::FunctionCall {
+                            function_call: GeminiFunctionCall {
+                                name: tc.function.name.clone(),
+                                args,
+                            },
+                        });
+                    }
+                }
                 contents.push(GeminiContent {
                     role: Some("model".into()),
-                    parts: parts_from_message(message.content.as_ref(), "assistant")?,
+                    parts,
                 });
             }
             "tool" => {
-                // Tool-result messages can't arrive here without
-                // `tools` being set on the request, which we already
-                // rejected. Defensive arm errors with a clear
-                // message in case the future drifts.
-                return Err(GatewayError::Bridge(
-                    "gemini-native: tool-result messages not yet supported".into(),
-                ));
+                // OpenAI tool-result message: role="tool",
+                // tool_call_id=<previous call's id>, content=<json
+                // or text response>. Gemini matches by function
+                // name (not id), so we pull the name from the most
+                // recent assistant tool_call with that id; if we
+                // can't find one we fall back to msg.name or empty.
+                let response = tool_response_value(message);
+                let name = lookup_tool_name(&contents, message);
+                contents.push(GeminiContent {
+                    // Gemini's spec uses "user" role on function-
+                    // response turns; the chronological order
+                    // (model emits functionCall, user replies with
+                    // functionResponse) is what matters.
+                    role: Some("user".into()),
+                    parts: vec![GeminiPart::FunctionResponse {
+                        function_response: GeminiFunctionResponse { name, response },
+                    }],
+                });
             }
             other => {
                 return Err(GatewayError::Bridge(format!(
@@ -113,11 +126,120 @@ pub(super) fn openai_to_gemini_request(
         }],
     });
 
+    let tools = build_tools(request);
+    let tool_config = build_tool_config(request);
+
     Ok(GeminiGenerateContentRequest {
         contents,
         system_instruction,
         generation_config: build_generation_config(request),
+        tools,
+        tool_config,
     })
+}
+
+fn build_tools(request: &ChatCompletionRequest) -> Option<Vec<GeminiTool>> {
+    let openai_tools = request.tools.as_ref()?;
+    if openai_tools.is_empty() {
+        return None;
+    }
+    let function_declarations: Vec<GeminiFunctionDeclaration> = openai_tools
+        .iter()
+        .map(|tool| GeminiFunctionDeclaration {
+            name: tool.function.name.clone(),
+            description: tool.function.description.clone(),
+            parameters: tool
+                .function
+                .parameters
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({ "type": "object", "properties": {} })),
+        })
+        .collect();
+    Some(vec![GeminiTool {
+        function_declarations,
+    }])
+}
+
+fn build_tool_config(request: &ChatCompletionRequest) -> Option<GeminiToolConfig> {
+    // No tool_config when there are no tools — Gemini rejects the
+    // combination "tools absent + toolConfig present".
+    request.tools.as_ref()?;
+    let (mode, allowed) = match request.tool_choice.as_ref() {
+        None => ("AUTO", None),
+        Some(ToolChoice::Mode(m)) => match m.as_str() {
+            "required" => ("ANY", None),
+            "none" => ("NONE", None),
+            _ => ("AUTO", None),
+        },
+        Some(ToolChoice::Function { function, .. }) => ("ANY", Some(vec![function.name.clone()])),
+    };
+    Some(GeminiToolConfig {
+        function_calling_config: GeminiFunctionCallingConfig {
+            mode: mode.into(),
+            allowed_function_names: allowed,
+        },
+    })
+}
+
+/// Pull the function name for a `role:"tool"` OpenAI message.
+/// OpenAI carries the response in `content` and references the
+/// originating call via `tool_call_id`. Gemini matches by `name`,
+/// so we walk the prior `contents` looking for a FunctionCall part
+/// whose embedded args produced the matching id — but since
+/// OpenAI doesn't propagate the function name on the tool message
+/// itself in canonical shape, we fall back to `msg.name` (also
+/// canonical; provided by some SDKs) before defaulting to an
+/// empty string. An empty name flows to Gemini and upstream will
+/// reject, which is the correct shape — the caller should have
+/// supplied a name.
+fn lookup_tool_name(prior_contents: &[GeminiContent], msg: &ChatMessage) -> String {
+    if let Some(name) = msg.name.as_ref() {
+        return name.clone();
+    }
+    // Best-effort: the most recent assistant turn's last
+    // FunctionCall.name. Catches the common single-tool flow.
+    for content in prior_contents.iter().rev() {
+        if content.role.as_deref() == Some("model") {
+            for part in content.parts.iter().rev() {
+                if let GeminiPart::FunctionCall { function_call } = part {
+                    return function_call.name.clone();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// Extract the tool-message content as a structured JSON value.
+/// OpenAI specifies the content can be a string or an array of
+/// content parts; we try to JSON-parse a string first (the usual
+/// shape callers send) and fall back to wrapping the raw string
+/// under a `result` key.
+fn tool_response_value(msg: &ChatMessage) -> serde_json::Value {
+    let content = msg.content.as_ref();
+    let Some(content) = content else {
+        return serde_json::json!({});
+    };
+    match content {
+        MessageContent::Text(text) => match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(_) => serde_json::json!({ "result": text }),
+        },
+        MessageContent::Parts(parts) => {
+            let combined: String = parts
+                .iter()
+                .filter_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    ContentPart::ImageUrl { .. } => None,
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            match serde_json::from_str::<serde_json::Value>(&combined) {
+                Ok(value) => value,
+                Err(_) => serde_json::json!({ "result": combined }),
+            }
+        }
+    }
 }
 
 /// Translate a Gemini `:generateContent` response into an OpenAI
@@ -135,18 +257,36 @@ pub(super) fn gemini_to_openai_response(
         )
     })?;
     let mut text = String::new();
+    let mut tool_calls: Vec<ToolCall> = Vec::new();
     for part in candidate.content.parts {
-        // Non-text parts (rare InlineData / FileData in image-
-        // generation responses) are dropped silently — Phase 3a
-        // returns assistant text only. The translator staying total
-        // here keeps the happy path robust even when Gemini surfaces
-        // unexpected response shapes.
-        if let GeminiPart::Text { text: t } = part {
-            text.push_str(&t);
+        match part {
+            GeminiPart::Text { text: t } => text.push_str(&t),
+            GeminiPart::FunctionCall { function_call } => {
+                tool_calls.push(ToolCall {
+                    id: format!("call_{}", Uuid::new_v4().simple()),
+                    r#type: "function".into(),
+                    function: FunctionCall {
+                        name: function_call.name,
+                        arguments: serde_json::to_string(&function_call.args)
+                            .unwrap_or_else(|_| "{}".into()),
+                    },
+                });
+            }
+            // Other part types (InlineData / FileData /
+            // FunctionResponse) don't appear in assistant
+            // responses on the chat path — drop defensively.
+            _ => {}
         }
     }
 
-    let finish_reason = candidate.finish_reason.as_deref().map(map_finish_reason);
+    let mut finish_reason = candidate.finish_reason.as_deref().map(map_finish_reason);
+    // When the model emitted tool_calls without a finishReason
+    // override (Gemini returns "STOP" even on tool-call responses),
+    // the OpenAI convention is "tool_calls". Map only when STOP
+    // came through and the response actually carries calls.
+    if !tool_calls.is_empty() && finish_reason.as_deref() == Some("stop") {
+        finish_reason = Some("tool_calls".into());
+    }
 
     let usage = response.usage_metadata.map(|u| ChatCompletionUsage {
         prompt_tokens: u.prompt_token_count,
@@ -167,7 +307,7 @@ pub(super) fn gemini_to_openai_response(
                 role: "assistant".into(),
                 content: (!text.is_empty()).then_some(MessageContent::Text(text)),
                 name: None,
-                tool_calls: None,
+                tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
                 tool_call_id: None,
             },
             finish_reason,
@@ -202,6 +342,14 @@ fn text_only(content: Option<&MessageContent>, role: &str) -> Result<String> {
 
 fn parts_from_message(content: Option<&MessageContent>, role: &str) -> Result<Vec<GeminiPart>> {
     let Some(content) = content else {
+        // Assistant messages can legitimately have None content
+        // when the turn carries only tool_calls (the caller is
+        // expected to inject those via the assistant arm below).
+        // User messages require content; absence there is a
+        // caller error.
+        if role == "assistant" {
+            return Ok(Vec::new());
+        }
         return Err(GatewayError::Bridge(format!(
             "gemini-native {role} messages require content"
         )));
@@ -335,6 +483,192 @@ fn current_unix_timestamp() -> Result<u64> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .map_err(|e| GatewayError::Internal(e.to_string()))
+}
+
+/// Translate a single Gemini `:streamGenerateContent` SSE event
+/// (one complete `GenerateContentResponse` JSON payload — the
+/// `data:` prefix has already been stripped by the SSE reader)
+/// into zero or more OpenAI `ChatCompletionChunk`s.
+///
+/// Gemini emits **partial** text per event (each event carries the
+/// next chunk generated, not the cumulative buffer), so a one-to-
+/// one mapping at the chunk level works. Tool calls appear as full
+/// `functionCall` parts in a single event; the translator emits
+/// them as a complete `ChunkToolCall` (name + arguments populated
+/// in one go) rather than streaming the JSON-argument bytes as
+/// deltas the way Bedrock does.
+///
+/// The first event seeds `state.response_id` / `state.response_created`
+/// and emits a leading chunk with `delta.role = "assistant"` so
+/// downstream consumers see the canonical OpenAI chunk sequence.
+pub(super) fn parse_gemini_stream_to_openai(
+    raw: &str,
+    state: &mut ChatStreamState,
+) -> Result<Vec<ChatCompletionChunk>> {
+    let event: GeminiGenerateContentResponse =
+        serde_json::from_str(raw).map_err(|err| GatewayError::Transform(err.to_string()))?;
+
+    let mut chunks: Vec<ChatCompletionChunk> = Vec::new();
+
+    // First event: seed state + emit role chunk.
+    let first = state.response_id.is_none();
+    if first {
+        state.response_id = Some(format!("gemini-native-{}", Uuid::new_v4()));
+        state.response_created = Some(current_unix_timestamp()?);
+        chunks.push(build_gemini_stream_chunk(
+            state,
+            ChatCompletionChunkDelta {
+                role: Some("assistant".into()),
+                content: None,
+                tool_calls: None,
+            },
+            None,
+            None,
+        )?);
+    }
+
+    let Some(candidate) = event.candidates.into_iter().next() else {
+        // No candidate: still emit a usage chunk if usageMetadata
+        // is present (Gemini sometimes splits the final usage
+        // event from the content events).
+        if let Some(usage) = event.usage_metadata {
+            state.input_tokens = Some(usage.prompt_token_count);
+            state.output_tokens = Some(usage.candidates_token_count);
+            chunks.push(build_gemini_stream_chunk(
+                state,
+                ChatCompletionChunkDelta::default(),
+                None,
+                Some(ChatCompletionUsage {
+                    prompt_tokens: usage.prompt_token_count,
+                    completion_tokens: usage.candidates_token_count,
+                    total_tokens: usage.total_token_count,
+                    prompt_tokens_details: None,
+                    completion_tokens_details: None,
+                }),
+            )?);
+        }
+        return Ok(chunks);
+    };
+
+    // Walk the candidate's parts, emitting deltas for text +
+    // function calls. Multiple parts in one event produce multiple
+    // chunks for clarity (clients accumulate by index).
+    for part in candidate.content.parts {
+        match part {
+            GeminiPart::Text { text } if !text.is_empty() => {
+                chunks.push(build_gemini_stream_chunk(
+                    state,
+                    ChatCompletionChunkDelta {
+                        role: None,
+                        content: Some(text),
+                        tool_calls: None,
+                    },
+                    None,
+                    None,
+                )?);
+            }
+            GeminiPart::Text { .. } => {}
+            GeminiPart::FunctionCall { function_call } => {
+                let tool_index = state.tool_call_accumulators.len();
+                let id = format!("call_{}", Uuid::new_v4().simple());
+                let args_json =
+                    serde_json::to_string(&function_call.args).unwrap_or_else(|_| "{}".into());
+                state.tool_call_accumulators.insert(
+                    (0, tool_index),
+                    ToolCallAccumulator {
+                        id: Some(id.clone()),
+                        kind: Some("function".into()),
+                        name: Some(function_call.name.clone()),
+                        arguments: args_json.clone(),
+                    },
+                );
+                chunks.push(build_gemini_stream_chunk(
+                    state,
+                    ChatCompletionChunkDelta {
+                        role: None,
+                        content: None,
+                        tool_calls: Some(vec![ChunkToolCall {
+                            index: tool_index,
+                            id: Some(id),
+                            r#type: Some("function".into()),
+                            function: Some(ChunkFunctionCall {
+                                name: Some(function_call.name),
+                                arguments: Some(args_json),
+                            }),
+                        }]),
+                    },
+                    None,
+                    None,
+                )?);
+            }
+            // Other variants (InlineData / FileData /
+            // FunctionResponse) don't appear in assistant
+            // responses on the chat path — drop defensively.
+            _ => {}
+        }
+    }
+
+    // Finish reason: emit a terminal chunk so clients see the
+    // OpenAI-style `finish_reason: stop/tool_calls/...` framing.
+    if let Some(reason) = candidate.finish_reason.as_deref() {
+        let mut mapped = map_finish_reason(reason);
+        // STOP + tool_calls present → "tool_calls" per OpenAI
+        // convention.
+        if mapped == "stop" && !state.tool_call_accumulators.is_empty() {
+            mapped = "tool_calls".into();
+        }
+        chunks.push(build_gemini_stream_chunk(
+            state,
+            ChatCompletionChunkDelta::default(),
+            Some(mapped),
+            None,
+        )?);
+    }
+
+    // Usage metadata: emit a usage chunk with the running totals.
+    if let Some(usage) = event.usage_metadata {
+        state.input_tokens = Some(usage.prompt_token_count);
+        state.output_tokens = Some(usage.candidates_token_count);
+        chunks.push(build_gemini_stream_chunk(
+            state,
+            ChatCompletionChunkDelta::default(),
+            None,
+            Some(ChatCompletionUsage {
+                prompt_tokens: usage.prompt_token_count,
+                completion_tokens: usage.candidates_token_count,
+                total_tokens: usage.total_token_count,
+                prompt_tokens_details: None,
+                completion_tokens_details: None,
+            }),
+        )?);
+    }
+
+    Ok(chunks)
+}
+
+fn build_gemini_stream_chunk(
+    state: &ChatStreamState,
+    delta: ChatCompletionChunkDelta,
+    finish_reason: Option<String>,
+    usage: Option<ChatCompletionUsage>,
+) -> Result<ChatCompletionChunk> {
+    Ok(ChatCompletionChunk {
+        id: state.response_id.clone().ok_or_else(|| {
+            GatewayError::Stream("gemini-native stream emitted a delta before id was seeded".into())
+        })?,
+        object: "chat.completion.chunk".into(),
+        created: state.response_created.ok_or_else(|| {
+            GatewayError::Stream("gemini-native stream missing response_created".into())
+        })?,
+        model: state.response_model.clone().unwrap_or_default(),
+        choices: vec![ChatCompletionChunkChoice {
+            index: 0,
+            delta,
+            finish_reason,
+        }],
+        usage,
+        system_fingerprint: None,
+    })
 }
 
 #[cfg(test)]
@@ -499,22 +833,24 @@ mod tests {
     }
 
     #[test]
-    fn streaming_request_rejected_with_helpful_error() {
+    fn streaming_flag_is_no_longer_rejected_at_translator() {
+        // Phase 3c: streaming flag passes through the translator;
+        // SSE chunks are translated downstream by
+        // `transform_stream_chunk`. The translator doesn't itself
+        // inspect `stream` — the gateway dispatches the
+        // streaming-vs-non-streaming path based on the flag.
         let req: ChatCompletionRequest = serde_json::from_value(json!({
             "model": "gemini-2.5-flash",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": true
         }))
         .unwrap();
-        let err = openai_to_gemini_request(&req).unwrap_err();
-        assert!(
-            err.to_string().contains("streaming") && err.to_string().contains("gemini"),
-            "error should mention streaming + suggest fallback: {err}"
-        );
+        let body = openai_to_gemini_request(&req).unwrap();
+        assert_eq!(body.contents.len(), 1);
     }
 
     #[test]
-    fn tools_request_rejected_with_helpful_error() {
+    fn tools_request_maps_to_function_declarations() {
         let req: ChatCompletionRequest = serde_json::from_value(json!({
             "model": "gemini-2.5-flash",
             "messages": [{"role": "user", "content": "hi"}],
@@ -522,7 +858,7 @@ mod tests {
                 "type": "function",
                 "function": {
                     "name": "get_weather",
-                    "description": "Get weather",
+                    "description": "Get current weather",
                     "parameters": {
                         "type": "object",
                         "properties": {"city": {"type": "string"}}
@@ -531,11 +867,215 @@ mod tests {
             }]
         }))
         .unwrap();
-        let err = openai_to_gemini_request(&req).unwrap_err();
-        assert!(
-            err.to_string().contains("tool") && err.to_string().contains("gemini"),
-            "error should mention tools + suggest fallback: {err}"
+        let body = openai_to_gemini_request(&req).unwrap();
+        let tools = body.tools.as_ref().expect("tools should be set");
+        assert_eq!(tools.len(), 1);
+        let decls = &tools[0].function_declarations;
+        assert_eq!(decls.len(), 1);
+        assert_eq!(decls[0].name, "get_weather");
+        assert_eq!(decls[0].description.as_deref(), Some("Get current weather"));
+        // Default tool_choice is AUTO.
+        let cfg = body
+            .tool_config
+            .as_ref()
+            .expect("tool_config when tools set");
+        assert_eq!(cfg.function_calling_config.mode, "AUTO");
+        assert!(cfg.function_calling_config.allowed_function_names.is_none());
+    }
+
+    #[test]
+    fn tool_choice_required_maps_to_any_mode() {
+        let req: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
+            "tool_choice": "required"
+        }))
+        .unwrap();
+        let body = openai_to_gemini_request(&req).unwrap();
+        let cfg = body.tool_config.as_ref().unwrap();
+        assert_eq!(cfg.function_calling_config.mode, "ANY");
+    }
+
+    #[test]
+    fn tool_choice_none_maps_to_none_mode() {
+        let req: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}],
+            "tool_choice": "none"
+        }))
+        .unwrap();
+        let body = openai_to_gemini_request(&req).unwrap();
+        let cfg = body.tool_config.as_ref().unwrap();
+        assert_eq!(cfg.function_calling_config.mode, "NONE");
+    }
+
+    #[test]
+    fn tool_choice_specific_function_constrains_allowed_names() {
+        let req: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "gemini-2.5-flash",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [
+                {"type": "function", "function": {"name": "get_weather", "parameters": {}}},
+                {"type": "function", "function": {"name": "get_news", "parameters": {}}}
+            ],
+            "tool_choice": {"type": "function", "function": {"name": "get_weather"}}
+        }))
+        .unwrap();
+        let body = openai_to_gemini_request(&req).unwrap();
+        let cfg = body.tool_config.as_ref().unwrap();
+        assert_eq!(cfg.function_calling_config.mode, "ANY");
+        assert_eq!(
+            cfg.function_calling_config
+                .allowed_function_names
+                .as_deref(),
+            Some(&["get_weather".to_string()] as &[String])
         );
+    }
+
+    #[test]
+    fn tool_message_role_maps_to_function_response_part() {
+        // Caller's history: user asks, assistant emits tool_call,
+        // caller replies with tool message. Gemini receives all
+        // three turns; the tool message becomes a user-role
+        // FunctionResponse turn matching the assistant's
+        // FunctionCall by name.
+        let req: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "gemini-2.5-flash",
+            "messages": [
+                {"role": "user", "content": "what's the weather in Tokyo?"},
+                {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "call_abc",
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"city\": \"Tokyo\"}"
+                        }
+                    }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_abc",
+                    "content": "{\"temperature\": 24}"
+                }
+            ],
+            "tools": [{
+                "type": "function",
+                "function": {"name": "get_weather", "parameters": {}}
+            }]
+        }))
+        .unwrap();
+        let body = openai_to_gemini_request(&req).unwrap();
+        assert_eq!(body.contents.len(), 3);
+
+        // Assistant turn carries one FunctionCall part.
+        let assistant = &body.contents[1];
+        assert_eq!(assistant.role.as_deref(), Some("model"));
+        assert_matches!(
+            &assistant.parts[0],
+            GeminiPart::FunctionCall { function_call }
+                if function_call.name == "get_weather"
+                && function_call.args["city"] == "Tokyo"
+        );
+
+        // Tool turn becomes a user-role FunctionResponse.
+        let tool = &body.contents[2];
+        assert_eq!(tool.role.as_deref(), Some("user"));
+        assert_matches!(
+            &tool.parts[0],
+            GeminiPart::FunctionResponse { function_response }
+                if function_response.name == "get_weather"
+                && function_response.response["temperature"] == 24
+        );
+    }
+
+    #[test]
+    fn assistant_with_tool_calls_no_content_translates() {
+        // Assistant turn with no `content` but populated tool_calls
+        // should not error — it produces a model-role turn with
+        // FunctionCall parts only.
+        let req: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "gemini-2.5-flash",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "call_x",
+                        "type": "function",
+                        "function": {"name": "ping", "arguments": "{}"}
+                    }]
+                }
+            ],
+            "tools": [{"type": "function", "function": {"name": "ping", "parameters": {}}}]
+        }))
+        .unwrap();
+        let body = openai_to_gemini_request(&req).unwrap();
+        let assistant = &body.contents[1];
+        assert_eq!(assistant.role.as_deref(), Some("model"));
+        assert_eq!(assistant.parts.len(), 1);
+        assert_matches!(
+            &assistant.parts[0],
+            GeminiPart::FunctionCall { function_call } if function_call.name == "ping"
+        );
+    }
+
+    #[test]
+    fn gemini_function_call_response_maps_to_openai_tool_calls() {
+        let req = user_request(json!([{"role": "user", "content": "weather?"}]));
+        let response: GeminiGenerateContentResponse = serde_json::from_value(json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        { "functionCall": { "name": "get_weather", "args": { "city": "Tokyo" } } }
+                    ]
+                },
+                "finishReason": "STOP"
+            }]
+        }))
+        .unwrap();
+        let openai = gemini_to_openai_response(&req, response).unwrap();
+        let choice = &openai.choices[0];
+        let calls = choice.message.tool_calls.as_ref().expect("tool_calls set");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "get_weather");
+        // Args round-trip as JSON string.
+        let parsed: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
+        assert_eq!(parsed["city"], "Tokyo");
+        assert!(calls[0].id.starts_with("call_"));
+        // STOP → tool_calls when tool_calls present (matches OpenAI convention).
+        assert_eq!(choice.finish_reason.as_deref(), Some("tool_calls"));
+    }
+
+    #[test]
+    fn mixed_text_and_function_call_response_emits_both() {
+        let req = user_request(json!([{"role": "user", "content": "x"}]));
+        let response: GeminiGenerateContentResponse = serde_json::from_value(json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        { "text": "looking up..." },
+                        { "functionCall": { "name": "lookup", "args": { "q": "x" } } }
+                    ]
+                },
+                "finishReason": "STOP"
+            }]
+        }))
+        .unwrap();
+        let openai = gemini_to_openai_response(&req, response).unwrap();
+        let choice = &openai.choices[0];
+        assert_matches!(
+            choice.message.content.as_ref().unwrap(),
+            MessageContent::Text(t) if t == "looking up..."
+        );
+        let calls = choice.message.tool_calls.as_ref().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "lookup");
     }
 
     #[test]
@@ -666,5 +1206,174 @@ mod tests {
             msg.contains("image/svg+xml") && msg.contains("allowed"),
             "error must name the offending mime + allow-list: {msg}"
         );
+    }
+
+    // ── Phase 3c: streaming tests ──
+
+    fn seed_state() -> ChatStreamState {
+        ChatStreamState {
+            response_model: Some("gemini-2.5-flash".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn streaming_first_event_emits_role_chunk_and_seeds_state() {
+        let mut state = seed_state();
+        let raw = json!({
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": "Hello"}]}
+            }]
+        })
+        .to_string();
+        let chunks = parse_gemini_stream_to_openai(&raw, &mut state).unwrap();
+        // First call emits role + text chunks.
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks[0].choices[0].delta.role.as_deref(),
+            Some("assistant")
+        );
+        assert!(
+            state
+                .response_id
+                .as_deref()
+                .unwrap()
+                .starts_with("gemini-native-")
+        );
+        assert!(state.response_created.is_some());
+        // Second call doesn't re-emit role.
+        let chunks2 = parse_gemini_stream_to_openai(&raw, &mut state).unwrap();
+        assert_eq!(chunks2.len(), 1);
+        assert!(chunks2[0].choices[0].delta.role.is_none());
+    }
+
+    #[test]
+    fn streaming_text_part_emits_content_delta() {
+        let mut state = seed_state();
+        let raw = json!({
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": "Hello world"}]}
+            }]
+        })
+        .to_string();
+        let chunks = parse_gemini_stream_to_openai(&raw, &mut state).unwrap();
+        // Role chunk + content chunk.
+        let content = chunks
+            .iter()
+            .find_map(|c| c.choices[0].delta.content.clone())
+            .expect("content delta");
+        assert_eq!(content, "Hello world");
+    }
+
+    #[test]
+    fn streaming_function_call_part_emits_tool_call_delta() {
+        let mut state = seed_state();
+        let raw = json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{
+                        "functionCall": {
+                            "name": "get_weather",
+                            "args": { "city": "Tokyo" }
+                        }
+                    }]
+                }
+            }]
+        })
+        .to_string();
+        let chunks = parse_gemini_stream_to_openai(&raw, &mut state).unwrap();
+        // Role chunk + tool_call chunk.
+        let tool_call_chunk = chunks
+            .iter()
+            .find(|c| c.choices[0].delta.tool_calls.is_some())
+            .expect("tool_call chunk");
+        let calls = tool_call_chunk.choices[0]
+            .delta
+            .tool_calls
+            .as_ref()
+            .unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].index, 0);
+        let fc = calls[0].function.as_ref().unwrap();
+        assert_eq!(fc.name.as_deref(), Some("get_weather"));
+        let args: serde_json::Value =
+            serde_json::from_str(fc.arguments.as_deref().unwrap()).unwrap();
+        assert_eq!(args["city"], "Tokyo");
+        // State should now carry one accumulator entry.
+        assert_eq!(state.tool_call_accumulators.len(), 1);
+    }
+
+    #[test]
+    fn streaming_finish_reason_emits_terminal_chunk() {
+        let mut state = seed_state();
+        let raw = json!({
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": "done"}]},
+                "finishReason": "STOP"
+            }]
+        })
+        .to_string();
+        let chunks = parse_gemini_stream_to_openai(&raw, &mut state).unwrap();
+        let terminal = chunks
+            .iter()
+            .find(|c| c.choices[0].finish_reason.is_some())
+            .expect("terminal chunk");
+        assert_eq!(terminal.choices[0].finish_reason.as_deref(), Some("stop"));
+
+        // STOP + tool_calls in state should map to "tool_calls".
+        let mut state2 = seed_state();
+        state2.tool_call_accumulators.insert(
+            (0, 0),
+            crate::traits::ToolCallAccumulator {
+                id: Some("call_x".into()),
+                kind: Some("function".into()),
+                name: Some("f".into()),
+                arguments: "{}".into(),
+            },
+        );
+        let raw2 = json!({
+            "candidates": [{
+                "content": {"role": "model", "parts": []},
+                "finishReason": "STOP"
+            }]
+        })
+        .to_string();
+        let chunks2 = parse_gemini_stream_to_openai(&raw2, &mut state2).unwrap();
+        let terminal2 = chunks2
+            .iter()
+            .find(|c| c.choices[0].finish_reason.is_some())
+            .unwrap();
+        assert_eq!(
+            terminal2.choices[0].finish_reason.as_deref(),
+            Some("tool_calls")
+        );
+    }
+
+    #[test]
+    fn streaming_usage_metadata_writes_state_tokens() {
+        let mut state = seed_state();
+        let raw = json!({
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": "x"}]}
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 5,
+                "candidatesTokenCount": 3,
+                "totalTokenCount": 8
+            }
+        })
+        .to_string();
+        let chunks = parse_gemini_stream_to_openai(&raw, &mut state).unwrap();
+        assert_eq!(state.input_tokens, Some(5));
+        assert_eq!(state.output_tokens, Some(3));
+        let usage_chunk = chunks
+            .iter()
+            .find(|c| c.usage.is_some())
+            .expect("usage chunk");
+        let usage = usage_chunk.usage.as_ref().unwrap();
+        assert_eq!(usage.prompt_tokens, 5);
+        assert_eq!(usage.completion_tokens, 3);
+        assert_eq!(usage.total_tokens, 8);
     }
 }

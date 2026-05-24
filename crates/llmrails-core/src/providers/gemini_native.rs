@@ -108,14 +108,10 @@ impl ChatTransform for GeminiNativeDef {
 
     fn transform_stream_chunk(
         &self,
-        _raw: &str,
-        _state: &mut ChatStreamState,
+        raw: &str,
+        state: &mut ChatStreamState,
     ) -> Result<Vec<ChatCompletionChunk>> {
-        Err(GatewayError::Bridge(
-            "gemini-native: streaming not yet supported — fall back to the `gemini` \
-             OpenAI-compat provider until Phase 3a follow-up lands"
-                .into(),
-        ))
+        transform::parse_gemini_stream_to_openai(raw, state)
     }
 }
 

@@ -184,12 +184,42 @@ impl FormatHandlerAdapter for ResponsesAdapter {
                             if needs_external_inline =>
                         {
                             let owned = url_str.to_string();
-                            let (bytes, fmt) = resolver.fetch_external(&owned, fetcher).await?;
-                            use base64::Engine as _;
-                            Some(format!(
-                                "data:image/{fmt};base64,{}",
-                                base64::engine::general_purpose::STANDARD.encode(&bytes)
-                            ))
+                            if supports_files_api_fallback {
+                                let outcome = resolver
+                                    .fetch_external_with_oversize_fallback(
+                                        &owned,
+                                        fetcher,
+                                        25 * 1024 * 1024,
+                                        principal_api_key_id,
+                                        files_api_uploader,
+                                        files_api_cache,
+                                        provider_api_key,
+                                    )
+                                    .await?;
+                                match outcome {
+                                    crate::multimodal::resolver::HttpFetchOutcome::Inline {
+                                        bytes,
+                                        format,
+                                    } => {
+                                        use base64::Engine as _;
+                                        Some(format!(
+                                            "data:image/{format};base64,{}",
+                                            base64::engine::general_purpose::STANDARD
+                                                .encode(&bytes)
+                                        ))
+                                    }
+                                    crate::multimodal::resolver::HttpFetchOutcome::Uploaded(
+                                        url,
+                                    ) => Some(url),
+                                }
+                            } else {
+                                let (bytes, fmt) = resolver.fetch_external(&owned, fetcher).await?;
+                                use base64::Engine as _;
+                                Some(format!(
+                                    "data:image/{fmt};base64,{}",
+                                    base64::engine::general_purpose::STANDARD.encode(&bytes)
+                                ))
+                            }
                         }
                         _ => None,
                     };

@@ -57,6 +57,20 @@ impl ResolvedBlob {
     }
 }
 
+/// Outcome of [`FileResolver::fetch_external_with_oversize_fallback`].
+/// Routes the adapter between the inline path (small images) and
+/// the Files-API upload path (oversized images on `gemini-native`).
+#[derive(Debug)]
+pub enum HttpFetchOutcome {
+    Inline {
+        bytes: bytes::Bytes,
+        format: &'static str,
+    },
+    /// Already-composed `gemini-file:<mime>;<uri>` URL the
+    /// translator emits as a `FileData` part.
+    Uploaded(String),
+}
+
 /// Per-request multimodal resolution scratchpad.
 pub struct FileResolver {
     policy: RouteMultimodal,
@@ -195,6 +209,113 @@ impl FileResolver {
             )
         })?;
         let result = uploader.upload(api_key, &mime_type, blob.bytes).await?;
+        if let Some(cache) = cache {
+            cache.record(principal_api_key_id, hash, &result);
+        }
+        Ok(format!(
+            "gemini-file:{};{}",
+            result.mime_type, result.file_uri
+        ))
+    }
+
+    /// Fetch an `http(s)://` URL with a raised cap and decide
+    /// between inline (size ≤ inline-ceiling) and Files-API upload
+    /// (size > inline-ceiling) based on the resolved bytes' size.
+    ///
+    /// Returns `Either::Left((bytes, format))` for the inline path
+    /// and `Either::Right(gemini_file_url)` for the upload path.
+    /// Used by Phase 3c's `http(s)://` oversized fallback on
+    /// `gemini-native` routes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fetch_external_with_oversize_fallback(
+        &mut self,
+        url: &str,
+        fetcher: Option<&std::sync::Arc<super::ExternalFetcher>>,
+        oversize_cap: usize,
+        principal_api_key_id: &str,
+        uploader: Option<&std::sync::Arc<super::GeminiFilesClient>>,
+        cache: Option<&std::sync::Arc<super::GeminiFilesCache>>,
+        provider_api_key: Option<&str>,
+    ) -> Result<HttpFetchOutcome, MultimodalError> {
+        if !self.policy.allow_external_urls {
+            metrics::record_multimodal_resolve("http_url", "blocked");
+            return Err(MultimodalError::ExternalUrlBlocked(
+                "external URL inlining is disabled on this route".into(),
+            ));
+        }
+        let fetcher = fetcher.ok_or_else(|| {
+            MultimodalError::Storage(
+                "external image fetch requested but no fetcher is wired (boot config gap)".into(),
+            )
+        })?;
+        let inline_ceiling = self.policy.max_inline_bytes_per_request as usize;
+        let (bytes, format) = fetcher.fetch_with_cap(url, Some(oversize_cap)).await?;
+        if bytes.len() <= inline_ceiling {
+            // Charge against the running inline tally so subsequent
+            // file:<id> resolutions in the same request still see
+            // the ceiling.
+            self.charge_against_ceiling(bytes.len() as u64)?;
+            metrics::record_multimodal_resolve("http_url", "success");
+            return Ok(HttpFetchOutcome::Inline { bytes, format });
+        }
+        // Oversized: upload via the Files API instead.
+        let mime_type = format!("image/{format}");
+        let url_out = self
+            .upload_fetched_bytes(
+                bytes,
+                &mime_type,
+                principal_api_key_id,
+                uploader,
+                cache,
+                provider_api_key,
+            )
+            .await?;
+        metrics::record_multimodal_resolve("http_url", "success_uploaded");
+        Ok(HttpFetchOutcome::Uploaded(url_out))
+    }
+
+    /// Upload pre-fetched bytes (typically from
+    /// [`crate::multimodal::ExternalFetcher`]) to the upstream
+    /// provider's Files API. Mirrors
+    /// [`Self::upload_to_files_api`] but skips the FileStore
+    /// round-trip — used by Phase 3c's `http(s)://` oversized
+    /// fallback path where the bytes have already been pulled from
+    /// the external URL.
+    ///
+    /// Cache key is `(principal_api_key_id, sha256(bytes))`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_fetched_bytes(
+        &mut self,
+        bytes: bytes::Bytes,
+        mime_type: &str,
+        principal_api_key_id: &str,
+        uploader: Option<&std::sync::Arc<super::GeminiFilesClient>>,
+        cache: Option<&std::sync::Arc<super::GeminiFilesCache>>,
+        provider_api_key: Option<&str>,
+    ) -> Result<String, MultimodalError> {
+        use sha2::{Digest, Sha256};
+        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+
+        if let Some(cache) = cache
+            && let Some(cached) = cache.lookup(principal_api_key_id, &hash)
+        {
+            return Ok(format!(
+                "gemini-file:{};{}",
+                cached.mime_type, cached.file_uri
+            ));
+        }
+
+        let uploader = uploader.ok_or_else(|| {
+            MultimodalError::FilesApiUploadFailed(
+                "files api uploader not wired (boot config gap)".into(),
+            )
+        })?;
+        let api_key = provider_api_key.ok_or_else(|| {
+            MultimodalError::FilesApiUploadFailed(
+                "upstream provider api key missing for files api upload".into(),
+            )
+        })?;
+        let result = uploader.upload(api_key, mime_type, bytes).await?;
         if let Some(cache) = cache {
             cache.record(principal_api_key_id, hash, &result);
         }
