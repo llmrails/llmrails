@@ -4,6 +4,7 @@ pub mod bedrock;
 pub mod common;
 pub mod embed;
 pub mod files;
+pub mod gemini;
 pub mod image;
 pub mod openai;
 pub mod response;

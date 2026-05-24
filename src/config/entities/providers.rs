@@ -36,6 +36,8 @@ pub enum ProviderConfig {
     FireworksAi(configs::FireworksAiProviderConfig),
     #[serde(rename = "gemini")]
     Gemini(configs::GeminiProviderConfig),
+    #[serde(rename = "gemini-native")]
+    GeminiNative(configs::GeminiNativeProviderConfig),
     #[serde(rename = "groq")]
     Groq(configs::GroqProviderConfig),
     #[serde(rename = "xai")]
@@ -74,6 +76,7 @@ impl ProviderConfig {
             Self::DeepSeek(_) => identifiers::DEEPSEEK,
             Self::FireworksAi(_) => identifiers::FIREWORKS_AI,
             Self::Gemini(_) => identifiers::GEMINI,
+            Self::GeminiNative(_) => identifiers::GEMINI_NATIVE,
             Self::Groq(_) => identifiers::GROQ,
             Self::Xai(_) => identifiers::XAI,
             Self::Mistral(_) => identifiers::MISTRAL,
@@ -112,6 +115,7 @@ impl ProviderConfig {
             Self::ZhipuAi(c) => Some(c.api_key.as_str()),
             Self::Anthropic(c) => Some(c.api_key.as_str()),
             Self::Gemini(c) => Some(c.api_key.as_str()),
+            Self::GeminiNative(c) => Some(c.api_key.as_str()),
             Self::Azure(c) => Some(c.api_key.as_str()),
             Self::Bedrock(_) => None,
         }
@@ -139,6 +143,7 @@ impl ProviderConfig {
             Self::ZhipuAi(c) => c.api_base.as_deref(),
             Self::Anthropic(c) => c.api_base.as_deref(),
             Self::Gemini(c) => c.api_base.as_deref(),
+            Self::GeminiNative(c) => c.api_base.as_deref(),
             Self::Azure(c) => Some(c.api_base.as_str()),
             Self::Bedrock(_) => None,
         }
@@ -193,7 +198,10 @@ impl Provider {
     /// pre-fetch external URLs via the SSRF-hardened
     /// [`crate::multimodal::ExternalFetcher`].
     pub fn accepts_external_image_urls(&self) -> bool {
-        !matches!(self.provider_type(), identifiers::BEDROCK)
+        !matches!(
+            self.provider_type(),
+            identifiers::BEDROCK | identifiers::GEMINI_NATIVE
+        )
     }
 }
 
