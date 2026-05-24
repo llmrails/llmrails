@@ -18,8 +18,9 @@ use crate::{
         types::{
             common::Usage,
             openai::responses::{
-                ResponsesApiRequest, ResponsesApiResponse, ResponsesApiStreamEvent, ResponsesInput,
-                ResponsesInputItem, ResponsesOutputContent, ResponsesOutputItem, ResponsesTool,
+                ResponsesApiRequest, ResponsesApiResponse, ResponsesApiStreamEvent,
+                ResponsesContent, ResponsesContentPart, ResponsesInput, ResponsesInputItem,
+                ResponsesOutputContent, ResponsesOutputItem, ResponsesTool,
             },
         },
     },
@@ -58,6 +59,82 @@ impl FormatHandlerAdapter for ResponsesAdapter {
 
     fn set_model(request: &mut Self::Request, model: String) {
         request.model = model;
+    }
+
+    fn resolve_multimodal<'a>(
+        request: &'a mut Self::Request,
+        resolver: &'a mut crate::multimodal::FileResolver,
+        files: &'a std::sync::Arc<dyn crate::files::FileStore>,
+        principal_api_key_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), crate::proxy::plugin::PluginRejection>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let ResponsesInput::Items(items) = &mut request.input else {
+                return Ok(());
+            };
+            for item in items.iter_mut() {
+                let ResponsesInputItem::Message { content, .. } = item else {
+                    continue;
+                };
+                let ResponsesContent::Parts(parts) = content else {
+                    continue;
+                };
+                for part in parts.iter_mut() {
+                    let ResponsesContentPart::InputImage {
+                        image_url, file_id, ..
+                    } = part
+                    else {
+                        continue;
+                    };
+                    // file_id (OpenAI-native) wins when both fields
+                    // are populated. We resolve it directly against
+                    // the FileStore — no scheme parsing — and clear
+                    // the field so the consumed reference doesn't
+                    // leak upstream.
+                    if let Some(id) = file_id.clone() {
+                        let blob = resolver
+                            .resolve_file(&id, principal_api_key_id, files.as_ref())
+                            .await?;
+                        let media_type = if blob.media_type.is_empty() {
+                            "application/octet-stream"
+                        } else {
+                            blob.media_type.as_str()
+                        };
+                        use base64::Engine as _;
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(&blob.bytes);
+                        *image_url = Some(format!("data:{media_type};base64,{encoded}"));
+                        *file_id = None;
+                        continue;
+                    }
+                    let Some(url) = image_url.as_mut() else {
+                        continue;
+                    };
+                    let crate::multimodal::ImageUrlScheme::File(id) =
+                        crate::multimodal::parse_image_url_scheme(url)?
+                    else {
+                        // data: / http(s):// pass through verbatim.
+                        continue;
+                    };
+                    let blob = resolver
+                        .resolve_file(id, principal_api_key_id, files.as_ref())
+                        .await?;
+                    let media_type = if blob.media_type.is_empty() {
+                        "application/octet-stream"
+                    } else {
+                        blob.media_type.as_str()
+                    };
+                    use base64::Engine as _;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&blob.bytes);
+                    *url = format!("data:{media_type};base64,{encoded}");
+                }
+            }
+            Ok(())
+        })
     }
 
     fn resolve_prompt_ref<'a>(
@@ -828,6 +905,261 @@ mod prompt_resolution_tests {
             .await
             .unwrap_err();
         assert!(matches!(err, PluginRejection::BadRequest(_)));
+    }
+}
+
+#[cfg(test)]
+mod multimodal_resolution_tests {
+    //! Phase 1b coverage for the Responses adapter's
+    //! `resolve_multimodal` override. Two distinct file-resolution
+    //! paths exist:
+    //!
+    //! * `file_id` — OpenAI-native field on `InputImage`. Resolved
+    //!   directly against the FileStore without scheme parsing,
+    //!   inlined into `image_url`, and cleared.
+    //! * `image_url` containing `file:<id>` — gateway-extension
+    //!   scheme. Resolved via the shared parser. `data:` / `http:` urls
+    //!   pass through.
+    //!
+    //! `file_id` takes precedence when both are present.
+    use std::sync::Arc;
+
+    use base64::Engine as _;
+    use bytes::Bytes;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::entities::routes::RouteMultimodal;
+    use crate::files::{FileStore, LocalFileStore};
+    use crate::multimodal::{FileResolver, MultimodalError};
+    use crate::proxy::plugin::PluginRejection;
+
+    async fn upload(
+        store: &dyn FileStore,
+        filename: &str,
+        bytes: &[u8],
+        api_key_id: Option<&str>,
+    ) -> String {
+        store
+            .put(
+                filename.to_string(),
+                "vision".to_string(),
+                Bytes::copy_from_slice(bytes),
+                api_key_id.map(String::from),
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    fn policy_with_ceiling(bytes: u64) -> RouteMultimodal {
+        RouteMultimodal {
+            enabled: true,
+            max_inline_bytes_per_request: bytes,
+            allow_external_urls: true,
+            allow_file_refs: true,
+        }
+    }
+
+    fn empty_request() -> ResponsesApiRequest {
+        serde_json::from_value(json!({ "model": "gpt-4.1", "input": "ignored" })).expect("fixture")
+    }
+
+    fn request_with_input_image(
+        image_url: Option<&str>,
+        file_id: Option<&str>,
+    ) -> ResponsesApiRequest {
+        let mut req = empty_request();
+        req.input = ResponsesInput::Items(vec![ResponsesInputItem::Message {
+            role: "user".into(),
+            content: ResponsesContent::Parts(vec![
+                ResponsesContentPart::InputText {
+                    text: "describe this".into(),
+                },
+                ResponsesContentPart::InputImage {
+                    image_url: image_url.map(str::to_string),
+                    file_id: file_id.map(str::to_string),
+                    detail: None,
+                },
+            ]),
+        }]);
+        req
+    }
+
+    fn extract_input_image(req: &ResponsesApiRequest) -> (Option<&str>, Option<&str>) {
+        match &req.input {
+            ResponsesInput::Items(items) => match &items[0] {
+                ResponsesInputItem::Message { content, .. } => match content {
+                    ResponsesContent::Parts(parts) => match &parts[1] {
+                        ResponsesContentPart::InputImage {
+                            image_url, file_id, ..
+                        } => (image_url.as_deref(), file_id.as_deref()),
+                        other => panic!("expected InputImage, got {other:?}"),
+                    },
+                    other => panic!("expected Parts, got {other:?}"),
+                },
+                other => panic!("expected Message, got {other:?}"),
+            },
+            other => panic!("expected Items, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_url_inlined_to_data_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "cat.png", b"\x89PNG bytes", Some("key-1")).await;
+
+        let mut req = request_with_input_image(Some(&format!("file:{id}")), None);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
+        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+
+        let expected = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b"\x89PNG bytes")
+        );
+        let (image_url, file_id) = extract_input_image(&req);
+        assert_eq!(image_url, Some(expected.as_str()));
+        assert_eq!(file_id, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cross_key_resolves_to_403_via_forbidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "secret.pdf", b"%PDF", Some("key-owner")).await;
+        let mut req = request_with_input_image(Some(&format!("file:{id}")), None);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        let err =
+            ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-attacker")
+                .await
+                .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::Forbidden(_))
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn over_ceiling_resolves_to_413_via_too_large() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "big.png", b"0123456789", Some("key-1")).await;
+        let mut req = request_with_input_image(Some(&format!("file:{id}")), None);
+        let mut resolver = FileResolver::new(policy_with_ceiling(8));
+        let err = ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::TooLarge { .. })
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_id_resolves_to_404_via_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let mut req = request_with_input_image(Some("file:file-does-not-exist"), None);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        let err = ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_url_preserved_verbatim_including_query_string() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let signed = "https://bucket.s3.example.com/key.png?X-Signature=xyz&Expires=1700000000";
+        let mut req = request_with_input_image(Some(signed), None);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        let (image_url, _) = extract_input_image(&req);
+        assert_eq!(image_url, Some(signed));
+        assert_eq!(resolver.inlined_bytes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn data_url_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let data_url = "data:image/png;base64,iVBORw0KGgo=";
+        let mut req = request_with_input_image(Some(data_url), None);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        let (image_url, _) = extract_input_image(&req);
+        assert_eq!(image_url, Some(data_url));
+        assert_eq!(resolver.inlined_bytes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_file_id_resolves_and_clears_file_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "diagram.png", b"PNG-bytes", Some("key-1")).await;
+        let mut req = request_with_input_image(None, Some(&id));
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        let (image_url, file_id) = extract_input_image(&req);
+        let expected = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b"PNG-bytes")
+        );
+        assert_eq!(image_url, Some(expected.as_str()));
+        assert_eq!(file_id, None, "consumed file_id must be cleared");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_file_id_cross_key_resolves_to_403() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "secret.pdf", b"%PDF", Some("key-owner")).await;
+        let mut req = request_with_input_image(None, Some(&id));
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        let err =
+            ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-attacker")
+                .await
+                .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::Forbidden(_))
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_id_takes_precedence_over_image_url_when_both_set() {
+        // file_id resolves; image_url is overwritten by the inline
+        // data: URL even if its original value would itself have been
+        // valid. Mirrors the spec contract noted in the adapter.
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "winner.png", b"WINNER", Some("key-1")).await;
+        let mut req = request_with_input_image(Some("https://example.test/loser.png"), Some(&id));
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        let (image_url, file_id) = extract_input_image(&req);
+        let expected = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(b"WINNER")
+        );
+        assert_eq!(image_url, Some(expected.as_str()));
+        assert_eq!(file_id, None);
     }
 }
 

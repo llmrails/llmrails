@@ -18,7 +18,7 @@ use crate::{
             anthropic::{
                 AnthropicContent, AnthropicContentBlock, AnthropicMessage,
                 AnthropicMessagesRequest, AnthropicMessagesResponse, AnthropicStreamEvent,
-                AnthropicTool, SystemBlock, SystemPrompt,
+                AnthropicTool, DocumentSource, ImageSource, SystemBlock, SystemPrompt,
             },
             common::Usage,
         },
@@ -75,6 +75,90 @@ impl FormatHandlerAdapter for MessagesAdapter {
 
     fn set_model(request: &mut Self::Request, model: String) {
         request.model = model;
+    }
+
+    fn resolve_multimodal<'a>(
+        request: &'a mut Self::Request,
+        resolver: &'a mut crate::multimodal::FileResolver,
+        files: &'a std::sync::Arc<dyn crate::files::FileStore>,
+        principal_api_key_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), crate::proxy::plugin::PluginRejection>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            for msg in request.messages.iter_mut() {
+                let AnthropicContent::Blocks(blocks) = &mut msg.content else {
+                    continue;
+                };
+                for block in blocks.iter_mut() {
+                    match block {
+                        AnthropicContentBlock::Image { source, .. } => {
+                            let ImageSource::Url { url } = source else {
+                                continue;
+                            };
+                            let crate::multimodal::ImageUrlScheme::File(id) =
+                                crate::multimodal::parse_image_url_scheme(url)?
+                            else {
+                                // http(s):// is fetched server-side by
+                                // Anthropic; data: URLs are unusual in
+                                // the Url variant but pass through.
+                                continue;
+                            };
+                            let blob = resolver
+                                .resolve_file(id, principal_api_key_id, files.as_ref())
+                                .await?;
+                            let media_type = if blob.media_type.is_empty() {
+                                "application/octet-stream".to_string()
+                            } else {
+                                blob.media_type.clone()
+                            };
+                            use base64::Engine as _;
+                            let encoded =
+                                base64::engine::general_purpose::STANDARD.encode(&blob.bytes);
+                            *source = ImageSource::Base64 {
+                                media_type,
+                                data: encoded,
+                            };
+                        }
+                        AnthropicContentBlock::Document { source, .. } => {
+                            let DocumentSource::Url { url } = source else {
+                                continue;
+                            };
+                            let crate::multimodal::ImageUrlScheme::File(id) =
+                                crate::multimodal::parse_image_url_scheme(url)?
+                            else {
+                                continue;
+                            };
+                            let blob = resolver
+                                .resolve_file(id, principal_api_key_id, files.as_ref())
+                                .await?;
+                            let media_type = if blob.media_type.is_empty() {
+                                log::debug!(
+                                    "document source for {id} has no detected media \
+                                     type; falling back to application/octet-stream"
+                                );
+                                "application/octet-stream".to_string()
+                            } else {
+                                blob.media_type.clone()
+                            };
+                            use base64::Engine as _;
+                            let encoded =
+                                base64::engine::general_purpose::STANDARD.encode(&blob.bytes);
+                            *source = DocumentSource::Base64 {
+                                media_type,
+                                data: encoded,
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     fn resolve_prompt_ref<'a>(
@@ -841,6 +925,274 @@ mod prompt_resolution_tests {
             .unwrap();
         assert!(resolved.is_none());
         assert!(req.system.is_none());
+    }
+}
+
+#[cfg(test)]
+mod multimodal_resolution_tests {
+    //! Phase 1b coverage for the Anthropic Messages adapter's
+    //! `resolve_multimodal` override. Walks `messages[].content`
+    //! blocks; for Image / Document blocks with `Url { url: "file:..." }`
+    //! sources, swaps in `Base64` sources containing the resolved bytes.
+    use std::sync::Arc;
+
+    use base64::Engine as _;
+    use bytes::Bytes;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::config::entities::routes::RouteMultimodal;
+    use crate::files::{FileStore, LocalFileStore};
+    use crate::multimodal::{FileResolver, MultimodalError};
+    use crate::proxy::plugin::PluginRejection;
+
+    async fn upload(
+        store: &dyn FileStore,
+        filename: &str,
+        bytes: &[u8],
+        api_key_id: Option<&str>,
+    ) -> String {
+        store
+            .put(
+                filename.to_string(),
+                "vision".to_string(),
+                Bytes::copy_from_slice(bytes),
+                api_key_id.map(String::from),
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    fn policy_with_ceiling(bytes: u64) -> RouteMultimodal {
+        RouteMultimodal {
+            enabled: true,
+            max_inline_bytes_per_request: bytes,
+            allow_external_urls: true,
+            allow_file_refs: true,
+        }
+    }
+
+    fn empty_request() -> AnthropicMessagesRequest {
+        AnthropicMessagesRequest {
+            model: "claude-3-5-sonnet".into(),
+            messages: Vec::new(),
+            max_tokens: 1024,
+            cache_control: None,
+            system: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stop_sequences: None,
+            stream: None,
+            metadata: None,
+            tools: None,
+            tool_choice: None,
+            prompt: None,
+        }
+    }
+
+    fn image_request_with_url(url: &str) -> AnthropicMessagesRequest {
+        let mut req = empty_request();
+        req.messages.push(AnthropicMessage {
+            role: "user".into(),
+            content: AnthropicContent::Blocks(vec![AnthropicContentBlock::Image {
+                source: ImageSource::Url { url: url.into() },
+                cache_control: None,
+            }]),
+        });
+        req
+    }
+
+    fn document_request_with_url(url: &str) -> AnthropicMessagesRequest {
+        let mut req = empty_request();
+        req.messages.push(AnthropicMessage {
+            role: "user".into(),
+            content: AnthropicContent::Blocks(vec![AnthropicContentBlock::Document {
+                source: DocumentSource::Url { url: url.into() },
+                cache_control: None,
+            }]),
+        });
+        req
+    }
+
+    fn extract_image_source(req: &AnthropicMessagesRequest) -> &ImageSource {
+        match &req.messages[0].content {
+            AnthropicContent::Blocks(blocks) => match &blocks[0] {
+                AnthropicContentBlock::Image { source, .. } => source,
+                other => panic!("expected Image, got {other:?}"),
+            },
+            other => panic!("expected Blocks, got {other:?}"),
+        }
+    }
+
+    fn extract_document_source(req: &AnthropicMessagesRequest) -> &DocumentSource {
+        match &req.messages[0].content {
+            AnthropicContent::Blocks(blocks) => match &blocks[0] {
+                AnthropicContentBlock::Document { source, .. } => source,
+                other => panic!("expected Document, got {other:?}"),
+            },
+            other => panic!("expected Blocks, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn file_url_inlined_to_base64_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "cat.png", b"\x89PNG bytes", Some("key-1")).await;
+
+        let mut req = image_request_with_url(&format!("file:{id}"));
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+
+        let expected = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG bytes");
+        match extract_image_source(&req) {
+            ImageSource::Base64 { media_type, data } => {
+                assert_eq!(media_type, "image/png");
+                assert_eq!(data, &expected);
+            }
+            other => panic!("expected Base64 source, got {other:?}"),
+        }
+        assert_eq!(resolver.inlined_bytes(), 10);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cross_key_resolves_to_403_via_forbidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "secret.pdf", b"%PDF", Some("key-owner")).await;
+        let mut req = image_request_with_url(&format!("file:{id}"));
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        let err =
+            MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-attacker")
+                .await
+                .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::Forbidden(_))
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn over_ceiling_resolves_to_413_via_too_large() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "big.png", b"0123456789", Some("key-1")).await;
+        let mut req = image_request_with_url(&format!("file:{id}"));
+        let mut resolver = FileResolver::new(policy_with_ceiling(8));
+        let err = MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::TooLarge { .. })
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_id_resolves_to_404_via_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let mut req = image_request_with_url("file:file-does-not-exist");
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        let err = MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PluginRejection::Multimodal(MultimodalError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_url_preserved_verbatim_including_query_string() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let signed = "https://bucket.s3.example.com/key.png?X-Signature=xyz&Expires=1700000000";
+        let mut req = image_request_with_url(signed);
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        match extract_image_source(&req) {
+            ImageSource::Url { url } => assert_eq!(url, signed),
+            other => panic!("Url source must round-trip untouched, got {other:?}"),
+        }
+        assert_eq!(resolver.inlined_bytes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn base64_source_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let mut req = empty_request();
+        req.messages.push(AnthropicMessage {
+            role: "user".into(),
+            content: AnthropicContent::Blocks(vec![AnthropicContentBlock::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "iVBORw0KGgo=".into(),
+                },
+                cache_control: None,
+            }]),
+        });
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        match extract_image_source(&req) {
+            ImageSource::Base64 { media_type, data } => {
+                assert_eq!(media_type, "image/png");
+                assert_eq!(data, "iVBORw0KGgo=");
+            }
+            other => panic!("Base64 source must round-trip untouched, got {other:?}"),
+        }
+        assert_eq!(resolver.inlined_bytes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn document_block_with_file_url_inlines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(store.as_ref(), "report.pdf", b"%PDF-1.4", Some("key-1")).await;
+        let mut req = document_request_with_url(&format!("file:{id}"));
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        match extract_document_source(&req) {
+            DocumentSource::Base64 { media_type, data } => {
+                assert_eq!(media_type, "application/pdf");
+                assert_eq!(
+                    data,
+                    &base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4")
+                );
+            }
+            other => panic!("expected Base64, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn document_inline_falls_back_to_octet_stream() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        // No extension → media_type_from_file_object() returns empty,
+        // adapter falls back to application/octet-stream.
+        let id = upload(store.as_ref(), "unlabelled", b"opaque", Some("key-1")).await;
+        let mut req = document_request_with_url(&format!("file:{id}"));
+        let mut resolver = FileResolver::new(policy_with_ceiling(1024));
+        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, "key-1")
+            .await
+            .unwrap();
+        match extract_document_source(&req) {
+            DocumentSource::Base64 { media_type, .. } => {
+                assert_eq!(media_type, "application/octet-stream");
+            }
+            other => panic!("expected Base64, got {other:?}"),
+        }
     }
 }
 

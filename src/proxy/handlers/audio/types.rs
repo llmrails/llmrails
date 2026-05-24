@@ -34,7 +34,9 @@ impl From<PluginRejection> for AudioError {
             PluginRejection::CircuitOpen(e) => {
                 Self::RateLimitError(RateLimitError::Raw(e.into_response()))
             }
-            other @ (PluginRejection::Guardrail(_) | PluginRejection::BadRequest(_)) => {
+            other @ (PluginRejection::Guardrail(_)
+            | PluginRejection::BadRequest(_)
+            | PluginRejection::Multimodal(_)) => {
                 Self::RateLimitError(RateLimitError::Raw(other.into_response()))
             }
         }

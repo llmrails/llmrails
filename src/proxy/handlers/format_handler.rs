@@ -208,6 +208,34 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
         Box::pin(async { Ok(None) })
     }
 
+    /// Pre-dispatch hook: walk the request's multimodal content and
+    /// resolve every gateway-managed reference (`file:<id>` URLs in
+    /// `image_url.url` fields; native `file_id` fields where the
+    /// format has one) into inline base64. Runs between
+    /// `resolve_prompt_ref` and input guardrails so guardrails and the
+    /// cache key both see the resolved payload.
+    ///
+    /// `resolver` is owned by the caller so the byte-ceiling tally
+    /// accumulates across the whole walk; the caller emits
+    /// `multimodal_inlined_bytes_total` once after the call using
+    /// [`crate::multimodal::FileResolver::inlined_bytes`].
+    ///
+    /// Default: no-op. Adapters that don't accept multimodal input
+    /// (or that haven't been ported yet) keep today's behaviour —
+    /// `file:<id>` references just flow through to upstream, where
+    /// they'll be rejected.
+    #[allow(clippy::result_large_err)]
+    fn resolve_multimodal<'a>(
+        request: &'a mut Self::Request,
+        resolver: &'a mut crate::multimodal::FileResolver,
+        files: &'a std::sync::Arc<dyn crate::files::FileStore>,
+        principal_api_key_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PluginRejection>> + Send + 'a>>
+    {
+        let _ = (request, resolver, files, principal_api_key_id);
+        Box::pin(async { Ok(()) })
+    }
+
     /// Merge a list of MCP-resolved tools into the request, in the
     /// format-native shape. Implementations should be additive — if
     /// the caller has already specified tools, the MCP tools are
@@ -455,6 +483,45 @@ where
         );
     }
 
+    // Calling principal's api-key resource id. Needed by both the
+    // multimodal resolver (per-key file isolation) and the cache key
+    // (per-key cache scope). Falls back to None when the auth
+    // middleware didn't seed an ApiKey extension; cache-key + resolver
+    // both tolerate it.
+    let principal_key_id: Option<String> = {
+        let ext = request_ctx.extensions().await;
+        ext.get::<ResourceEntry<ApiKey>>().map(|k| k.id.clone())
+    };
+
+    // Multimodal resolution: walk the request body, resolve every
+    // `file:<id>` reference (and Responses' native `file_id` field)
+    // into inline base64 against the gateway's FileStore. Sits between
+    // prompt resolution and input guardrails so guardrails / cache
+    // key / upstream all see the resolved payload — a re-issue of the
+    // same `file:<id>` content hits the cache.
+    let multimodal_policy = resolved
+        .route
+        .as_ref()
+        .and_then(|r| r.multimodal.clone())
+        .unwrap_or_default();
+    if multimodal_policy.enabled {
+        let provider_label = resolved
+            .attempts
+            .first()
+            .and_then(|m| m.provider(resources.as_ref()))
+            .map(|p| p.provider_type().to_string())
+            .unwrap_or_default();
+        let mut resolver = crate::multimodal::FileResolver::new(multimodal_policy);
+        let pk = principal_key_id.as_deref().unwrap_or("");
+        A::resolve_multimodal(&mut request_data, &mut resolver, state.files(), pk).await?;
+        if resolver.inlined_bytes() > 0 {
+            crate::utils::metrics::add_multimodal_inlined_bytes(
+                &provider_label,
+                resolver.inlined_bytes(),
+            );
+        }
+    }
+
     // Build the route-scoped guardrail rule set up front. Compiling
     // regexes on every request is fine for v1; if the cost shows up
     // in profiles, cache compiled rules on Route.
@@ -498,14 +565,6 @@ where
         .as_ref()
         .and_then(|r| r.cache.as_ref())
         .is_some_and(|c| c.enabled);
-    // Resolve the calling principal's api-key resource id so per-key
-    // scoping can isolate cache namespaces. Falls back to None when
-    // the auth middleware didn't seed an ApiKey extension (shouldn't
-    // happen on authenticated paths, but build_cache_key tolerates it).
-    let principal_key_id: Option<String> = {
-        let ext = request_ctx.extensions().await;
-        ext.get::<ResourceEntry<ApiKey>>().map(|k| k.id.clone())
-    };
     let cache_key = if cache_active {
         Some(compute_cache_key::<A>(
             &identifier,
