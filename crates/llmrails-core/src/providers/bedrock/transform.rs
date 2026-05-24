@@ -12,11 +12,12 @@ use crate::{
             BedrockContentBlock, BedrockContentBlockDeltaEvent, BedrockContentBlockStartEvent,
             BedrockContentBlockStopEvent, BedrockConverseRequest, BedrockConverseResponse,
             BedrockConverseStreamFrame, BedrockConverseStreamMetadataEvent, BedrockEmptyObject,
-            BedrockInferenceConfig, BedrockMessage, BedrockMessageStartEvent,
-            BedrockMessageStopEvent, BedrockRole, BedrockSpecificToolChoice,
-            BedrockSystemContentBlock, BedrockTool, BedrockToolChoice, BedrockToolConfig,
-            BedrockToolInputSchema, BedrockToolResultBlock, BedrockToolResultContentBlock,
-            BedrockToolSpecification, BedrockToolUseBlock, BedrockUsage,
+            BedrockImageBlock, BedrockImageSource, BedrockInferenceConfig, BedrockMessage,
+            BedrockMessageStartEvent, BedrockMessageStopEvent, BedrockRole,
+            BedrockSpecificToolChoice, BedrockSystemContentBlock, BedrockTool, BedrockToolChoice,
+            BedrockToolConfig, BedrockToolInputSchema, BedrockToolResultBlock,
+            BedrockToolResultContentBlock, BedrockToolSpecification, BedrockToolUseBlock,
+            BedrockUsage,
         },
         openai::{
             ChatCompletionChoice, ChatCompletionChunk, ChatCompletionChunkChoice,
@@ -437,11 +438,83 @@ fn content_blocks_from_message_content(
     role: &str,
     allow_empty: bool,
 ) -> Result<Vec<BedrockContentBlock>> {
-    let texts = text_fragments_from_message_content(content, role, allow_empty)?;
-    Ok(texts
-        .into_iter()
-        .map(|text| BedrockContentBlock::Text { text })
-        .collect())
+    let Some(content) = content else {
+        if allow_empty {
+            return Ok(vec![]);
+        }
+        return Err(GatewayError::Bridge(format!(
+            "bedrock converse {role} messages require content"
+        )));
+    };
+
+    match content {
+        MessageContent::Text(text) => Ok(vec![BedrockContentBlock::Text { text: text.clone() }]),
+        MessageContent::Parts(parts) => parts
+            .iter()
+            .map(|part| match part {
+                ContentPart::Text { text } => Ok(BedrockContentBlock::Text { text: text.clone() }),
+                ContentPart::ImageUrl { image_url } => {
+                    let (media_type, data) = decode_data_url(&image_url.url, role)?;
+                    let format = bedrock_format_from_media_type(&media_type)?;
+                    Ok(BedrockContentBlock::Image {
+                        image: BedrockImageBlock {
+                            format,
+                            source: BedrockImageSource { bytes: data },
+                        },
+                    })
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Parse a `data:<media>;base64,<payload>` URL into (media_type,
+/// base64_payload). Errors with [`GatewayError::Bridge`] when the
+/// URL isn't a valid base64 data URL — by the time the translator
+/// runs, [`crate::multimodal::FileResolver`] (Phase 1b) has inlined
+/// every `file:<id>` reference and the proxy's external-URL fetcher
+/// (Phase 2b) has inlined every `http(s)://` URL Bedrock can't
+/// resolve. Anything else here is a caller error or a gateway bug.
+fn decode_data_url(url: &str, role: &str) -> Result<(String, String)> {
+    let Some(rest) = url.strip_prefix("data:") else {
+        return Err(GatewayError::Bridge(format!(
+            "bedrock converse {role} messages received non-data: image URL — \
+             gateway-side multimodal inlining should have rewritten this"
+        )));
+    };
+    let (preamble, payload) = rest.split_once(',').ok_or_else(|| {
+        GatewayError::Bridge(format!(
+            "bedrock converse {role} image URL missing comma separator"
+        ))
+    })?;
+    if !preamble.contains(";base64") {
+        return Err(GatewayError::Bridge(format!(
+            "bedrock converse {role} image URL must be base64-encoded"
+        )));
+    }
+    let media_type = preamble.split(';').next().unwrap_or("").to_string();
+    if media_type.is_empty() {
+        return Err(GatewayError::Bridge(format!(
+            "bedrock converse {role} image URL missing media type"
+        )));
+    }
+    Ok((media_type, payload.to_string()))
+}
+
+/// Map an IANA media type to the Bedrock Converse `format` label.
+/// Bedrock supports png / jpeg / gif / webp; everything else errors
+/// with a clear message so callers can adjust.
+fn bedrock_format_from_media_type(media_type: &str) -> Result<String> {
+    match media_type {
+        "image/png" => Ok("png".into()),
+        "image/jpeg" | "image/jpg" => Ok("jpeg".into()),
+        "image/gif" => Ok("gif".into()),
+        "image/webp" => Ok("webp".into()),
+        other => Err(GatewayError::Bridge(format!(
+            "bedrock converse does not support image media type {other:?} \
+             (allowed: image/png, image/jpeg, image/gif, image/webp)"
+        ))),
+    }
 }
 
 fn text_fragments_from_message_content(
@@ -618,7 +691,10 @@ mod tests {
         bedrock_to_openai_response, openai_to_bedrock_request, parse_bedrock_stream_to_openai,
     };
     use crate::types::{
-        bedrock::{BedrockEmptyObject, BedrockToolChoice},
+        bedrock::{
+            BedrockContentBlock, BedrockEmptyObject, BedrockImageBlock, BedrockImageSource,
+            BedrockToolChoice,
+        },
         openai::{ChatCompletionRequest, MessageContent},
     };
 
@@ -816,5 +892,112 @@ mod tests {
                 .map(|accumulator| accumulator.arguments.as_str()),
             Some("{\"city\":\"Shanghai\"}")
         );
+    }
+
+    // ── Phase 2b: image content tests ──
+
+    fn user_request_with_data_image(data_url: &str) -> ChatCompletionRequest {
+        serde_json::from_value(json!({
+            "model": "anthropic.claude-3-sonnet-20240229-v1:0",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": "describe this image" },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ]
+                }
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn data_url_image_translates_to_bedrock_image_block() {
+        let req = user_request_with_data_image("data:image/png;base64,AAA=");
+        let body = openai_to_bedrock_request(&req).unwrap();
+        let blocks = &body.messages[0].content;
+        assert_eq!(blocks.len(), 2);
+        assert_matches!(&blocks[0], BedrockContentBlock::Text { text } if text == "describe this image");
+        assert_matches!(
+            &blocks[1],
+            BedrockContentBlock::Image {
+                image: BedrockImageBlock { format, source: BedrockImageSource { bytes } }
+            } if format == "png" && bytes == "AAA="
+        );
+    }
+
+    #[test]
+    fn data_url_image_translates_jpeg_gif_webp() {
+        for (media, expected_format) in [
+            ("image/jpeg", "jpeg"),
+            ("image/jpg", "jpeg"),
+            ("image/gif", "gif"),
+            ("image/webp", "webp"),
+        ] {
+            let url = format!("data:{media};base64,AAA=");
+            let req = user_request_with_data_image(&url);
+            let body = openai_to_bedrock_request(&req).unwrap();
+            let last = body.messages[0].content.last().unwrap();
+            assert_matches!(
+                last,
+                BedrockContentBlock::Image {
+                    image: BedrockImageBlock { format, .. }
+                } if format == expected_format,
+                "media {media} should map to {expected_format}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_data_url_image_errors_with_helpful_message() {
+        // http(s):// at this layer should never happen — Phase 2b's
+        // external_fetcher inlines URLs upstream of transform_request.
+        // If one does land here it indicates a wiring bug; the error
+        // message names the gateway-side step so an operator
+        // debugging the production trace knows what to look at.
+        let req = user_request_with_data_image("https://example.test/cat.png");
+        let err = openai_to_bedrock_request(&req).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("non-data: image URL") && msg.contains("multimodal inlining"),
+            "error must point at the gateway-side step, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn unsupported_media_type_errors_with_clear_message() {
+        let req = user_request_with_data_image("data:image/svg+xml;base64,PHN2Zz4=");
+        let err = openai_to_bedrock_request(&req).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("image/svg+xml") && msg.contains("allowed"),
+            "error must name the offending media type + the allow-list, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn mixed_text_and_image_parts_round_trip() {
+        let req: ChatCompletionRequest = serde_json::from_value(json!({
+            "model": "anthropic.claude-3-sonnet-20240229-v1:0",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": "before" },
+                        { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAA=" } },
+                        { "type": "text", "text": "after" },
+                        { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,BBB=" } }
+                    ]
+                }
+            ]
+        })).unwrap();
+        let body = openai_to_bedrock_request(&req).unwrap();
+        let blocks = &body.messages[0].content;
+        assert_eq!(blocks.len(), 4);
+        assert_matches!(&blocks[0], BedrockContentBlock::Text { text } if text == "before");
+        assert_matches!(&blocks[1], BedrockContentBlock::Image { image } if image.format == "png");
+        assert_matches!(&blocks[2], BedrockContentBlock::Text { text } if text == "after");
+        assert_matches!(&blocks[3], BedrockContentBlock::Image { image } if image.format == "jpeg");
     }
 }

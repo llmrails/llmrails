@@ -21,9 +21,11 @@
 //! adapters. Phase 0 lands only the resolver + the shared types.
 
 pub mod error;
+pub mod external_fetcher;
 pub mod resolver;
 pub mod scheme;
 
 pub use error::MultimodalError;
+pub use external_fetcher::{ExternalFetcher, detect_image_format, is_address_allowed};
 pub use resolver::{FileResolver, ResolvedBlob};
 pub use scheme::{ImageUrlScheme, parse_image_url_scheme};

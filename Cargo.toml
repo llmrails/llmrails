@@ -202,6 +202,7 @@ backon = { version = "1.6.0", default-features = false, features = [
   "tokio-sleep",
 ] }
 tower-http = { version = "0.6.10", features = ["cors"] }
+infer = "0.19"
 
 [build-dependencies]
 vergen-git2 = { version = "9.1.0" }

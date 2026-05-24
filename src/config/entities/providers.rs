@@ -183,6 +183,18 @@ impl Provider {
     pub fn provider_type(&self) -> &'static str {
         self.provider.provider_type()
     }
+
+    /// Whether the upstream API can fetch `http(s)://` image URLs
+    /// server-side. Defaults to true; Bedrock returns false because
+    /// Converse only accepts inline base64 bytes.
+    ///
+    /// `format_handler` calls this against every route attempt to
+    /// decide whether the multimodal pre-dispatch step should
+    /// pre-fetch external URLs via the SSRF-hardened
+    /// [`crate::multimodal::ExternalFetcher`].
+    pub fn accepts_external_image_urls(&self) -> bool {
+        !matches!(self.provider_type(), identifiers::BEDROCK)
+    }
 }
 
 fn validate(key: &str, value: &Provider) -> Result<(), String> {
