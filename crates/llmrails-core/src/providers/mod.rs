@@ -5,6 +5,7 @@ pub mod cohere;
 pub mod deepseek;
 pub mod fireworks;
 pub mod gemini;
+pub mod gemini_native;
 pub mod groq;
 pub mod macros;
 pub mod mistral;
@@ -24,6 +25,7 @@ pub use cohere::Cohere;
 pub use deepseek::DeepSeek;
 pub use fireworks::FireworksAi;
 pub use gemini::GoogleDef;
+pub use gemini_native::GeminiNativeDef;
 pub use groq::Groq;
 pub use mistral::Mistral;
 pub use modelscope::{ModelScope, ModelScopeCn};
@@ -37,8 +39,8 @@ pub use zhipuai::ZhipuAi;
 
 pub mod identifiers {
     use super::{
-        anthropic, azure, bedrock, cohere, deepseek, fireworks, gemini, groq, mistral, modelscope,
-        moonshot, openai, openrouter, siliconflow, stepfun, xai, zhipuai,
+        anthropic, azure, bedrock, cohere, deepseek, fireworks, gemini, gemini_native, groq,
+        mistral, modelscope, moonshot, openai, openrouter, siliconflow, stepfun, xai, zhipuai,
     };
 
     pub const ANTHROPIC: &str = anthropic::IDENTIFIER;
@@ -48,6 +50,7 @@ pub mod identifiers {
     pub const DEEPSEEK: &str = deepseek::IDENTIFIER;
     pub const FIREWORKS_AI: &str = fireworks::IDENTIFIER;
     pub const GEMINI: &str = gemini::IDENTIFIER;
+    pub const GEMINI_NATIVE: &str = gemini_native::IDENTIFIER;
     pub const GROQ: &str = groq::IDENTIFIER;
     pub const MISTRAL: &str = mistral::IDENTIFIER;
     pub const MODELSCOPE: &str = modelscope::IDENTIFIER;
@@ -72,6 +75,7 @@ pub mod configs {
         deepseek::DeepSeekProviderConfig,
         fireworks::FireworksAiProviderConfig,
         gemini::GeminiProviderConfig,
+        gemini_native::GeminiNativeProviderConfig,
         groq::GroqProviderConfig,
         mistral::MistralProviderConfig,
         modelscope::{ModelScopeCnProviderConfig, ModelScopeProviderConfig},
@@ -96,6 +100,7 @@ pub fn default_provider_registry() -> Result<ProviderRegistry> {
         .register(DeepSeek)?
         .register(FireworksAi)?
         .register(GoogleDef)?
+        .register(GeminiNativeDef)?
         .register(Groq)?
         .register(Mistral)?
         .register(ModelScope)?
