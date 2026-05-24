@@ -37,21 +37,36 @@
 | `POST /v1/audio/transcriptions` | ✅ | OpenAI, Azure |
 | `POST /v1/audio/translations` | ✅ | OpenAI, Azure |
 | `POST /v1/audio/speech` | ✅ | OpenAI, Azure |
-| `/v1/files` CRUD + `/content` | ✅ | Gateway-owned storage (local FS) |
-| `/v1/batches` CRUD + `/cancel` | ✅ | OpenAI passthrough |
+| `/v1/files` CRUD + `/content` | ✅ | Gateway-owned storage (local FS, S3-compatible) |
+| `/v1/batches` CRUD + `/cancel` | ✅ | OpenAI + Anthropic Message Batches + Bedrock `CreateModelInvocationJob`; supervised poller + SQLite-backed state |
 | `GET /healthz` / `GET /readyz` | ✅ | Kubernetes probe targets |
 
 ### 🌐 Multi-Provider Support
 
-| Provider | Chat | Streaming | Embeddings | Images | Audio |
-|---|:---:|:---:|:---:|:---:|:---:|
-| 🟢 OpenAI | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 🟠 Anthropic | ✅ | ✅ | — | — | — |
-| 🔵 Gemini | ✅ | ✅ | ✅ | — | — |
-| 🟣 Azure OpenAI | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 🟡 Bedrock | ✅ | ✅ | — | — | — |
-| 🐋 DeepSeek | ✅ | ✅ | — | — | — |
-| 🔌 OpenAI-Compatible | ✅ | ✅ | ✅ | — | — |
+| Provider | Chat | Streaming | Embeddings | Images | Audio | Vision | Tools |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| 🟢 OpenAI | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 🟠 Anthropic | ✅ | ✅ | — | — | — | ✅ | ✅ |
+| 🔵 Gemini (OpenAI-compat) | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
+| 🔵 Gemini Native | ✅ | ✅ | — | — | — | ✅ + Files API | ✅ |
+| 🟣 Azure OpenAI | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 🟡 Bedrock | ✅ | ✅ | — | — | — | ✅ | ✅ |
+| 🐋 DeepSeek | ✅ | ✅ | — | — | — | — | ✅ |
+| 🔌 OpenAI-Compatible | ✅ | ✅ | ✅ | — | — | depends | ✅ |
+
+### 🖼️ Multimodal
+
+- `image_url` schemes accepted on every chat-shape endpoint: inline `data:`, gateway-managed `file:<id>`, external `http(s)://`
+- SSRF-hardened external fetcher when the upstream can't dereference URLs server-side (Bedrock, gemini-native) — blocks RFC1918 / loopback / link-local / multicast / IPv6 ULA at DNS-resolver layer
+- Gemini Files API integration for oversized payloads — per-key, per-content-hash cache with 47h TTL; `file:<id>` over the route's inline ceiling auto-uploads and references `fileUri`
+- Per-API-key file isolation; cross-key access returns 403
+- See [`docs/features/multimodal.md`](./docs/features/multimodal.md)
+
+### 🔌 Plugins
+
+- WebAssembly plugin host with a stable ABI ([`docs/internals/plugins.md`](./docs/internals/plugins.md))
+- Two reference plugins in [`examples/plugins/`](./examples/plugins) — rejection-at-edge + response-header injection
+- Authoring guide and annotated examples in [`docs/guides/authoring-a-plugin.md`](./docs/guides/authoring-a-plugin.md) and [`docs/reference/plugin-examples.md`](./docs/reference/plugin-examples.md)
 
 Plus Cohere, Groq, xAI, Fireworks, Mistral, Moonshot, ModelScope, OpenRouter, SiliconFlow, StepFun, Zhipu (chat-only).
 
@@ -167,14 +182,21 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution guide including
 - [ ] Load Balancing / Fallback: across providers
 - [ ] Cost tracking & usage analytics
 - [ ] Semantic caching: cache responses based on query intent, not exact match
-- [ ] More providers: Azure, Bedrock, Ollama...
-- [ ] Kubernetes Helm chart
-- [ ] New protocol support
-    - [ ] OpenAI Responses API
-    - [ ] Anthropic Messages API
-    - [ ] Google Gemini GenerateContent API
-- [ ] Multimodal APIs: Image, audio, video
-- [ ] MCP proxy
+- [x] More providers: Azure, Bedrock, plus 14 OpenAI-compatible aggregators (OpenRouter, Groq, Fireworks, xAI, Mistral, DeepSeek, …)
+- [x] Kubernetes Helm chart (autoscaling + ingress + PDB + NetworkPolicy in [`charts/llmrails/`](./charts/llmrails))
+- [x] Protocol surfaces
+    - [x] OpenAI Responses API
+    - [x] Anthropic Messages API
+    - [x] Google Gemini GenerateContent API (`gemini-native` provider)
+- [x] Multimodal: Image inputs end-to-end across OpenAI / Anthropic / Bedrock / Gemini (audio + video on the roadmap)
+- [x] MCP proxy ([`docs/features/mcp.md`](./docs/features/mcp.md))
+- [x] Batches API across OpenAI / Anthropic / Bedrock ([`docs/features/batches.md`](./docs/features/batches.md))
+- [x] Semantic cache with shadow-mode rollout ([`docs/features/semantic-cache.md`](./docs/features/semantic-cache.md))
+- [x] WASM plugin host with stable ABI + reference plugins ([`docs/internals/plugins.md`](./docs/internals/plugins.md))
+- [ ] Audio + video multimodal inputs
+- [ ] More providers: Ollama, vLLM-compatible aggregators
+- [ ] Performance benchmarks + regression detection in CI
+- [ ] Public docs site + live demo / playground
 
 ## Community
 

@@ -124,6 +124,8 @@ for await (const event of stream) {
 | Tools (`tool_use` / `tool_result`) | ✅ End-to-end. |
 | Prompt caching (`cache_control: ephemeral`) | ✅ Tokens reported separately. |
 | Multi-image (`source: base64`) | ✅ Pass-through. |
+| Multi-image (`source: url`) | ✅ Anthropic fetches server-side; the gateway round-trips signed-URL query strings unchanged. |
+| Gateway `file:<id>` image references (`source: { type: "url", url: "file:..." }`) | ✅ Resolved to inline base64 before forwarding; per-API-key file isolation enforced. See [Multimodal](../features/multimodal.md). |
 | `POST /v1/complete` (legacy text completions) | — Not implemented; long deprecated. |
 
 ## Pointing OpenAI-format clients at Anthropic

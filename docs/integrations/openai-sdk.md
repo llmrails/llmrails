@@ -131,8 +131,8 @@ print(emb.data[0].embedding[:5])
 | `/v1/embeddings` | ✅ |
 | `/v1/models` (list) | ✅ — returns configured Models + Routes. |
 | Tools / function-calling | ✅ |
-| Multi-modal inputs (`image_url`) | ✅ where the upstream supports it. |
-| `/v1/files` | — Not implemented; not relevant for a gateway. |
+| Multi-modal inputs (`image_url`) | ✅ across OpenAI / Anthropic / Bedrock / Gemini. Three URL schemes: inline `data:`, gateway-managed `file:<id>` (recommended for large images — upload via `/v1/files`), or external `http(s)://`. See [Multimodal](../features/multimodal.md). |
+| `/v1/files` | ✅ — gateway-owned storage (local FS or S3-compatible). Used by `file:<id>` image references + `/v1/batches`. |
 | `/v1/fine_tunes` | — Not implemented. |
 | `/v1/audio/*` | — Not implemented. Open an issue if you need this. |
 | `/v1/moderations` | ✅ as a guardrail, not exposed directly via the SDK. |

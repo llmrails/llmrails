@@ -54,6 +54,8 @@
               "features/mcp",
               "features/caching",
               "features/semantic-cache",
+              "features/multimodal",
+              "features/batches",
               "features/budgets-and-spend",
               "features/custom-pricing",
               "features/guardrails",
@@ -61,6 +63,22 @@
               "features/audit-log",
               "features/playground",
               "features/cluster-mode"
+            ]
+          },
+          {
+            "group": "Plugins",
+            "pages": [
+              "guides/authoring-a-plugin",
+              "internals/plugins",
+              "reference/plugin-examples"
+            ]
+          },
+          {
+            "group": "Internals",
+            "pages": [
+              "internals/llm-gateway",
+              "internals/llm-streams",
+              "internals/llm-types"
             ]
           },
           {

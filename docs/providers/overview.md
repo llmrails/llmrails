@@ -12,6 +12,7 @@ llmrails ships native support for every major provider plus OpenAI-compatible ag
 | `openai` | API key | ✅ | ✅ | ✅ |
 | `anthropic` | API key | ✅ | — | ✅ |
 | `gemini` | API key | ✅ | ✅ | ✅ |
+| `gemini-native` | API key | ✅ | — | ✅ |
 | `deepseek` | API key | ✅ | — | ✅ |
 | `bedrock` | AWS SigV4 (static or IAM role) | ✅ | ✅ (Titan) | ✅ |
 | `azure` | API key + deployment | ✅ | ✅ | ✅ |
@@ -78,6 +79,24 @@ Model strings: `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5`, etc. 
 ```
 
 Model strings: `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-3-flash-preview`, etc. Embeddings supported via `text-embedding-004` and successors.
+
+This is the OpenAI-compat shim — talks `/v1beta/openai/chat/completions` upstream. Register the **`gemini-native`** provider type instead when you need:
+
+- Multimodal images with Gemini's full `InlineData` + `FileData` surface (the compat shim is partial).
+- Files API uploads for oversized images (see [Multimodal](../features/multimodal.md#files-api-upload-cache)).
+- Tool calling via Gemini's native `tools.functionDeclarations` shape.
+
+Config is identical between the two; operators can register both side-by-side and route per-model:
+
+```json
+{
+  "name": "gemini-vision",
+  "type": "gemini-native",
+  "config": { "api_key": "..." }
+}
+```
+
+`gemini-native` talks `/v1beta/models/{model}:generateContent` upstream and supports streaming via `:streamGenerateContent`.
 
 ## DeepSeek
 
