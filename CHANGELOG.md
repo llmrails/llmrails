@@ -7,8 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-05-25
+
+The "multimodal" release. Image inputs work end-to-end across
+OpenAI / Anthropic / Bedrock / Gemini; a new `gemini-native`
+provider exposes Gemini's full native API including Files-API
+uploads for oversized images; `/v1/batches` translates the OpenAI
+batch shape onto Anthropic Message Batches and Bedrock's
+`CreateModelInvocationJob`. Six Grafana dashboards ship in-tree
+and a docker-compose demo stack gets you to a working chat
+completion in under 2 minutes.
+
 ### Added
 
+- **Multimodal feature end-to-end** across OpenAI / Anthropic /
+  Bedrock / Gemini. Three URL schemes accepted on every chat-shape
+  endpoint: inline `data:`, gateway-managed `file:<id>` (per-key
+  isolation, 403 on cross-key), external `http(s)://` (SSRF-hardened
+  fetcher with DNS-resolver-layer blocking of RFC1918 / loopback /
+  link-local / multicast / IPv6 ULA / IPv4-mapped-v6 private). 25
+  MiB default per-request inline ceiling. New
+  `llmrails_multimodal_resolve_total`,
+  `llmrails_multimodal_inlined_bytes_total`,
+  `llmrails_multimodal_resolve_duration_seconds` metrics. Shipped
+  via PRs #30 – #36 (Tier 4 Item 3 Phase 1b through 3d).
+- **`gemini-native` provider** talks Gemini's native
+  `:generateContent` (and `:streamGenerateContent`) API instead of
+  the OpenAI-compat shim. Full multimodal surface (`InlineData` +
+  `FileData`), streaming, and function-calling. Sibling to the
+  existing `gemini` provider so operators can run both side-by-side
+  during migration.
+- **Gemini Files API integration** for oversized images. Files
+  larger than the route's inline ceiling auto-upload to
+  `/upload/v1beta/files` and reference the returned `fileUri` via
+  an internal `gemini-file:<mime>;<uri>` URL scheme the translator
+  emits as a `GeminiPart::FileData` part. Per-key, per-content-hash
+  cache with 47 h TTL pruned at lookup; survives request retries
+  without re-uploading.
+- **`/v1/batches` translates across three providers** — OpenAI
+  passthrough + Anthropic Message Batches (inline `requests[]`
+  shape) + Bedrock `CreateModelInvocationJob` with S3 staging.
+  Supervised poller + SQLite-backed state per pod; opt in via
+  `LLMRAILS_BATCH_PATH`. Cross-format JSONL translator handles
+  OpenAI → Anthropic-on-Bedrock today.
+- **Grafana dashboards in-tree** under `grafana/`. Six dashboards
+  covering every metric family the gateway emits: overview, cache,
+  multimodal, batches, plugins, system-health. Auto-provisioning
+  manifests at `grafana/provisioning/`. JSON-importable into any
+  Grafana 11.x.
+- **Docker-compose demo stack** under `demo/`. `./up.sh` brings up
+  the gateway + an echo-mode mock upstream + Prometheus + Grafana
+  with the dashboards auto-loaded; `seed.sh` registers a Provider /
+  Model / Route / ApiKey so a `curl` round-trips in under 2 minutes.
+  No real LLM keys required.
+- **Plugin reference docs** + Mintlify nav update. New
+  `docs/reference/plugin-examples.md` walks the two reference
+  plugins in `examples/plugins/` with annotated code + patterns;
+  Plugins and Internals groups now visible in the docs site
+  navigation; `examples/plugins/README.md` is the operator-friendly
+  entry point.
+- **Docs site coverage** for the multimodal and batches features
+  (`docs/features/multimodal.md`, `docs/features/batches.md`) plus
+  cross-link updates on routes, caching, providers, environment
+  variables, and the OpenAI / Anthropic SDK integration pages.
 - **`InMemoryCache` memory ceiling** with FIFO eviction. New
   `CacheLimits { max_entries, max_total_bytes }` config — defaults
   10 000 entries / 1 GiB total — caps the in-memory response cache
@@ -30,6 +91,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`Provider` data layer gained two capability flags** —
+  `accepts_external_image_urls()` (default `true`; Bedrock and
+  `gemini-native` return `false`) and `supports_files_api_uploads()`
+  (default `false`; only `gemini-native` returns `true`). The
+  multimodal pre-dispatch step reads both to decide whether to
+  pre-inline `http(s)://` URLs and whether to fall back to Files-API
+  upload on oversized blobs.
+- **`PluginRejection::Multimodal(MultimodalError)`** variant carries
+  the typed HTTP status (404 / 403 / 413 / 400 / 502 / 500) instead
+  of collapsing every multimodal failure into a generic 400.
+- **`ChatTransform::transform_stream_chunk` on `gemini-native`** now
+  translates Gemini's `:streamGenerateContent` SSE events to OpenAI
+  `ChatCompletionChunk` deltas. Previously emitted a Bridge error
+  saying "streaming not yet supported"; that placeholder is gone.
+- **`ImageUrlScheme` extended** with a `GeminiFile { mime_type,
+  file_uri }` variant for the internal `gemini-file:<mime>;<uri>`
+  scheme the Files-API path composes.
 - **`wasmtime` 43.0.2 → 44.0.1** (`wasm-plugins` feature only).
   Picks up GHSA-p8xm-42r7-89xg (host-OOM panic when allocating
   wasm tables exceeding address space) plus assorted minor fixes.
