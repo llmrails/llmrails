@@ -1463,6 +1463,184 @@ mod multimodal_resolution_tests {
             PluginRejection::Multimodal(MultimodalError::ExternalUrlBlocked(_))
         ));
     }
+
+    // ── Phase 3d: adapter-level Files API fallback integration ──
+
+    #[derive(Default)]
+    struct MockState {
+        call_count: usize,
+    }
+
+    async fn spawn_files_api_mock(
+        file_uri: &'static str,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<MockState>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Router, response::Response, routing::post};
+        let state = std::sync::Arc::new(std::sync::Mutex::new(MockState::default()));
+        let state_for_handler = state.clone();
+        let router = Router::new().route(
+            "/upload/v1beta/files",
+            post(move || {
+                let state = state_for_handler.clone();
+                async move {
+                    state.lock().unwrap().call_count += 1;
+                    Response::builder()
+                        .status(axum::http::StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            serde_json::json!({
+                                "file": {
+                                    "uri": file_uri,
+                                    "mimeType": "image/png"
+                                }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}/upload/v1beta/files");
+        let h = tokio::spawn(async move {
+            axum::serve(listener, router.into_make_service())
+                .await
+                .unwrap();
+        });
+        (base, state, h)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oversized_native_file_id_uploads_via_files_api() {
+        // Responses adapter has the native `file_id` field path.
+        // Oversized + supports_files_api_fallback=true → upload.
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(
+            store.as_ref(),
+            "big.png",
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR padding...",
+            Some("key-1"),
+        )
+        .await;
+        let (upload_url, mock_state, _h) =
+            spawn_files_api_mock("https://generativelanguage.googleapis.com/v1beta/files/abc")
+                .await;
+        let uploader =
+            Arc::new(crate::multimodal::GeminiFilesClient::with_upload_url(upload_url).unwrap());
+        let cache = Arc::new(crate::multimodal::GeminiFilesCache::new());
+        let mut req = request_with_input_image(None, Some(&id));
+        let mut resolver = FileResolver::new(policy_with_ceiling(10));
+        ResponsesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            Some(&uploader),
+            Some(&cache),
+            Some("gemini-api-key"),
+            "key-1",
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        let (image_url, file_id) = extract_input_image(&req);
+        assert_eq!(
+            image_url,
+            Some(
+                "gemini-file:image/png;https://generativelanguage.googleapis.com/v1beta/files/abc"
+            )
+        );
+        assert_eq!(file_id, None, "consumed file_id must be cleared");
+        assert_eq!(mock_state.lock().unwrap().call_count, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oversized_file_url_uploads_via_files_api() {
+        // image_url field carrying `file:<id>` follows the same
+        // upload-fallback path.
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(
+            store.as_ref(),
+            "big.png",
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR oversized payload bytes",
+            Some("key-1"),
+        )
+        .await;
+        let (upload_url, mock_state, _h) =
+            spawn_files_api_mock("https://generativelanguage.googleapis.com/v1beta/files/img2")
+                .await;
+        let uploader =
+            Arc::new(crate::multimodal::GeminiFilesClient::with_upload_url(upload_url).unwrap());
+        let cache = Arc::new(crate::multimodal::GeminiFilesCache::new());
+        let mut req = request_with_input_image(Some(&format!("file:{id}")), None);
+        let mut resolver = FileResolver::new(policy_with_ceiling(10));
+        ResponsesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            Some(&uploader),
+            Some(&cache),
+            Some("gemini-api-key"),
+            "key-1",
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        let (image_url, _) = extract_input_image(&req);
+        assert!(
+            image_url.unwrap().starts_with("gemini-file:image/png;"),
+            "image_url should be rewritten to gemini-file: scheme"
+        );
+        assert_eq!(mock_state.lock().unwrap().call_count, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cached_upload_skipped_on_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn FileStore> = Arc::new(LocalFileStore::new(tmp.path()).unwrap());
+        let id = upload(
+            store.as_ref(),
+            "big.png",
+            b"\x89PNG cached-bytes-payload",
+            Some("key-1"),
+        )
+        .await;
+        let (upload_url, mock_state, _h) =
+            spawn_files_api_mock("https://generativelanguage.googleapis.com/v1beta/files/cached")
+                .await;
+        let uploader =
+            Arc::new(crate::multimodal::GeminiFilesClient::with_upload_url(upload_url).unwrap());
+        let cache = Arc::new(crate::multimodal::GeminiFilesCache::new());
+
+        for _ in 0..2 {
+            let mut req = request_with_input_image(None, Some(&id));
+            let mut resolver = FileResolver::new(policy_with_ceiling(4));
+            ResponsesAdapter::resolve_multimodal(
+                &mut req,
+                &mut resolver,
+                &store,
+                None,
+                Some(&uploader),
+                Some(&cache),
+                Some("gemini-api-key"),
+                "key-1",
+                false,
+                true,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(mock_state.lock().unwrap().call_count, 1);
+    }
 }
 
 #[cfg(test)]
