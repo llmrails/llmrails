@@ -1,0 +1,17 @@
+# Prometheus config for the llmrails demo stack.
+# Scrapes the gateway's /metrics endpoint inside the docker network.
+
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: llmrails
+    static_configs:
+      - targets:
+          # docker-compose service name + the LLMRAILS_OBSERVABILITY_PROMETHEUS_LISTEN
+          # port the gateway listens on inside the container (9091
+          # in the demo so the gateway's proxy port stays at 3000).
+          - "llmrails:9091"
+        labels:
+          service: llmrails

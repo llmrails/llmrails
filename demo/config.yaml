@@ -1,0 +1,24 @@
+# Minimal llmrails config for the demo stack.
+#
+# - Etcd host + admin key come from env (LLMRAILS_DEPLOYMENT_ETCD_HOST
+#   and LLMRAILS_ADMIN_KEY in docker-compose.yml).
+# - The Prometheus listener is shifted to :9091 in the container (env
+#   override) so the gateway proxy + admin ports stay at their
+#   defaults; Prometheus scrapes the internal :9091.
+# - No additional config — everything else uses sane defaults.
+
+deployment:
+  etcd:
+    prefix: /llmrails
+
+server:
+  proxy:
+    listen: 0.0.0.0:3000
+  admin:
+    listen: 0.0.0.0:3001
+
+observability:
+  service_name: llmrails
+  prometheus:
+    enabled: true
+    listen: 0.0.0.0:9091
