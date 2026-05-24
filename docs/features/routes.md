@@ -72,6 +72,25 @@ A route's response cache short-circuits identical follow-up requests:
 
 See [Response Caching](./caching.md) for details. Streaming hits replay via per-adapter SSE chunks; non-streaming hits return the cached body directly.
 
+## Multimodal
+
+Per-route image-input policy:
+
+```json
+{
+  "multimodal": {
+    "enabled": true,
+    "max_inline_bytes_per_request": 26214400,
+    "allow_external_urls": true,
+    "allow_file_refs": true
+  }
+}
+```
+
+Three URL schemes accepted in `image_url.url`: inline `data:`, gateway-managed `file:<id>` (per-key isolation), and external `http(s)://`. The gateway translates each scheme to whatever the resolved upstream expects (inline base64 for Bedrock + gemini-native, `Url` source for Anthropic, Files-API upload for oversized gemini-native payloads).
+
+See [Multimodal](./multimodal.md) for the full schemes / providers / SSRF / Files-API surface.
+
 ## Guardrails
 
 Per-route input/output filters. Attach as many as you like:
@@ -151,6 +170,8 @@ curl -X POST http://127.0.0.1:3000/v1/chat/completions \
 ## Related docs
 
 - [Response Caching](./caching.md)
+- [Semantic Cache](./semantic-cache.md)
+- [Multimodal](./multimodal.md)
 - [Guardrails](./guardrails.md)
 - [MCP Gateway](./mcp.md)
 - [Model Management](../guides/model-management.md)

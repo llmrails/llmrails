@@ -194,3 +194,8 @@ deprecation window until we declare `v1`. Concrete consequences:
 
 We will publish a `v1` ABI doc the first time we need to remove or
 rename a field.
+
+## See also
+
+- [Authoring a plugin](../guides/authoring-a-plugin.md) — step-by-step build + deploy.
+- [Plugin examples](../reference/plugin-examples.md) — annotated walkthrough of the two reference plugins shipped under [`examples/plugins/`](../../examples/plugins/).

@@ -119,6 +119,17 @@ See [OpenTelemetry SDK env spec](https://opentelemetry.io/docs/specs/otel/config
 | :--- | :--- |
 | `LLMRAILS_DUMP_CONFIG` | If set to `1`, log the effective merged config (with secrets redacted) on boot. Helpful when env-only deployments behave unexpectedly. |
 
+### Feature subsystem opt-ins
+
+These flip on subsystems that ship dormant by default (the gateway is fully functional without them). Setting any of them changes the workload shape — for the persistent ones the Helm chart switches to `StatefulSet` + PVC; see [Batches](../features/batches.md#helm-configuration) and [Multimodal](../features/multimodal.md) for the operator surfaces.
+
+| Env var | Notes |
+| :--- | :--- |
+| `LLMRAILS_BATCH_PATH` | Path to the SQLite file that mirrors `/v1/batches` state for cross-pod queries. Unset = stateless OpenAI passthrough only; Anthropic + Bedrock batches require this. |
+| `LLMRAILS_OUTBOX_PATH` | Path to the SQLite file that durably stores event-bus emissions before the cross-pod sink confirms them. Crash-recovery on boot replays anything that wasn't flushed. |
+| `LLMRAILS_MULTIMODAL_FETCHER_MAX_BYTES` | Hard ceiling on bytes the SSRF-hardened external fetcher will accumulate per `http(s)://` image URL. Default `10485760` (10 MiB). Raised per-call to ~25 MiB on gemini-native routes for the oversized-file fallback. |
+| `LLMRAILS_SEMANTIC_EMBED_CACHE_CAPACITY` | LRU capacity (entries) for the embed-vector cache in front of the semantic-cache lookup. Default `1024`. Higher = fewer re-embeds at the cost of memory. |
+
 ## Examples
 
 ### Docker — env-only

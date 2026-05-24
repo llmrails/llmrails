@@ -36,6 +36,7 @@ The cache key is `sha256(canonical_json(stripped_body) || ":" || api_key_identif
 - `api_key_identifier` is part of the key — keys can't probe each other's hits.
 - `stripped_body` is the request JSON with `ignore_fields` removed.
 - Canonical JSON keeps key order stable so two semantically identical bodies always hash the same.
+- The body is hashed **after** multimodal resolution. `file:<id>` references and gateway-inlined `http(s)://` URLs flatten to inline `data:` (or to a `gemini-file:` reference) before hashing, so a retry of the same file content + same prompt hits cache regardless of which scheme the caller used.
 
 ## Order of operations
 

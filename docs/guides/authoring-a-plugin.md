@@ -284,9 +284,16 @@ module while new requests use the new one.
 
 ## Where to next
 
-- The two example plugins are the fastest way to a working build:
-  [`header-injector`](../../examples/plugins/header-injector/) and
-  [`tenant-blocklist`](../../examples/plugins/tenant-blocklist/).
-- The ABI doc is the source of truth for what the host promises.
+- **Start from a working example** — copy either
+  [`header-injector`](../../examples/plugins/header-injector/) or
+  [`tenant-blocklist`](../../examples/plugins/tenant-blocklist/), rename
+  the crate, edit `src/lib.rs`. Both are standalone Cargo workspaces
+  (no llmrails crate dependency) so they compile cleanly on their own.
+- **Annotated walkthrough** — [Plugin examples](../reference/plugin-examples.md)
+  reads both example plugins line by line with the patterns + gotchas
+  spelled out (fail-open semantics, output-buffer placement,
+  serde defaults, what plugins can and can't do today).
+- **Formal contract** — [Plugin ABI](../internals/plugins.md) is the
+  source of truth for what the host promises.
 - File issues if a hook you want isn't on the menu yet; the ABI is
   designed to add hooks additively without breaking existing plugins.
