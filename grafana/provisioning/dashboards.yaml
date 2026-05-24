@@ -1,0 +1,26 @@
+# Auto-provisioning manifest for Grafana.
+#
+# Mount the parent `grafana/` directory at
+# `/etc/grafana/provisioning` inside the Grafana container; this file
+# tells Grafana to load every dashboard under the `dashboards/`
+# folder on boot.
+#
+# The demo/ docker-compose.yml uses this manifest. Operators
+# integrating these dashboards into their own Grafana can either
+# copy this file into their provisioning directory or import the
+# JSON files manually via the Grafana UI.
+
+apiVersion: 1
+
+providers:
+  - name: llmrails
+    orgId: 1
+    folder: llmrails
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      # Path inside the Grafana container — the demo stack mounts
+      # `grafana/dashboards` here.
+      path: /var/lib/grafana/dashboards
