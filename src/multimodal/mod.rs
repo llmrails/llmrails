@@ -22,10 +22,14 @@
 
 pub mod error;
 pub mod external_fetcher;
+pub mod gemini_files;
+pub mod gemini_files_cache;
 pub mod resolver;
 pub mod scheme;
 
 pub use error::MultimodalError;
 pub use external_fetcher::{ExternalFetcher, detect_image_format, is_address_allowed};
+pub use gemini_files::{GeminiFilesClient, GeminiUploadResult};
+pub use gemini_files_cache::{CachedUploadView, GeminiFilesCache};
 pub use resolver::{FileResolver, ResolvedBlob};
 pub use scheme::{ImageUrlScheme, parse_image_url_scheme};

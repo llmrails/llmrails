@@ -82,8 +82,12 @@ impl FormatHandlerAdapter for MessagesAdapter {
         resolver: &'a mut crate::multimodal::FileResolver,
         files: &'a std::sync::Arc<dyn crate::files::FileStore>,
         fetcher: Option<&'a std::sync::Arc<crate::multimodal::ExternalFetcher>>,
+        files_api_uploader: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesClient>>,
+        files_api_cache: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesCache>>,
+        provider_api_key: Option<&'a str>,
         principal_api_key_id: &'a str,
         needs_external_inline: bool,
+        supports_files_api_fallback: bool,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<(), crate::proxy::plugin::PluginRejection>>
@@ -103,22 +107,51 @@ impl FormatHandlerAdapter for MessagesAdapter {
                                 continue;
                             };
                             let scheme = crate::multimodal::parse_image_url_scheme(url)?;
-                            let (media_type, encoded) = match scheme {
+                            let rewritten: Option<ImageSource> = match scheme {
                                 crate::multimodal::ImageUrlScheme::File(id) => {
-                                    let blob = resolver
+                                    match resolver
                                         .resolve_file(id, principal_api_key_id, files.as_ref())
-                                        .await?;
-                                    let mt = if blob.media_type.is_empty() {
-                                        "application/octet-stream".to_string()
-                                    } else {
-                                        blob.media_type.clone()
-                                    };
-                                    use base64::Engine as _;
-                                    (
-                                        mt,
-                                        base64::engine::general_purpose::STANDARD
-                                            .encode(&blob.bytes),
-                                    )
+                                        .await
+                                    {
+                                        Ok(blob) => {
+                                            let mt = if blob.media_type.is_empty() {
+                                                "application/octet-stream".to_string()
+                                            } else {
+                                                blob.media_type.clone()
+                                            };
+                                            use base64::Engine as _;
+                                            Some(ImageSource::Base64 {
+                                                media_type: mt,
+                                                data: base64::engine::general_purpose::STANDARD
+                                                    .encode(&blob.bytes),
+                                            })
+                                        }
+                                        Err(crate::multimodal::MultimodalError::TooLarge {
+                                            ..
+                                        }) if supports_files_api_fallback => {
+                                            // Anthropic Messages routed to
+                                            // gemini-native bridges through
+                                            // OpenAI ChatCompletion hub
+                                            // shape; an ImageSource::Url
+                                            // carrying our gemini-file:
+                                            // scheme threads through that
+                                            // bridge and the gemini-native
+                                            // translator picks it up.
+                                            let owned_id = id.to_string();
+                                            let uri = resolver
+                                                .upload_to_files_api(
+                                                    &owned_id,
+                                                    principal_api_key_id,
+                                                    files.as_ref(),
+                                                    files_api_uploader,
+                                                    files_api_cache,
+                                                    provider_api_key,
+                                                )
+                                                .await?;
+                                            Some(ImageSource::Url { url: uri })
+                                        }
+                                        Err(e) => return Err(e.into()),
+                                    }
                                 }
                                 crate::multimodal::ImageUrlScheme::Http(url_str)
                                     if needs_external_inline =>
@@ -127,17 +160,17 @@ impl FormatHandlerAdapter for MessagesAdapter {
                                     let (bytes, fmt) =
                                         resolver.fetch_external(&owned, fetcher).await?;
                                     use base64::Engine as _;
-                                    (
-                                        format!("image/{fmt}"),
-                                        base64::engine::general_purpose::STANDARD.encode(&bytes),
-                                    )
+                                    Some(ImageSource::Base64 {
+                                        media_type: format!("image/{fmt}"),
+                                        data: base64::engine::general_purpose::STANDARD
+                                            .encode(&bytes),
+                                    })
                                 }
-                                _ => continue,
+                                _ => None,
                             };
-                            *source = ImageSource::Base64 {
-                                media_type,
-                                data: encoded,
-                            };
+                            if let Some(new_source) = rewritten {
+                                *source = new_source;
+                            }
                         }
                         AnthropicContentBlock::Document { source, .. } => {
                             let DocumentSource::Url { url } = source else {
@@ -1064,9 +1097,20 @@ mod multimodal_resolution_tests {
 
         let mut req = image_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
 
         let expected = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG bytes");
         match extract_image_source(&req) {
@@ -1091,7 +1135,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-attacker",
+            false,
             false,
         )
         .await
@@ -1114,7 +1162,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1136,7 +1188,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1154,9 +1210,20 @@ mod multimodal_resolution_tests {
         let signed = "https://bucket.s3.example.com/key.png?X-Signature=xyz&Expires=1700000000";
         let mut req = image_request_with_url(signed);
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         match extract_image_source(&req) {
             ImageSource::Url { url } => assert_eq!(url, signed),
             other => panic!("Url source must round-trip untouched, got {other:?}"),
@@ -1180,9 +1247,20 @@ mod multimodal_resolution_tests {
             }]),
         });
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         match extract_image_source(&req) {
             ImageSource::Base64 { media_type, data } => {
                 assert_eq!(media_type, "image/png");
@@ -1200,9 +1278,20 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "report.pdf", b"%PDF-1.4", Some("key-1")).await;
         let mut req = document_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         match extract_document_source(&req) {
             DocumentSource::Base64 { media_type, data } => {
                 assert_eq!(media_type, "application/pdf");
@@ -1224,9 +1313,20 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "unlabelled", b"opaque", Some("key-1")).await;
         let mut req = document_request_with_url(&format!("file:{id}"));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        MessagesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        MessagesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         match extract_document_source(&req) {
             DocumentSource::Base64 { media_type, .. } => {
                 assert_eq!(media_type, "application/octet-stream");
@@ -1272,8 +1372,12 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
             true,
+            false,
         )
         .await
         .unwrap();
@@ -1300,7 +1404,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1323,8 +1431,12 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
             true,
+            false,
         )
         .await
         .unwrap_err();

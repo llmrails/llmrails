@@ -142,6 +142,112 @@ impl FileResolver {
         Ok(blob)
     }
 
+    /// Upload an oversized `file:<id>` to the upstream provider's
+    /// Files API (Phase 3b's gemini-native fallback) and return the
+    /// composed `gemini-file:<mime>;<file_uri>` URL the translator
+    /// recognises.
+    ///
+    /// Looks up the per-key cache first; on miss, reads bytes
+    /// uncharged, hashes them, uploads, records the entry, returns
+    /// the composed URL. All four ancillary handles (uploader,
+    /// cache, provider key) must be `Some(_)` — `None` indicates a
+    /// boot-time wiring gap and surfaces as
+    /// [`MultimodalError::FilesApiUploadFailed`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_to_files_api(
+        &mut self,
+        file_id: &str,
+        principal_api_key_id: &str,
+        files: &dyn FileStore,
+        uploader: Option<&std::sync::Arc<super::GeminiFilesClient>>,
+        cache: Option<&std::sync::Arc<super::GeminiFilesCache>>,
+        provider_api_key: Option<&str>,
+    ) -> Result<String, MultimodalError> {
+        let blob = self
+            .read_uncharged(file_id, principal_api_key_id, files)
+            .await?;
+        let mime_type = if blob.media_type.is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            blob.media_type.clone()
+        };
+
+        use sha2::{Digest, Sha256};
+        let hash: [u8; 32] = Sha256::digest(&blob.bytes).into();
+
+        if let Some(cache) = cache
+            && let Some(cached) = cache.lookup(principal_api_key_id, &hash)
+        {
+            return Ok(format!(
+                "gemini-file:{};{}",
+                cached.mime_type, cached.file_uri
+            ));
+        }
+
+        let uploader = uploader.ok_or_else(|| {
+            MultimodalError::FilesApiUploadFailed(
+                "files api uploader not wired (boot config gap)".into(),
+            )
+        })?;
+        let api_key = provider_api_key.ok_or_else(|| {
+            MultimodalError::FilesApiUploadFailed(
+                "upstream provider api key missing for files api upload".into(),
+            )
+        })?;
+        let result = uploader.upload(api_key, &mime_type, blob.bytes).await?;
+        if let Some(cache) = cache {
+            cache.record(principal_api_key_id, hash, &result);
+        }
+        Ok(format!(
+            "gemini-file:{};{}",
+            result.mime_type, result.file_uri
+        ))
+    }
+
+    /// Read the bytes for `file:<id>` **without** charging them
+    /// against the per-request inline ceiling. Used by Phase 3b's
+    /// Files-API upload fallback — when bytes are about to be
+    /// uploaded out-of-band instead of inlined into the request
+    /// body, the inline-bytes ceiling no longer applies. Per-key
+    /// isolation + media-type detection are still performed; the
+    /// returned blob doesn't enter the resolver's cache (a
+    /// subsequent `resolve_file` call for the same id would re-read
+    /// the store — acceptable since uploads are rare).
+    pub async fn read_uncharged(
+        &mut self,
+        file_id: &str,
+        principal_api_key_id: &str,
+        files: &dyn FileStore,
+    ) -> Result<ResolvedBlob, MultimodalError> {
+        if !self.policy.allow_file_refs {
+            metrics::record_multimodal_resolve("file_id", "refs_disabled");
+            return Err(MultimodalError::FileRefsDisabled);
+        }
+        let obj = match files.get(file_id).await {
+            Ok(o) => o,
+            Err(FileStoreError::NotFound(_)) => {
+                metrics::record_multimodal_resolve("file_id", "not_found");
+                return Err(MultimodalError::NotFound(file_id.to_string()));
+            }
+            Err(e) => {
+                metrics::record_multimodal_resolve("file_id", "storage_error");
+                return Err(MultimodalError::Storage(e.to_string()));
+            }
+        };
+        if obj.created_by_api_key_id.as_deref() != Some(principal_api_key_id) {
+            metrics::record_multimodal_resolve("file_id", "forbidden");
+            return Err(MultimodalError::Forbidden(file_id.to_string()));
+        }
+        let bytes = files.content(file_id).await.map_err(|e| {
+            metrics::record_multimodal_resolve("file_id", "storage_error");
+            MultimodalError::Storage(e.to_string())
+        })?;
+        Ok(ResolvedBlob {
+            media_type: media_type_from_file_object(&obj),
+            bytes,
+        })
+    }
+
     /// Record an externally-fetched blob as inlined and stash it in
     /// the cache keyed by URL. Phase 0 doesn't ship the SSRF-
     /// hardened fetcher — Phase 2 will, and call this method after

@@ -203,6 +203,23 @@ impl Provider {
             identifiers::BEDROCK | identifiers::GEMINI_NATIVE
         )
     }
+
+    /// Whether the upstream API supports a Files-API-style upload
+    /// path for oversized image bytes. Defaults to `false`;
+    /// `gemini-native` returns `true`. When `true`, the multimodal
+    /// adapter falls back to uploading bytes to the provider's
+    /// Files API (rather than erroring with
+    /// [`crate::multimodal::MultimodalError::TooLarge`]) for
+    /// `file:<id>` references that exceed
+    /// `RouteMultimodal::max_inline_bytes_per_request`.
+    ///
+    /// Other providers (Bedrock, OpenAI vision, Anthropic, ...)
+    /// either don't expose a Files-API equivalent or accept inline
+    /// base64 only — for them the existing TooLarge rejection
+    /// remains the correct outcome.
+    pub fn supports_files_api_uploads(&self) -> bool {
+        matches!(self.provider_type(), identifiers::GEMINI_NATIVE)
+    }
 }
 
 fn validate(key: &str, value: &Provider) -> Result<(), String> {

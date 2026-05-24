@@ -213,6 +213,19 @@ fn parts_from_message(content: Option<&MessageContent>, role: &str) -> Result<Ve
             .map(|part| match part {
                 ContentPart::Text { text } => Ok(GeminiPart::Text { text: text.clone() }),
                 ContentPart::ImageUrl { image_url } => {
+                    // Phase 3b: `gemini-file:<mime>;<uri>` URLs come
+                    // from the proxy's Files-API upload fallback for
+                    // oversized blobs. Emit a FileData part rather
+                    // than re-decoding the URL as a data: URL.
+                    if let Some((mime_type, file_uri)) = parse_gemini_file_url(&image_url.url) {
+                        validate_gemini_mime_type(mime_type)?;
+                        return Ok(GeminiPart::FileData {
+                            file_data: crate::types::gemini::GeminiFileData {
+                                mime_type: mime_type.to_string(),
+                                file_uri: file_uri.to_string(),
+                            },
+                        });
+                    }
                     let (mime_type, data) = decode_data_url(&image_url.url, role)?;
                     validate_gemini_mime_type(&mime_type)?;
                     Ok(GeminiPart::InlineData {
@@ -222,6 +235,22 @@ fn parts_from_message(content: Option<&MessageContent>, role: &str) -> Result<Ve
             })
             .collect(),
     }
+}
+
+/// Parse a `gemini-file:<mime>;<file_uri>` URL. Returns `None` if
+/// the prefix is missing — leaves the caller free to fall through
+/// to the `data:` URL path. When the prefix is present but the body
+/// shape is malformed the function still returns `None`; the caller
+/// then errors with the existing `decode_data_url` defense-in-depth
+/// message which is the right shape for "this URL didn't come from
+/// our pre-translation step".
+fn parse_gemini_file_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("gemini-file:")?;
+    let (mime, uri) = rest.split_once(';')?;
+    if mime.is_empty() || uri.is_empty() {
+        return None;
+    }
+    Some((mime, uri))
 }
 
 fn build_generation_config(request: &ChatCompletionRequest) -> Option<GeminiGenerationConfig> {
@@ -584,5 +613,58 @@ mod tests {
                 "{gemini} should map to {expected_openai}"
             );
         }
+    }
+
+    #[test]
+    fn gemini_file_scheme_translates_to_file_data_part() {
+        let req = user_request(json!([
+            {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "describe this" },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "gemini-file:image/png;https://generativelanguage.googleapis.com/v1beta/files/abc"
+                        }
+                    }
+                ]
+            }
+        ]));
+        let body = openai_to_gemini_request(&req).unwrap();
+        let user = &body.contents[0];
+        assert_eq!(user.parts.len(), 2);
+        assert_matches!(
+            &user.parts[1],
+            GeminiPart::FileData { file_data }
+                if file_data.mime_type == "image/png"
+                && file_data.file_uri == "https://generativelanguage.googleapis.com/v1beta/files/abc"
+        );
+    }
+
+    #[test]
+    fn gemini_file_scheme_unsupported_mime_errors_with_clear_message() {
+        // Mime allow-list applies to FileData parts identically — if
+        // the upload was for an unsupported type the translator
+        // catches it here instead of leaving Gemini to reject it.
+        let req = user_request(json!([
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "gemini-file:image/svg+xml;https://generativelanguage.googleapis.com/v1beta/files/abc"
+                        }
+                    }
+                ]
+            }
+        ]));
+        let err = openai_to_gemini_request(&req).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("image/svg+xml") && msg.contains("allowed"),
+            "error must name the offending mime + allow-list: {msg}"
+        );
     }
 }

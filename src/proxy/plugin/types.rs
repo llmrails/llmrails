@@ -166,6 +166,12 @@ fn multimodal_into_response(err: crate::multimodal::MultimodalError) -> Response
                 "file references disabled on this route".to_string(),
                 serde_json::Value::Null,
             ),
+            M::FilesApiUploadFailed(reason) => (
+                StatusCode::BAD_GATEWAY,
+                "files_api_upload_failed",
+                format!("files api upload failed: {reason}"),
+                serde_json::Value::Null,
+            ),
         };
     let mut error_body = serde_json::json!({
         "message": message,

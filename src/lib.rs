@@ -413,6 +413,24 @@ pub async fn run_with_provider(
         }
     }
 
+    // Gemini Files API client + per-key upload cache (Phase 3b).
+    // Oversized `file:<id>` references routed to `gemini-native`
+    // are re-uploaded here instead of erroring with TooLarge. Cache
+    // is per-process; restarts force re-uploads (acceptable given
+    // Gemini's 48h side-server TTL).
+    match multimodal::GeminiFilesClient::new() {
+        Ok(client) => {
+            let cache = std::sync::Arc::new(multimodal::GeminiFilesCache::new());
+            app_state = app_state.with_gemini_files(std::sync::Arc::new(client), cache);
+        }
+        Err(err) => {
+            log::warn!(
+                "failed to build Gemini Files API client; oversized \
+                 gemini-native multimodal requests will be rejected: {err}"
+            );
+        }
+    }
+
     let proxy_router = proxy::create_router(app_state).context("failed to create proxy router")?;
 
     let admin_state = admin::AppState::new(

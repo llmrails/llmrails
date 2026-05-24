@@ -32,6 +32,17 @@ pub enum ImageUrlScheme<'a> {
     File(&'a str),
     /// `http(s)://...` — external URL.
     Http(&'a str),
+    /// `gemini-file:<mime>;<file_uri>` — a fileUri previously
+    /// returned by Gemini's Files API, composed by Phase 3b's
+    /// oversized-image fallback. The gemini-native translator
+    /// recognises this scheme and emits a
+    /// [`crate::gateway`]-side `fileData` part instead of an inline
+    /// data URL. Only set by the multimodal pre-translation step;
+    /// callers should never construct it directly.
+    GeminiFile {
+        mime_type: &'a str,
+        file_uri: &'a str,
+    },
 }
 
 /// Parse a `image_url.url` value into its scheme variant.
@@ -40,6 +51,32 @@ pub enum ImageUrlScheme<'a> {
 /// isn't one of the four recognised forms. Pure function so tests
 /// can lock the parsing table without touching the resolver.
 pub fn parse_image_url_scheme(url: &str) -> Result<ImageUrlScheme<'_>, MultimodalError> {
+    if let Some(rest) = url.strip_prefix("gemini-file:") {
+        // Shape: `gemini-file:<mime_type>;<file_uri>`. Mime must be
+        // non-empty + contain a `/` (we don't validate it
+        // exhaustively here — the translator's allow-list does
+        // that). The file_uri is opaque to the gateway; Gemini's
+        // API returns whatever shape it wants.
+        let (mime_type, file_uri) = rest.split_once(';').ok_or_else(|| {
+            MultimodalError::UnsupportedScheme(
+                "gemini-file: scheme requires `<mime>;<file_uri>` form".into(),
+            )
+        })?;
+        if mime_type.is_empty() || !mime_type.contains('/') {
+            return Err(MultimodalError::UnsupportedScheme(
+                "gemini-file: mime type must be non-empty and IANA-shaped".into(),
+            ));
+        }
+        if file_uri.is_empty() {
+            return Err(MultimodalError::UnsupportedScheme(
+                "gemini-file: file_uri segment must be non-empty".into(),
+            ));
+        }
+        return Ok(ImageUrlScheme::GeminiFile {
+            mime_type,
+            file_uri,
+        });
+    }
     if let Some(rest) = url.strip_prefix("file:") {
         // Two forms accepted: `file:<id>` and `file://<id>`. Trim
         // leading `//` so operators can use either.
@@ -181,6 +218,32 @@ mod tests {
             parse_image_url_scheme(url).unwrap(),
             ImageUrlScheme::Http(url)
         );
+    }
+
+    #[test]
+    fn gemini_file_url_parses_mime_and_uri() {
+        let url =
+            "gemini-file:image/png;https://generativelanguage.googleapis.com/v1beta/files/abc";
+        let s = parse_image_url_scheme(url).unwrap();
+        assert_eq!(
+            s,
+            ImageUrlScheme::GeminiFile {
+                mime_type: "image/png",
+                file_uri: "https://generativelanguage.googleapis.com/v1beta/files/abc",
+            }
+        );
+    }
+
+    #[test]
+    fn gemini_file_url_rejects_empty_uri() {
+        let err = parse_image_url_scheme("gemini-file:image/png;").unwrap_err();
+        assert!(matches!(err, MultimodalError::UnsupportedScheme(_)));
+    }
+
+    #[test]
+    fn gemini_file_url_rejects_missing_mime_separator() {
+        let err = parse_image_url_scheme("gemini-file:image-png-no-slash;uri").unwrap_err();
+        assert!(matches!(err, MultimodalError::UnsupportedScheme(_)));
     }
 
     #[test]
