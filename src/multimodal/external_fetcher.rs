@@ -80,6 +80,21 @@ impl ExternalFetcher {
     /// will surface to the caller (404 / 403 / 413 / 400 / 502 /
     /// 500 — see [`crate::multimodal::error`] for the table).
     pub async fn fetch(&self, url: &str) -> Result<(Bytes, &'static str), MultimodalError> {
+        self.fetch_with_cap(url, None).await
+    }
+
+    /// Same as [`Self::fetch`] but with a per-call body-cap override.
+    /// `None` uses the construction-time cap. `Some(n)` allows the
+    /// accumulator to grow up to `n` bytes — the production caller
+    /// is the gemini-native oversized-file fallback, which raises
+    /// the cap to ~25 MiB so an oversized public image can be
+    /// pulled into memory once and uploaded to the Files API.
+    pub async fn fetch_with_cap(
+        &self,
+        url: &str,
+        max_bytes_override: Option<usize>,
+    ) -> Result<(Bytes, &'static str), MultimodalError> {
+        let effective_cap = max_bytes_override.unwrap_or(self.max_bytes);
         // Defense-in-depth: when the URL host is an IP literal, the
         // reqwest DNS resolver is never invoked, so the SsrfDnsResolver
         // can't filter. Check IP literals here explicitly. Hostname
@@ -129,11 +144,11 @@ impl ExternalFetcher {
             let chunk = chunk.map_err(|err| {
                 MultimodalError::ExternalFetchFailed(format!("body read failed: {err}"))
             })?;
-            if buf.len() + chunk.len() > self.max_bytes {
+            if buf.len() + chunk.len() > effective_cap {
                 return Err(MultimodalError::TooLarge {
                     actual: buf.len() as u64,
                     next: chunk.len() as u64,
-                    ceiling: self.max_bytes as u64,
+                    ceiling: effective_cap as u64,
                 });
             }
             buf.extend_from_slice(&chunk);
@@ -493,6 +508,49 @@ mod tests {
             matches!(err, MultimodalError::TooLarge { .. }),
             "expected TooLarge, got {err:?}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_with_cap_override_higher_succeeds() {
+        // Same 4 KiB payload, construction-time cap 1 KiB (which
+        // would error). Override raises the per-call cap to 16 KiB
+        // → fetch succeeds.
+        let router = Router::new().route(
+            "/big.png",
+            get(|| async {
+                let mut v = Vec::from(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" as &[u8]);
+                v.resize(4 * 1024, 0u8);
+                (axum::http::StatusCode::OK, Bytes::from(v))
+            }),
+        );
+        let (base, _h) = spawn_mock(router).await;
+        let fetcher = ExternalFetcher::for_tests(1024).unwrap();
+        let (bytes, format) = fetcher
+            .fetch_with_cap(&format!("{base}/big.png"), Some(16 * 1024))
+            .await
+            .unwrap();
+        assert_eq!(format, "png");
+        assert_eq!(bytes.len(), 4 * 1024);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_with_cap_default_preserves_construction_cap() {
+        // None override falls through to the construction cap.
+        let router = Router::new().route(
+            "/big.png",
+            get(|| async {
+                let mut v = Vec::from(b"\x89PNG\r\n\x1a\n" as &[u8]);
+                v.resize(4 * 1024, 0u8);
+                (axum::http::StatusCode::OK, Bytes::from(v))
+            }),
+        );
+        let (base, _h) = spawn_mock(router).await;
+        let fetcher = ExternalFetcher::for_tests(1024).unwrap();
+        let err = fetcher
+            .fetch_with_cap(&format!("{base}/big.png"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MultimodalError::TooLarge { .. }));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

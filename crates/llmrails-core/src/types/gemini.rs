@@ -24,6 +24,66 @@ pub struct GeminiGenerateContentRequest {
     pub system_instruction: Option<GeminiContent>,
     #[serde(rename = "generationConfig", skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<GeminiGenerationConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<GeminiTool>>,
+    #[serde(rename = "toolConfig", skip_serializing_if = "Option::is_none")]
+    pub tool_config: Option<GeminiToolConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GeminiTool {
+    #[serde(rename = "functionDeclarations")]
+    pub function_declarations: Vec<GeminiFunctionDeclaration>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GeminiFunctionDeclaration {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub parameters: serde_json::Value,
+}
+
+/// Function-calling control surface. Mirrors the OpenAI
+/// `tool_choice` field but lives at a different position in the
+/// Gemini request body.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GeminiToolConfig {
+    #[serde(rename = "functionCallingConfig")]
+    pub function_calling_config: GeminiFunctionCallingConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GeminiFunctionCallingConfig {
+    /// One of `"AUTO" | "ANY" | "NONE"`. AUTO lets the model decide;
+    /// ANY requires the model to call one of the available tools
+    /// (or a specific tool when `allowed_function_names` is set);
+    /// NONE disables tool calling.
+    pub mode: String,
+    #[serde(
+        rename = "allowedFunctionNames",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allowed_function_names: Option<Vec<String>>,
+}
+
+/// Function call emitted by the model. Args is arbitrary JSON the
+/// model produced; the OpenAI `tool_calls.function.arguments` field
+/// is a JSON string, so the translator serialises this when going
+/// upstream.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GeminiFunctionCall {
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
+/// Function response sent by the caller (a "tool" role message in
+/// OpenAI shape). The translator wraps the caller's textual
+/// content in a JSON object when it isn't already structured.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GeminiFunctionResponse {
+    pub name: String,
+    pub response: serde_json::Value,
 }
 
 /// One turn in the contents array (or the system_instruction).
@@ -49,6 +109,14 @@ pub enum GeminiPart {
     FileData {
         #[serde(rename = "fileData")]
         file_data: GeminiFileData,
+    },
+    FunctionCall {
+        #[serde(rename = "functionCall")]
+        function_call: GeminiFunctionCall,
+    },
+    FunctionResponse {
+        #[serde(rename = "functionResponse")]
+        function_response: GeminiFunctionResponse,
     },
 }
 
@@ -206,6 +274,16 @@ mod tests {
                 json!({ "fileData": { "mimeType": "image/png", "fileUri": "u" } }),
                 "file",
             ),
+            (
+                "functionCall",
+                json!({ "functionCall": { "name": "get_weather", "args": {"city": "Tokyo"} } }),
+                "function_call",
+            ),
+            (
+                "functionResponse",
+                json!({ "functionResponse": { "name": "get_weather", "response": {"t": 24} } }),
+                "function_response",
+            ),
         ] {
             let decoded: GeminiPart = serde_json::from_value(value)
                 .unwrap_or_else(|err| panic!("{label} payload must decode: {err}"));
@@ -213,9 +291,108 @@ mod tests {
                 GeminiPart::Text { .. } => "text",
                 GeminiPart::InlineData { .. } => "inline",
                 GeminiPart::FileData { .. } => "file",
+                GeminiPart::FunctionCall { .. } => "function_call",
+                GeminiPart::FunctionResponse { .. } => "function_response",
             };
             assert_eq!(got, want, "{label} payload routed to wrong variant");
         }
+    }
+
+    #[test]
+    fn function_call_part_roundtrips_canonical_json() {
+        let part = GeminiPart::FunctionCall {
+            function_call: GeminiFunctionCall {
+                name: "get_weather".into(),
+                args: json!({ "city": "Tokyo" }),
+            },
+        };
+        let value = serde_json::to_value(&part).unwrap();
+        assert_eq!(
+            value,
+            json!({ "functionCall": { "name": "get_weather", "args": { "city": "Tokyo" } } })
+        );
+        let decoded: GeminiPart = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, part);
+    }
+
+    #[test]
+    fn function_response_part_roundtrips_canonical_json() {
+        let part = GeminiPart::FunctionResponse {
+            function_response: GeminiFunctionResponse {
+                name: "get_weather".into(),
+                response: json!({ "temperature": 24 }),
+            },
+        };
+        let value = serde_json::to_value(&part).unwrap();
+        assert_eq!(
+            value,
+            json!({ "functionResponse": { "name": "get_weather", "response": { "temperature": 24 } } })
+        );
+        let decoded: GeminiPart = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, part);
+    }
+
+    #[test]
+    fn tools_and_tool_config_roundtrip_camelcase() {
+        let tools = vec![GeminiTool {
+            function_declarations: vec![GeminiFunctionDeclaration {
+                name: "get_weather".into(),
+                description: Some("Get the weather".into()),
+                parameters: json!({
+                    "type": "object",
+                    "properties": { "city": { "type": "string" } }
+                }),
+            }],
+        }];
+        let cfg = GeminiToolConfig {
+            function_calling_config: GeminiFunctionCallingConfig {
+                mode: "ANY".into(),
+                allowed_function_names: Some(vec!["get_weather".into()]),
+            },
+        };
+        let value = serde_json::to_value(&tools).unwrap();
+        assert_eq!(
+            value,
+            json!([{
+                "functionDeclarations": [{
+                    "name": "get_weather",
+                    "description": "Get the weather",
+                    "parameters": {
+                        "type": "object",
+                        "properties": { "city": { "type": "string" } }
+                    }
+                }]
+            }])
+        );
+        let value = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "functionCallingConfig": {
+                    "mode": "ANY",
+                    "allowedFunctionNames": ["get_weather"]
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn request_with_tools_omits_when_none() {
+        let req = GeminiGenerateContentRequest {
+            contents: vec![GeminiContent {
+                role: Some("user".into()),
+                parts: vec![GeminiPart::Text { text: "hi".into() }],
+            }],
+            system_instruction: None,
+            generation_config: None,
+            tools: None,
+            tool_config: None,
+        };
+        let value = serde_json::to_value(&req).unwrap();
+        // tools / toolConfig should be absent on the wire, not null.
+        let obj = value.as_object().unwrap();
+        assert!(!obj.contains_key("tools"));
+        assert!(!obj.contains_key("toolConfig"));
     }
 
     #[test]
@@ -250,6 +427,8 @@ mod tests {
                 top_k: None,
                 stop_sequences: None,
             }),
+            tools: None,
+            tool_config: None,
         };
         let value = serde_json::to_value(&req).unwrap();
         let decoded: GeminiGenerateContentRequest = serde_json::from_value(value).unwrap();
