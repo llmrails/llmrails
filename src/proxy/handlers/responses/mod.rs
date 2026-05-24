@@ -66,8 +66,12 @@ impl FormatHandlerAdapter for ResponsesAdapter {
         resolver: &'a mut crate::multimodal::FileResolver,
         files: &'a std::sync::Arc<dyn crate::files::FileStore>,
         fetcher: Option<&'a std::sync::Arc<crate::multimodal::ExternalFetcher>>,
+        files_api_uploader: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesClient>>,
+        files_api_cache: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesCache>>,
+        provider_api_key: Option<&'a str>,
         principal_api_key_id: &'a str,
         needs_external_inline: bool,
+        supports_files_api_fallback: bool,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<(), crate::proxy::plugin::PluginRejection>>
@@ -94,22 +98,42 @@ impl FormatHandlerAdapter for ResponsesAdapter {
                         continue;
                     };
                     // file_id (OpenAI-native) wins when both fields
-                    // are populated. We resolve it directly against
-                    // the FileStore — no scheme parsing — and clear
-                    // the field so the consumed reference doesn't
-                    // leak upstream.
+                    // are populated. Resolve directly against the
+                    // FileStore; fall back to Files API when
+                    // oversized + provider supports it.
                     if let Some(id) = file_id.clone() {
-                        let blob = resolver
+                        let rewritten = match resolver
                             .resolve_file(&id, principal_api_key_id, files.as_ref())
-                            .await?;
-                        let media_type = if blob.media_type.is_empty() {
-                            "application/octet-stream"
-                        } else {
-                            blob.media_type.as_str()
+                            .await
+                        {
+                            Ok(blob) => {
+                                let media_type = if blob.media_type.is_empty() {
+                                    "application/octet-stream"
+                                } else {
+                                    blob.media_type.as_str()
+                                };
+                                use base64::Engine as _;
+                                let encoded =
+                                    base64::engine::general_purpose::STANDARD.encode(&blob.bytes);
+                                format!("data:{media_type};base64,{encoded}")
+                            }
+                            Err(crate::multimodal::MultimodalError::TooLarge { .. })
+                                if supports_files_api_fallback =>
+                            {
+                                resolver
+                                    .upload_to_files_api(
+                                        &id,
+                                        principal_api_key_id,
+                                        files.as_ref(),
+                                        files_api_uploader,
+                                        files_api_cache,
+                                        provider_api_key,
+                                    )
+                                    .await?
+                            }
+                            Err(e) => return Err(e.into()),
                         };
-                        use base64::Engine as _;
-                        let encoded = base64::engine::general_purpose::STANDARD.encode(&blob.bytes);
-                        *image_url = Some(format!("data:{media_type};base64,{encoded}"));
+                        *image_url = Some(rewritten);
                         *file_id = None;
                         continue;
                     }
@@ -117,21 +141,44 @@ impl FormatHandlerAdapter for ResponsesAdapter {
                         continue;
                     };
                     let scheme = crate::multimodal::parse_image_url_scheme(url)?;
-                    let (media_type, encoded) = match scheme {
+                    let rewritten: Option<String> = match scheme {
                         crate::multimodal::ImageUrlScheme::File(id) => {
-                            let blob = resolver
+                            match resolver
                                 .resolve_file(id, principal_api_key_id, files.as_ref())
-                                .await?;
-                            let mt = if blob.media_type.is_empty() {
-                                "application/octet-stream".to_string()
-                            } else {
-                                blob.media_type.clone()
-                            };
-                            use base64::Engine as _;
-                            (
-                                mt,
-                                base64::engine::general_purpose::STANDARD.encode(&blob.bytes),
-                            )
+                                .await
+                            {
+                                Ok(blob) => {
+                                    let mt = if blob.media_type.is_empty() {
+                                        "application/octet-stream".to_string()
+                                    } else {
+                                        blob.media_type.clone()
+                                    };
+                                    use base64::Engine as _;
+                                    Some(format!(
+                                        "data:{mt};base64,{}",
+                                        base64::engine::general_purpose::STANDARD
+                                            .encode(&blob.bytes)
+                                    ))
+                                }
+                                Err(crate::multimodal::MultimodalError::TooLarge { .. })
+                                    if supports_files_api_fallback =>
+                                {
+                                    let owned_id = id.to_string();
+                                    Some(
+                                        resolver
+                                            .upload_to_files_api(
+                                                &owned_id,
+                                                principal_api_key_id,
+                                                files.as_ref(),
+                                                files_api_uploader,
+                                                files_api_cache,
+                                                provider_api_key,
+                                            )
+                                            .await?,
+                                    )
+                                }
+                                Err(e) => return Err(e.into()),
+                            }
                         }
                         crate::multimodal::ImageUrlScheme::Http(url_str)
                             if needs_external_inline =>
@@ -139,14 +186,16 @@ impl FormatHandlerAdapter for ResponsesAdapter {
                             let owned = url_str.to_string();
                             let (bytes, fmt) = resolver.fetch_external(&owned, fetcher).await?;
                             use base64::Engine as _;
-                            (
-                                format!("image/{fmt}"),
-                                base64::engine::general_purpose::STANDARD.encode(&bytes),
-                            )
+                            Some(format!(
+                                "data:image/{fmt};base64,{}",
+                                base64::engine::general_purpose::STANDARD.encode(&bytes)
+                            ))
                         }
-                        _ => continue,
+                        _ => None,
                     };
-                    *url = format!("data:{media_type};base64,{encoded}");
+                    if let Some(url_str) = rewritten {
+                        *url = url_str;
+                    }
                 }
             }
             Ok(())
@@ -1029,9 +1078,20 @@ mod multimodal_resolution_tests {
 
         let mut req = request_with_input_image(Some(&format!("file:{id}")), None);
         let mut resolver = FileResolver::new(policy_with_ceiling(1024 * 1024));
-        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        ResponsesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
 
         let expected = format!(
             "data:image/png;base64,{}",
@@ -1054,7 +1114,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-attacker",
+            false,
             false,
         )
         .await
@@ -1077,7 +1141,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1099,7 +1167,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1117,9 +1189,20 @@ mod multimodal_resolution_tests {
         let signed = "https://bucket.s3.example.com/key.png?X-Signature=xyz&Expires=1700000000";
         let mut req = request_with_input_image(Some(signed), None);
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        ResponsesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         let (image_url, _) = extract_input_image(&req);
         assert_eq!(image_url, Some(signed));
         assert_eq!(resolver.inlined_bytes(), 0);
@@ -1132,9 +1215,20 @@ mod multimodal_resolution_tests {
         let data_url = "data:image/png;base64,iVBORw0KGgo=";
         let mut req = request_with_input_image(Some(data_url), None);
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        ResponsesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         let (image_url, _) = extract_input_image(&req);
         assert_eq!(image_url, Some(data_url));
         assert_eq!(resolver.inlined_bytes(), 0);
@@ -1147,9 +1241,20 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "diagram.png", b"PNG-bytes", Some("key-1")).await;
         let mut req = request_with_input_image(None, Some(&id));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        ResponsesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         let (image_url, file_id) = extract_input_image(&req);
         let expected = format!(
             "data:image/png;base64,{}",
@@ -1171,7 +1276,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-attacker",
+            false,
             false,
         )
         .await
@@ -1192,9 +1301,20 @@ mod multimodal_resolution_tests {
         let id = upload(store.as_ref(), "winner.png", b"WINNER", Some("key-1")).await;
         let mut req = request_with_input_image(Some("https://example.test/loser.png"), Some(&id));
         let mut resolver = FileResolver::new(policy_with_ceiling(1024));
-        ResponsesAdapter::resolve_multimodal(&mut req, &mut resolver, &store, None, "key-1", false)
-            .await
-            .unwrap();
+        ResponsesAdapter::resolve_multimodal(
+            &mut req,
+            &mut resolver,
+            &store,
+            None,
+            None,
+            None,
+            None,
+            "key-1",
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         let (image_url, file_id) = extract_input_image(&req);
         let expected = format!(
             "data:image/png;base64,{}",
@@ -1241,8 +1361,12 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
             true,
+            false,
         )
         .await
         .unwrap();
@@ -1269,7 +1393,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1291,8 +1419,12 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
             true,
+            false,
         )
         .await
         .unwrap_err();

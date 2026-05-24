@@ -230,8 +230,12 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
         resolver: &'a mut crate::multimodal::FileResolver,
         files: &'a std::sync::Arc<dyn crate::files::FileStore>,
         fetcher: Option<&'a std::sync::Arc<crate::multimodal::ExternalFetcher>>,
+        files_api_uploader: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesClient>>,
+        files_api_cache: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesCache>>,
+        provider_api_key: Option<&'a str>,
         principal_api_key_id: &'a str,
         needs_external_inline: bool,
+        supports_files_api_fallback: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), PluginRejection>> + Send + 'a>>
     {
         let _ = (
@@ -239,8 +243,12 @@ pub(crate) trait FormatHandlerAdapter: Send + Sync + 'static {
             resolver,
             files,
             fetcher,
+            files_api_uploader,
+            files_api_cache,
+            provider_api_key,
             principal_api_key_id,
             needs_external_inline,
+            supports_files_api_fallback,
         );
         Box::pin(async { Ok(()) })
     }
@@ -529,16 +537,38 @@ where
             m.provider(resources.as_ref())
                 .is_some_and(|p| !p.accepts_external_image_urls())
         });
+        // Phase 3b: when any attempt's provider supports a Files-API
+        // upload path (currently just gemini-native), oversized
+        // `file:<id>` references fall back to upload instead of
+        // erroring with TooLarge. The first such attempt's provider
+        // API key is what the upload uses — for routes with multiple
+        // gemini-native attempts the first one's key wins.
+        let files_api_provider = resolved
+            .attempts
+            .iter()
+            .find_map(|m| m.provider(resources.as_ref()))
+            .filter(|p| p.supports_files_api_uploads());
+        let supports_files_api_fallback = files_api_provider.is_some();
+        let provider_api_key = files_api_provider
+            .as_ref()
+            .and_then(|p| p.provider.api_key())
+            .map(str::to_string);
         let mut resolver = crate::multimodal::FileResolver::new(multimodal_policy);
         let pk = principal_key_id.as_deref().unwrap_or("");
         let fetcher = state.external_fetcher();
+        let files_api_uploader = state.gemini_files_client();
+        let files_api_cache = state.gemini_files_cache();
         A::resolve_multimodal(
             &mut request_data,
             &mut resolver,
             state.files(),
             fetcher,
+            files_api_uploader,
+            files_api_cache,
+            provider_api_key.as_deref(),
             pk,
             needs_external_inline,
+            supports_files_api_fallback,
         )
         .await?;
         if resolver.inlined_bytes() > 0 {

@@ -130,8 +130,12 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
         resolver: &'a mut crate::multimodal::FileResolver,
         files: &'a std::sync::Arc<dyn crate::files::FileStore>,
         fetcher: Option<&'a std::sync::Arc<crate::multimodal::ExternalFetcher>>,
+        files_api_uploader: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesClient>>,
+        files_api_cache: Option<&'a std::sync::Arc<crate::multimodal::GeminiFilesCache>>,
+        provider_api_key: Option<&'a str>,
         principal_api_key_id: &'a str,
         needs_external_inline: bool,
+        supports_files_api_fallback: bool,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<(), crate::proxy::plugin::PluginRejection>>
@@ -149,38 +153,66 @@ impl FormatHandlerAdapter for ChatCompletionsAdapter {
                         continue;
                     };
                     let scheme = crate::multimodal::parse_image_url_scheme(&image_url.url)?;
-                    let (media_type, encoded) = match scheme {
+                    let rewritten: Option<String> = match scheme {
                         crate::multimodal::ImageUrlScheme::File(id) => {
-                            let blob = resolver
+                            // Try inline first. On TooLarge, fall
+                            // back to the Files API if the resolved
+                            // provider supports it (gemini-native).
+                            match resolver
                                 .resolve_file(id, principal_api_key_id, files.as_ref())
-                                .await?;
-                            let mt = if blob.media_type.is_empty() {
-                                "application/octet-stream".to_string()
-                            } else {
-                                blob.media_type.clone()
-                            };
-                            use base64::Engine as _;
-                            (
-                                mt,
-                                base64::engine::general_purpose::STANDARD.encode(&blob.bytes),
-                            )
+                                .await
+                            {
+                                Ok(blob) => {
+                                    let mt = if blob.media_type.is_empty() {
+                                        "application/octet-stream".to_string()
+                                    } else {
+                                        blob.media_type.clone()
+                                    };
+                                    use base64::Engine as _;
+                                    let encoded = base64::engine::general_purpose::STANDARD
+                                        .encode(&blob.bytes);
+                                    Some(format!("data:{mt};base64,{encoded}"))
+                                }
+                                Err(crate::multimodal::MultimodalError::TooLarge { .. })
+                                    if supports_files_api_fallback =>
+                                {
+                                    let owned_id = id.to_string();
+                                    Some(
+                                        resolver
+                                            .upload_to_files_api(
+                                                &owned_id,
+                                                principal_api_key_id,
+                                                files.as_ref(),
+                                                files_api_uploader,
+                                                files_api_cache,
+                                                provider_api_key,
+                                            )
+                                            .await?,
+                                    )
+                                }
+                                Err(e) => return Err(e.into()),
+                            }
                         }
                         crate::multimodal::ImageUrlScheme::Http(url) if needs_external_inline => {
                             let owned = url.to_string();
                             let (bytes, fmt) = resolver.fetch_external(&owned, fetcher).await?;
                             use base64::Engine as _;
-                            (
-                                format!("image/{fmt}"),
-                                base64::engine::general_purpose::STANDARD.encode(&bytes),
-                            )
+                            Some(format!(
+                                "data:image/{fmt};base64,{}",
+                                base64::engine::general_purpose::STANDARD.encode(&bytes)
+                            ))
                         }
                         // data: pass-through; http(s):// pass-through
                         // when the provider can fetch it server-side
                         // (Anthropic, OpenAI). Signed-URL query
                         // strings must round-trip unchanged.
-                        _ => continue,
+                        // gemini-file: also passes through — the
+                        // translator consumes it directly.
+                        _ => None,
                     };
-                    image_url.url = format!("data:{media_type};base64,{encoded}");
+                    if let Some(url) = rewritten {
+                        image_url.url = url;
+                    }
                 }
             }
             Ok(())
@@ -882,7 +914,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -908,7 +944,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-attacker",
+            false,
             false,
         )
         .await
@@ -931,7 +971,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -953,7 +997,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -976,7 +1024,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -997,7 +1049,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             None,
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1043,8 +1099,12 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
             true,
+            false,
         )
         .await
         .unwrap();
@@ -1074,7 +1134,11 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
+            false,
             false,
         )
         .await
@@ -1101,8 +1165,12 @@ mod multimodal_resolution_tests {
             &mut resolver,
             &store,
             Some(&fetcher),
+            None,
+            None,
+            None,
             "key-1",
             true,
+            false,
         )
         .await
         .unwrap_err();

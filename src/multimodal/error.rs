@@ -74,6 +74,15 @@ pub enum MultimodalError {
     /// `allow_file_refs` on the route. Maps to `400 file_refs_disabled`.
     #[error("file references disabled on this route")]
     FileRefsDisabled,
+
+    /// Upload to the upstream provider's Files API failed (network,
+    /// non-2xx, quota, auth). Maps to `502 files_api_upload_failed` —
+    /// the failure is between the gateway and the upstream Files
+    /// API, not a caller-input error. Phase 3b's gemini-native
+    /// oversized-image fallback is the first call site; other
+    /// providers may grow Files APIs later and reuse this variant.
+    #[error("files api upload failed: {0}")]
+    FilesApiUploadFailed(String),
 }
 
 impl MultimodalError {
@@ -92,6 +101,7 @@ impl MultimodalError {
             Self::Storage(_) => "storage_error",
             Self::UnsupportedScheme(_) => "unsupported_scheme",
             Self::FileRefsDisabled => "refs_disabled",
+            Self::FilesApiUploadFailed(_) => "files_api_upload_failed",
         }
     }
 }

@@ -74,6 +74,11 @@ pub struct AppState {
     /// `None` keeps the inline-step a pure no-op — behaviour
     /// identical to pre-Phase-2b releases.
     external_fetcher: Option<Arc<crate::multimodal::ExternalFetcher>>,
+    /// Gemini Files API client + per-key upload cache (Phase 3b).
+    /// `None` skips the oversized-file fallback path; existing
+    /// TooLarge rejection stays the surface for callers.
+    gemini_files_client: Option<Arc<crate::multimodal::GeminiFilesClient>>,
+    gemini_files_cache: Option<Arc<crate::multimodal::GeminiFilesCache>>,
 }
 
 impl AppState {
@@ -107,6 +112,8 @@ impl AppState {
             batch_runtime: None,
             semantic: None,
             external_fetcher: None,
+            gemini_files_client: None,
+            gemini_files_cache: None,
         }
     }
 
@@ -124,6 +131,30 @@ impl AppState {
 
     pub fn external_fetcher(&self) -> Option<&Arc<crate::multimodal::ExternalFetcher>> {
         self.external_fetcher.as_ref()
+    }
+
+    /// Attach a [`crate::multimodal::GeminiFilesClient`] +
+    /// [`crate::multimodal::GeminiFilesCache`] so the Phase 3b
+    /// oversized-file fallback path is active. Both are required —
+    /// absence of either disables the fallback (the adapter still
+    /// errors with `TooLarge` for oversized references on
+    /// `gemini-native`).
+    pub fn with_gemini_files(
+        mut self,
+        client: Arc<crate::multimodal::GeminiFilesClient>,
+        cache: Arc<crate::multimodal::GeminiFilesCache>,
+    ) -> Self {
+        self.gemini_files_client = Some(client);
+        self.gemini_files_cache = Some(cache);
+        self
+    }
+
+    pub fn gemini_files_client(&self) -> Option<&Arc<crate::multimodal::GeminiFilesClient>> {
+        self.gemini_files_client.as_ref()
+    }
+
+    pub fn gemini_files_cache(&self) -> Option<&Arc<crate::multimodal::GeminiFilesCache>> {
+        self.gemini_files_cache.as_ref()
     }
 
     /// Attach a [`BatchStore`] so the `/v1/batches` handlers mirror
