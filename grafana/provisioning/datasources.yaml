@@ -1,0 +1,23 @@
+# Auto-provisioning manifest for the Prometheus datasource used by
+# every dashboard in this directory.
+#
+# The demo/ docker-compose.yml provides a Prometheus instance at
+# `http://prometheus:9090` that scrapes the llmrails gateway. If
+# you're integrating these dashboards into an existing Grafana,
+# replace the URL with whichever Prometheus instance is scraping
+# llmrails in your environment, or import the dashboards with the
+# `DS_PROMETHEUS` variable bound to a datasource you already have.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s
+      httpMethod: POST
