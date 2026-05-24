@@ -1,0 +1,116 @@
+# llmrails demo stack — single-host docker-compose.
+#
+# Brings up:
+#   - llmrails gateway (proxy on :3000, admin on :3001)
+#   - etcd (dynamic config store)
+#   - mock-upstream (llm-d-inference-sim in echo mode — returns whatever
+#     you send it; no real LLM keys required)
+#   - prometheus (scrapes llmrails:9090)
+#   - grafana (auto-provisions the six dashboards from ../grafana/)
+#
+# Usage:
+#   cd demo
+#   ./up.sh        # brings up the stack + seeds an admin key, provider, model, route, caller key
+#   # follow the printed curl
+#   ./down.sh      # tears down + cleans volumes
+#
+# Ports exposed to localhost:
+#   3000    llmrails proxy
+#   3001    llmrails admin
+#   3030    Grafana (admin / admin)
+#   9090    Prometheus
+#   18000   mock-upstream (direct access for debugging)
+
+services:
+  llmrails:
+    image: ${LLMRAILS_IMAGE:-ghcr.io/llmrails/llmrails:dev}
+    container_name: llmrails-demo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - ./config.yaml:/etc/llmrails/config.yaml:ro
+    depends_on:
+      etcd:
+        condition: service_healthy
+      mock-upstream:
+        condition: service_started
+    environment:
+      RUST_LOG: llmrails=info
+      LLMRAILS_ADMIN_KEY: demo-admin-key
+      LLMRAILS_DEPLOYMENT_ETCD_HOST: http://etcd:2379
+      LLMRAILS_OBSERVABILITY_PROMETHEUS_LISTEN: "0.0.0.0:9091"
+
+  etcd:
+    image: gcr.io/etcd-development/etcd:v3.6.8
+    container_name: llmrails-demo-etcd
+    restart: unless-stopped
+    command:
+      - etcd
+      - --advertise-client-urls=http://etcd:2379
+      - --listen-client-urls=http://0.0.0.0:2379
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    expose:
+      - "2379"
+
+  mock-upstream:
+    # Echo-mode OpenAI-compatible mock; returns the request as the
+    # completion so the demo doesn't need any real LLM keys.
+    image: ghcr.io/llm-d/llm-d-inference-sim:v0.7.1
+    container_name: llmrails-demo-mock
+    restart: unless-stopped
+    command:
+      - "--model"
+      - "sim-model"
+      - "--served-model-name"
+      - "sim-model"
+      - "--port"
+      - "8000"
+      - "--mode"
+      - "echo"
+      - "--seed"
+      - "42"
+    ports:
+      - "127.0.0.1:18000:8000"
+
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    container_name: llmrails-demo-prom
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=24h
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - llmrails
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: llmrails-demo-grafana
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3030:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: dark
+    volumes:
+      # Provisioning manifests register the Prometheus datasource +
+      # the dashboard file-provider.
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      # Dashboards JSON loaded by the file-provider on boot.
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
