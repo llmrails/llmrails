@@ -23,7 +23,7 @@ aws-sdk-s3 = { version = "1.65", default-features = false, features = [
   "behavior-version-latest",
   "rustls",
 ] }
-aws-sigv4 = { version = "1.4.3", features = ["http1"] }
+aws-sigv4 = { version = "1.4.4", features = ["http1"] }
 rusqlite = { version = "0.32", default-features = false, features = [
   "bundled",
   "blob",
