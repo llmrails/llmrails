@@ -1,5 +1,10 @@
 # LLM Gateway
 
+> **Audience:** llmrails contributors. This is a design-note style
+> internals doc covering the Layer 3 gateway entry point as it exists
+> in source today. Operators don't need it. For user-facing reference,
+> see [Provider Abstraction](../core-concepts/provider-abstraction).
+
 This document describes the current Layer 3 gateway entry point.
 
 The current implementation is intentionally narrow:

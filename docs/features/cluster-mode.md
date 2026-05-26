@@ -18,9 +18,19 @@ If two pods serve the same API key, you almost certainly want cluster mode — o
 
 ## Enable
 
-Cluster mode is enabled automatically when there are ≥2 pods registered. There is no manual switch — every pod runs the cluster protocol on boot.
+Cluster mode is opt-in via `deployment.cluster.enabled: true` (default `false`). When enabled, every pod registers itself in `/llmrails/pods/` and discovers its peers, then slices the configured per-key / per-model rate-limits across the live pod count.
 
-The only thing to configure is etcd. Make sure all pods point at the same etcd cluster:
+```yaml
+deployment:
+  cluster:
+    enabled: true
+```
+
+Or via env: `LLMRAILS_DEPLOYMENT_CLUSTER_ENABLED=true`.
+
+With `enabled: false` the gateway behaves as a single node — rate limits are not sliced, spend totals are per-pod only. Single-pod deployments and dev environments should leave it off.
+
+The only other thing to configure is etcd. Make sure all pods point at the same etcd cluster:
 
 ```yaml
 deployment:

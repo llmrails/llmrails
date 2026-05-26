@@ -99,19 +99,22 @@ The compose file above mounts `etcd-data` — without it, every restart resets y
 
 ## Health checks
 
-Liveness: `GET /llmrails/admin/openapi` on port 3001. Returns 200 once the gateway is up.
+llmrails exposes two probe endpoints on the **proxy** port (3000), both unauthenticated:
 
-Readiness: same endpoint; llmrails doesn't expose a separate readiness check today because boot is fast (~50 ms after etcd connects).
+- `GET /healthz` — **liveness.** Always `200 OK` while the HTTP handler is running.
+- `GET /readyz` — **readiness.** `200 OK` when control plane is live; `503` when boot-loaded from a stale disk snapshot (etcd unreachable). Body includes `control_plane_degraded` and `snapshot_age_secs` for diagnostics.
 
 ```yaml
 services:
   llmrails:
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3001/llmrails/admin/openapi"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000/healthz"]
       interval: 5s
       timeout: 2s
       retries: 3
 ```
+
+For Kubernetes, point the liveness probe at `/healthz` and the readiness probe at `/readyz` on the proxy port. Both deliberately bypass the auth middleware so kubelet doesn't need credentials.
 
 ## Graceful upgrades
 

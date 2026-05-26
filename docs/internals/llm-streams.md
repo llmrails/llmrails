@@ -1,5 +1,10 @@
 # LLM Stream Core
 
+> **Audience:** llmrails contributors. This is a design-note style
+> internals doc covering the Layer 3 stream pipeline as it exists in
+> source today. Operators don't need it. For user-facing streaming
+> behaviour, see [Request Streaming](../guides/request-streaming).
+
 This document describes the current Layer 3 stream pipeline.
 
 The current implementation introduces four building blocks:
