@@ -24,7 +24,7 @@ services:
   llmrails:
     image: llmrails/llmrails:latest
     environment:
-      LLMRAILS_ETCD_HOST: http://etcd:2379
+      LLMRAILS_DEPLOYMENT_ETCD_HOST: http://etcd:2379
       LLMRAILS_ADMIN_KEY: ${LLMRAILS_ADMIN_KEY:-change-me-in-prod}
     ports:
       - "3000:3000"   # Proxy API
@@ -74,10 +74,10 @@ services:
   llmrails:
     image: llmrails/llmrails:latest
     environment:
-      LLMRAILS_ETCD_HOST: http://etcd-0:2379,http://etcd-1:2379,http://etcd-2:2379
-      LLMRAILS_ETCD_PREFIX: /llmrails
-      LLMRAILS_PROXY_LISTEN: 0.0.0.0:3000
-      LLMRAILS_ADMIN_LISTEN: 0.0.0.0:3001
+      LLMRAILS_DEPLOYMENT_ETCD_HOST: http://etcd-0:2379,http://etcd-1:2379,http://etcd-2:2379
+      LLMRAILS_DEPLOYMENT_ETCD_PREFIX: /llmrails
+      LLMRAILS_SERVER_PROXY_LISTEN: 0.0.0.0:3000
+      LLMRAILS_SERVER_ADMIN_LISTEN: 0.0.0.0:3001
       LLMRAILS_ADMIN_KEY: ${LLMRAILS_ADMIN_KEY}
       LLMRAILS_OBSERVABILITY_OTEL_ENDPOINT: http://otel-collector:4317
       RUST_LOG: llmrails=info

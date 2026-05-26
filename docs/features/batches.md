@@ -53,7 +53,7 @@ Status mapping:
 
 `request_counts` collapses Anthropic's 5-bucket shape (`processing` / `succeeded` / `errored` / `canceled` / `expired`) into OpenAI's 3-bucket shape (`total` / `completed` / `failed`) so client tooling reads it correctly.
 
-Phase 3 of the implementation deferred output-file materialisation from Anthropic's `results_url`; a follow-up commit closed that gap.
+Anthropic's `results_url` is materialised into a gateway-managed output file once the batch reaches terminal status — clients see the same `output_file_id` shape they'd get from OpenAI.
 
 ### Bedrock
 

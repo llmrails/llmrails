@@ -3,18 +3,9 @@ title: 'Metrics'
 description: 'Every Prometheus metric llmrails exports. Naming, labels, unit, and recommended PromQL for the most common dashboards and alerts.'
 ---
 
-llmrails exports Prometheus metrics on a dedicated port (default `:9090`). Wire a `ServiceMonitor` (operator) or scrape annotations on the Deployment, and you have a full latency + cost + cardinality picture.
+llmrails exports OpenTelemetry metrics that the OTLP exporter pushes to Prometheus. Prometheus appends unit suffixes to histogram names (`_milliseconds_bucket`, `_seconds_bucket`); counters get the standard `_total` suffix. The names below are the **emitted** keys — what you actually query in Prometheus.
 
-## Endpoint
-
-```yaml
-observability:
-  prometheus:
-    enabled: true
-    listen: 0.0.0.0:9090
-```
-
-`curl http://localhost:9090/metrics` returns the standard Prometheus text format.
+For the Jaeger + Prometheus + Grafana setup, see the [Observability quick-start in the demo stack](https://github.com/llmrails/llmrails/tree/main/examples/demo).
 
 ## Cardinality philosophy
 
@@ -22,107 +13,140 @@ llmrails is deliberately careful about label cardinality. Common labels:
 
 - `model` (string) — bounded by your configured Model count.
 - `provider` (string) — bounded by configured Providers (small).
-- `route` (string) — bounded by configured Routes.
-- `status` (`success` / `error`) — bounded.
-- `error_class` (enum) — bounded to ~10 values.
+- `endpoint` (string) — matched route path (e.g., `/v1/chat/completions`).
+- `outcome` (enum) — `success` | `timeout` | error class.
+- `result` (enum) — bounded per metric, documented inline below.
 
-The `key_id` is **never** a label — it would explode cardinality. Per-key metrics live in the [Event Log](./event-log.md) and can be aggregated server-side via your TSDB query.
+The `api_key_id` is **never** a label — it would explode cardinality. Per-key data lives in the [Event Log](./event-log.md) and can be aggregated server-side via your TSDB query.
 
 ## Request metrics
 
-| Metric | Type | Unit | Labels | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `llmrails_requests_total` | counter | — | `route`, `model`, `provider`, `status` | One per request. |
-| `llmrails_request_duration_seconds` | histogram | seconds | `route`, `model`, `provider`, `status` | End-to-end gateway latency. |
-| `llmrails_upstream_duration_seconds` | histogram | seconds | `model`, `provider` | Just the upstream call. |
-| `llmrails_first_token_seconds` | histogram | seconds | `model`, `provider`, `streamed` | TTFT for streaming, total for non-streaming. |
-| `llmrails_inflight_requests` | gauge | — | `route` | Current in-flight count. Useful as an HPA metric. |
-
-## Token & cost metrics
-
-| Metric | Type | Unit | Labels | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `llmrails_core_tokens_total` | counter | tokens | `kind` (`input`/`output`/`cache_read`/`cache_write`), `model`, `provider` | Lifetime token throughput. |
-| `llmrails_core_cost_usd` | histogram | USD | `model`, `provider` | Per-request cost. |
-| `llmrails_core_cost_usd_sum` (derived) | counter | USD | same | Lifetime spend (`rate()` for $/min). |
-
-## Routing & retry
-
-| Metric | Type | Labels | Notes |
+| Metric | Type | Unit | Labels |
 | :--- | :--- | :--- | :--- |
-| `llmrails_route_attempts_total` | counter | `route`, `attempt_idx`, `status` | One per attempt — multiple per request when retries fire. |
-| `llmrails_route_fallback_total` | counter | `route`, `from_idx`, `to_idx` | A fallback hop happened. |
+| `llmrails_request_count_total` | counter | — | `method`, `endpoint`, `status_code` |
+| `llmrails_request_latency_milliseconds` | histogram | ms | `method`, `endpoint`, `status_code` |
+| `llmrails_proxy_overhead_milliseconds` | histogram | ms | `endpoint` |
+| `llmrails_token_count_total` | counter | tokens | `model`, `type` (`prompt`/`completion`/`total`) |
 
-## Rate limiting
+`llmrails_proxy_overhead_milliseconds` = request total − upstream call wall time. Streaming caveat: stream-drain time accumulates here, not in the upstream histogram, since the gateway returns at first byte for streaming responses.
 
-| Metric | Type | Labels | Notes |
+## Upstream / provider metrics
+
+| Metric | Type | Unit | Labels |
 | :--- | :--- | :--- | :--- |
-| `llmrails_rate_limit_admitted_total` | counter | `scope_kind`, `kind` (`rpm`/`tpm`/`concurrent`) | Requests that passed. |
-| `llmrails_rate_limit_rejected_total` | counter | `scope_kind`, `kind` | Requests that were rejected. |
-| `llmrails_rate_limit_concurrent_inflight` | gauge | `scope_kind` | Current in-flight slots (only for concurrent limits). |
+| `llmrails_core_latency_milliseconds` | histogram | ms | `model` |
+| `llmrails_core_first_token_latency_milliseconds` | histogram | ms | `model` |
+| `llmrails_core_inter_token_latency_milliseconds` | histogram | ms | `model` |
+| `llmrails_core_request_cost_usd` | histogram | USD | `model`, `provider_type` |
+| `llmrails_upstream_attempt_total` | counter | — | `provider`, `model`, `outcome`, `attempt_idx` |
+| `llmrails_gateway_provider_clients_total` | counter | — | `provider` |
+
+`outcome` values: `success` | `timeout` | error class. Sum of `outcome != "success"` approximates retry-budget consumption.
+
+`llmrails_core_inter_token_latency_milliseconds` p99 tracks upstream throughput variance — alert on regressions here even if first-token latency stays flat.
+
+`llmrails_gateway_provider_clients_total` counts distinct upstream `reqwest::Client`s the gateway has lazily built. Separate counts means bulkheaded providers (each owns its own connection pool).
 
 ## Cache
 
-| Metric | Type | Labels | Notes |
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_cache_lookup_total` | counter | `result` (`hit`/`miss`/`skip`) |
+| `llmrails_cache_evictions_total` | counter | `reason` (`bytes`/`entries`) |
+| `llmrails_cache_singleflight_total` | counter | `role` (`leader`/`follower_wait`/`follower_hit`) |
+| `llmrails_cache_semantic_lookup_total` | counter | `result` |
+| `llmrails_cache_semantic_similarity` | histogram | — |
+| `llmrails_cache_semantic_embed_duration_seconds` | histogram | — |
+
+`cache_lookup_total.result == "skip"` = route has no cache config. Hit rate = `hit / (hit + miss)`.
+
+`cache_semantic_lookup_total.result` values: `hit` | `below_threshold` | `empty` | `dim_mismatch` | `embed_failed` | `recursion` | `disabled` | `shadow_hit`. Alert on `embed_failed` and `recursion` — both indicate misconfiguration. See [Semantic Cache](../features/semantic-cache.md) for threshold-tuning recipes.
+
+## Rate limiting
+
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_ratelimit_throttled_total` | counter | `scope`, `metric` |
+| `llmrails_ratelimit_consumption_pct` | gauge | `scope`, `metric` |
+
+Cardinality bounded to `{model, apikey} × {rpm, rpd, tpm, tpd, concurrency}` = 10 series. The gauge is sampled at admin scrape time; spans also carry `llmrails.ratelimit.throttled=true`, `llmrails.ratelimit.scope`, and `llmrails.ratelimit.metric` whenever a request is shed.
+
+## Budgets
+
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_budget_exceeded_total` | counter | `scope`, `action` (`warn`/`block`) |
+
+One increment per triggered budget. Pair with `llmrails_core_request_cost_usd_sum` for $/min burn alerts.
+
+## Multimodal
+
+| Metric | Type | Unit | Labels |
 | :--- | :--- | :--- | :--- |
-| `llmrails_cache_hits_total` | counter | `route` | Counted once per served hit. |
-| `llmrails_cache_misses_total` | counter | `route` | Lookups that found nothing or stale. |
-| `llmrails_cache_stored_total` | counter | `route` | Writes after a successful upstream response. |
-| `llmrails_cache_size_bytes` | gauge | — | Approximate in-memory cache size. |
+| `llmrails_multimodal_resolve_total` | counter | — | `kind` (`file_id`/`http_url`), `result` |
+| `llmrails_multimodal_inlined_bytes_total` | counter | bytes | `provider` |
+| `llmrails_multimodal_resolve_duration_seconds` | histogram | — | `kind` |
 
-## Budgets & spend
+`result` values: `success` | `cache_hit` | `not_found` | `forbidden` | `too_large` | `blocked` | `fetch_failed` | `storage_error` | `refs_disabled`. Cardinality fixed at 18 series.
 
-| Metric | Type | Labels | Notes |
-| :--- | :--- | :--- | :--- |
-| `llmrails_budget_blocked_total` | counter | `scope_kind`, `action` (`warn`/`block`) | One per triggered budget. |
+## Batches
 
-## Provider health
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_batch_jobs_total` | counter | `provider`, `terminal_status` (`completed`/`failed`/`cancelled`/`expired`) |
+| `llmrails_batch_poll_total` | counter | `provider`, `result` (`success`/`transient_failure`/`hard_failure`/`unsupported`) |
+| `llmrails_batch_jobs_active` | gauge | `provider` |
+| `llmrails_batch_job_duration_seconds` | histogram | `provider`, `terminal_status` |
 
-| Metric | Type | Labels | Notes |
-| :--- | :--- | :--- | :--- |
-| `llmrails_provider_circuit_open` | gauge | `provider` | `1` = breaker is open, `0` = closed. |
-| `llmrails_provider_probe_total` | counter | `provider`, `status` | Background probe results. |
-| `llmrails_provider_errors_total` | counter | `provider`, `class` | Errors counted toward the breaker threshold. |
+Sustained `transient_failure` indicates upstream churn; `hard_failure` is a per-job fatal. Histogram buckets reflect OpenAI's 24h batch window.
 
 ## Guardrails
 
-| Metric | Type | Labels | Notes |
-| :--- | :--- | :--- | :--- |
-| `llmrails_guardrail_rejected_total` | counter | `direction` (`input`/`output`), `kind` | One per rejection. |
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_guardrail_stream_intercepts_total` | counter | `code` |
 
-## MCP
+Streaming-aware guardrail interceptions, one per terminal SSE frame. `code` carries the adapter-specific error code (e.g., `guardrail_violation`, `bedrock_topic_policy`).
 
-| Metric | Type | Labels | Notes |
-| :--- | :--- | :--- | :--- |
-| `llmrails_mcp_probe_total` | counter | `server_id`, `status` | One per probe (boot + periodic + force). |
-| `llmrails_mcp_invoke_total` | counter | `server_id`, `status` | One per `tools/call`. |
-| `llmrails_mcp_invoke_duration_seconds` | histogram | `server_id` | Per `tools/call` latency. |
-| `llmrails_mcp_event_bus_dropped_total` | counter | `reason` (`full`/`closed`) | Bumps when an activity event is dropped. |
+## Reliability
 
-## Cluster mode
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_background_task_panics_total` | counter | `task` |
+| `llmrails_etcd_reconnect_total` | counter | `result` (`success`/`failure`) |
+| `llmrails_event_bus_dropped_total` | counter | `reason` (`full`/`closed`) |
+| `llmrails_event_bus_queue_depth` | gauge | — |
+| `llmrails_mcp_event_bus_dropped_total` | counter | `reason` |
 
-| Metric | Type | Labels | Notes |
-| :--- | :--- | :--- | :--- |
-| `llmrails_cluster_pod_count` | gauge | — | Live peer count including self. |
-| `llmrails_cluster_sync_seconds` | histogram | `kind` (`spend`/`ratelimit`) | Sync round-trip. |
-| `llmrails_cluster_stale_peers_total` | counter | — | Peer snapshots pruned as stale. |
+`background_task_panics_total` should normally be 0 — any increase points to a bug. `task` label carries the supervisor-assigned name (currently 4 names).
 
-## Event bus & webhooks
+`event_bus_queue_depth` close to capacity precedes `event_bus_dropped_total` ramp. Watch the gauge to predict drops before they happen.
 
-| Metric | Type | Labels | Notes |
-| :--- | :--- | :--- | :--- |
-| `llmrails_event_bus_dropped_total` | counter | `reason` (`full`/`closed`) | Chat event log dropped. |
-| `llmrails_webhook_delivered_total` | counter | `webhook`, `status` (`success`/`failed`/`dropped`) | One per delivery attempt outcome. |
-| `llmrails_webhook_delivery_seconds` | histogram | `webhook` | Round-trip to the sink. |
-| `llmrails_webhook_queue_depth` | gauge | `webhook` | In-flight queue depth — watch for sink back-pressure. |
+## Outbox (durable event sink)
 
-## Config watcher
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_outbox_push_total` | counter | `result` |
+| `llmrails_outbox_replay_total` | counter | — |
 
-| Metric | Type | Labels | Notes |
-| :--- | :--- | :--- | :--- |
-| `llmrails_config_watcher_connected` | gauge | `etcd_host` | `1` when connected, `0` when disconnected. |
-| `llmrails_config_watcher_revision` | gauge | — | Latest etcd revision seen. |
-| `llmrails_config_watcher_disconnected_total` | counter | — | Lifetime disconnect count. |
+Only emitted when `LLMRAILS_OUTBOX_PATH` is set (durable mode). See [environment variables](../reference/environment-variables.md).
+
+## OIDC admin
+
+Only emitted when admin OIDC is configured (feature flag `oidc-admin`).
+
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_admin_session` | gauge | `state` |
+| `llmrails_admin_oidc_pending` | gauge | — |
+
+## Plugin host
+
+| Metric | Type | Labels |
+| :--- | :--- | :--- |
+| `llmrails_plugin_wasm_*` | various | `plugin`, `hook`, `outcome` |
+
+The plugin host emits a family of counters under the `llmrails_plugin_wasm_` prefix. See [Plugin internals](../internals/plugins.md#metrics) for the full list.
 
 ## Recommended dashboards
 
@@ -130,50 +154,127 @@ The `key_id` is **never** a label — it would explode cardinality. Per-key metr
 
 ```promql
 # P95 end-to-end latency, last 5 min
-histogram_quantile(0.95, sum(rate(llmrails_request_duration_seconds_bucket[5m])) by (le))
+histogram_quantile(0.95, sum by (le) (rate(llmrails_request_latency_milliseconds_bucket[5m])))
 
 # Error rate, last 5 min
-sum(rate(llmrails_requests_total{status="error"}[5m])) /
-sum(rate(llmrails_requests_total[5m]))
+sum(rate(llmrails_request_count_total{status_code=~"5.."}[5m]))
+  /
+sum(rate(llmrails_request_count_total[5m]))
 
 # Cost burn, $/min
-sum(rate(llmrails_core_cost_usd_sum[1m])) * 60
+sum(rate(llmrails_core_request_cost_usd_sum[1m])) * 60
 
-# Open circuits
-sum(llmrails_provider_circuit_open) by (provider)
+# Background task panics (should be flat at 0)
+sum(rate(llmrails_background_task_panics_total[5m]))
 ```
 
-### Per-route view
+### Per-endpoint view
 
 ```promql
-# Top-10 routes by traffic
-topk(10, sum by (route) (rate(llmrails_requests_total[5m])))
+# Top-10 endpoints by traffic
+topk(10, sum by (endpoint) (rate(llmrails_request_count_total[5m])))
 
-# P99 latency per route
-histogram_quantile(0.99, sum by (le, route) (rate(llmrails_request_duration_seconds_bucket[5m])))
+# P99 latency per endpoint
+histogram_quantile(0.99, sum by (le, endpoint) (rate(llmrails_request_latency_milliseconds_bucket[5m])))
 
-# Cache hit rate per route
-sum by (route) (rate(llmrails_cache_hits_total[5m])) /
-(sum by (route) (rate(llmrails_cache_hits_total[5m])) + sum by (route) (rate(llmrails_cache_misses_total[5m])))
+# Cache hit rate
+sum(rate(llmrails_cache_lookup_total{result="hit"}[5m]))
+  /
+sum(rate(llmrails_cache_lookup_total{result=~"hit|miss"}[5m]))
+```
+
+### Per-model view
+
+```promql
+# P99 upstream latency by model
+histogram_quantile(0.99, sum by (le, model) (rate(llmrails_core_latency_milliseconds_bucket[5m])))
+
+# Tokens/sec by model and type
+sum by (model, type) (rate(llmrails_token_count_total[5m]))
+
+# Cumulative cost by model, last 1h
+sum by (model) (increase(llmrails_core_request_cost_usd_sum[1h]))
 ```
 
 ## Recommended alerts
 
-| Symptom | PromQL |
-| :--- | :--- |
-| P95 latency degraded | `histogram_quantile(0.95, ...) > 2.0` for 10 min |
-| Error rate spiking | `llmrails_requests_total&#123;status="error"} rate > 5%` for 5 min |
-| Provider circuit open | `llmrails_provider_circuit_open == 1` for 5 min |
-| Telemetry dropped | `rate(llmrails_event_bus_dropped_total[5m]) > 0` for 5 min |
-| Webhook queue backing up | `llmrails_webhook_queue_depth > 1000` for 5 min |
-| Config watcher offline | `llmrails_config_watcher_connected == 0` for 5 min |
+```yaml
+# prometheus.rules.yml
+groups:
+  - name: llmrails-slo
+    interval: 30s
+    rules:
+      # P99 end-to-end latency > 2s for 5m
+      - alert: LlmrailsP99LatencyHigh
+        expr: histogram_quantile(0.99, sum by (le) (rate(llmrails_request_latency_milliseconds_bucket[5m]))) > 2000
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "llmrails p99 latency exceeds 2s"
+
+      # 5xx error rate > 5% for 5m
+      - alert: LlmrailsErrorRateHigh
+        expr: |
+          (
+            sum(rate(llmrails_request_count_total{status_code=~"5.."}[5m]))
+            /
+            sum(rate(llmrails_request_count_total[5m]))
+          ) > 0.05
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "llmrails 5xx error rate > 5%"
+
+      # Sustained throttling: > 50 rejects/min for 10m
+      - alert: LlmrailsThrottlingSustained
+        expr: sum(rate(llmrails_ratelimit_throttled_total[5m])) * 60 > 50
+        for: 10m
+        labels: { severity: warn }
+        annotations:
+          summary: "llmrails is shedding traffic via ratelimit"
+
+      # Background task panics (any) — supervised panics indicate a bug
+      - alert: LlmrailsBackgroundTaskPanic
+        expr: rate(llmrails_background_task_panics_total[5m]) > 0
+        for: 1m
+        labels: { severity: warn }
+        annotations:
+          summary: "background task {{ $labels.task }} is panicking"
+
+      # Event bus queue depth approaching capacity — drops imminent
+      - alert: LlmrailsEventBusBackPressure
+        expr: llmrails_event_bus_queue_depth > 800
+        for: 5m
+        labels: { severity: warn }
+        annotations:
+          summary: "event bus queue depth > 800, drops imminent"
+
+      # Semantic-cache embed failures — operator misconfiguration
+      - alert: LlmrailsSemanticCacheEmbedFailing
+        expr: rate(llmrails_cache_semantic_lookup_total{result="embed_failed"}[5m]) > 0
+        for: 5m
+        labels: { severity: warn }
+        annotations:
+          summary: "semantic cache embed call is failing"
+```
 
 ## Grafana dashboards
 
-Importable JSON lives at `grafana/llmrails-overview.json` in the repo. Two panels-of-panels: **Latency & Errors** and **Cost & Capacity**.
+Six dashboards live in-tree under `grafana/dashboards/`:
+
+| Dashboard | Panels cover |
+| :--- | :--- |
+| `overview.json` | Total requests, P95 latency, error rate, cost burn |
+| `cache.json` | Hit rate, evictions, singleflight role split, semantic-similarity histogram |
+| `multimodal.json` | Resolve outcomes, inlined-byte rate by provider, fetch-latency split |
+| `batches.json` | Active jobs by provider, terminal-status histogram, poll-result split |
+| `plugins.json` | Plugin invocations by hook, fail rate, fuel usage |
+| `system-health.json` | Background-task panics, event-bus depth, etcd reconnects |
+
+The provisioning configs in `grafana/provisioning/` auto-load all six when Grafana mounts the directory. See [`examples/demo/docker-compose.yaml`](https://github.com/llmrails/llmrails/tree/main/examples/demo) for a working stack.
 
 ## Related docs
 
 - [Distributed Tracing](./tracing.md) — for per-request investigation, not aggregate dashboards.
 - [Event Log Format](./event-log.md) — per-request rows for SIEM / data warehouse ingestion.
-- [Production Checklist](../deployment/production-checklist.md) — recommended alerts.
+- [Production Checklist](../deployment/production-checklist.md) — alert wiring + scrape config.

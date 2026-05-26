@@ -1,12 +1,13 @@
 # llmrails example plugins
 
-Two reference WASM plugins. Each is a standalone Cargo workspace —
+Three reference WASM plugins. Each is a standalone Cargo workspace —
 clone the directory, rename the crate, edit `src/lib.rs`, ship.
 
 | Plugin | Pattern | One-liner |
 |---|---|---|
-| [`tenant-blocklist`](./tenant-blocklist/) | Stateless rejection | Rejects requests whose `x-tenant` header is in a config-supplied blocklist. |
-| [`header-injector`](./header-injector/) | Stateless response mutation | Stamps an `x-tenant-class` response header from a tenant → class map. |
+| [`tenant-blocklist`](./tenant-blocklist/) | Fail-open rejection | Rejects requests whose `x-tenant` header is in a config-supplied blocklist. |
+| [`header-injector`](./header-injector/) | Fail-open response mutation | Stamps an `x-tenant-class` response header from a tenant → class map. |
+| [`maintenance-window`](./maintenance-window/) | Fail-closed rejection | Rejects with 503 when `now_unix` falls inside a configured window; `allowlist_paths` bypass it. |
 
 Both compile to `wasm32-unknown-unknown` and run unmodified on the
 gateway's plugin host.
@@ -44,8 +45,12 @@ and the curl-based register + upload flow.
 - Header parsing + serde-friendly config decoding.
 - Output buffer at a fixed high-memory offset (avoids host/guest
   collisions).
-- Fail-open on malformed envelopes (return 0 = continue).
+- Both **fail-open** (return 0 on malformed) and **fail-closed**
+  (reject on malformed) — see `maintenance-window` for the
+  fail-closed shape and the reasoning behind picking one over the
+  other.
 - The `decision: "reject"` + `decision: "mutate"` shapes.
+- Reading `now_unix` and `path` off the envelope, not just headers.
 
 ## Patterns these don't (yet) cover
 

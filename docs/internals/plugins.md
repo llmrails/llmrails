@@ -198,4 +198,4 @@ rename a field.
 ## See also
 
 - [Authoring a plugin](../guides/authoring-a-plugin.md) — step-by-step build + deploy.
-- [Plugin examples](../reference/plugin-examples.md) — annotated walkthrough of the two reference plugins shipped under [`examples/plugins/`](../../examples/plugins/).
+- [Plugin examples](../reference/plugin-examples.md) — annotated walkthrough of the three reference plugins shipped under [`examples/plugins/`](https://github.com/llmrails/llmrails/tree/main/examples/plugins).

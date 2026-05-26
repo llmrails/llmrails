@@ -1,11 +1,11 @@
 ---
 title: 'Plugin Examples'
-description: 'Annotated walkthroughs of the two reference WASM plugins (tenant-blocklist + header-injector). Start here when authoring your first plugin.'
+description: 'Annotated walkthroughs of the three reference WASM plugins (tenant-blocklist + header-injector + maintenance-window). Start here when authoring your first plugin.'
 ---
 
-Two reference plugins ship under [`examples/plugins/`](https://github.com/llmrails/llmrails/tree/main/examples/plugins). They're stateless, dependency-light, and represent the two most common plugin shapes: **rejection at the edge** (block a request before it reaches the upstream) and **response mutation** (stamp headers after the upstream returns). Together they cover ~80% of the plugin patterns operators ask for; fork either one as a starting template.
+Three reference plugins ship under [`examples/plugins/`](https://github.com/llmrails/llmrails/tree/main/examples/plugins). They're stateless, dependency-light, and represent the three most common plugin shapes: **fail-open rejection** (block a known-bad request, let everything else through on plugin error), **response mutation** (stamp headers after the upstream returns), and **fail-closed rejection** (reject when the plugin can't make a confident allow decision). Together they cover ~90% of the plugin patterns operators ask for; fork any one as a starting template.
 
-This page walks through both with annotated code and explains the patterns that generalise to other plugin shapes. For the formal contract, see [Plugin ABI](../internals/plugins). For the build/deploy flow, see [Authoring a plugin](../guides/authoring-a-plugin).
+This page walks through all three with annotated code and explains the patterns that generalise to other plugin shapes. For the formal contract, see [Plugin ABI](../internals/plugins). For the build/deploy flow, see [Authoring a plugin](../guides/authoring-a-plugin).
 
 ## Where to start
 
@@ -13,8 +13,9 @@ This page walks through both with annotated code and explains the patterns that 
 |---|---|---|
 | Reject requests based on headers + config | [`tenant-blocklist`](https://github.com/llmrails/llmrails/tree/main/examples/plugins/tenant-blocklist) | Tenant block lists, IP allowlists, env-gated rollouts, kill switches. |
 | Stamp response headers from a lookup table | [`header-injector`](https://github.com/llmrails/llmrails/tree/main/examples/plugins/header-injector) | Tenant classification, A/B cohort labelling, observability stamps. |
+| Reject during time windows (fail-closed) | [`maintenance-window`](https://github.com/llmrails/llmrails/tree/main/examples/plugins/maintenance-window) | Scheduled outages, rollout freeze windows, compliance-required hard gates. |
 
-Clone the repo, copy one of the two directories, rename the crate, and edit `src/lib.rs`. Both samples are standalone Cargo workspaces with no dependencies beyond `serde` + `serde_json`.
+Clone the repo, copy any of the three directories, rename the crate, and edit `src/lib.rs`. All samples are standalone Cargo workspaces with no dependencies beyond `serde` + `serde_json`.
 
 ## `tenant-blocklist` — stateless rejection
 
@@ -208,6 +209,116 @@ Tenants not in the map fall through unchanged. The header name (`x-tenant`) is h
 | `x-tenant` missing or unknown | `continue` |
 | Envelope malformed | `continue` |
 
+## `maintenance-window` — fail-closed availability gate
+
+Rejects requests with HTTP 503 when `envelope.now_unix` falls inside any operator-configured time window. Paths in `allowlist_paths` (prefix match) bypass the window check so health probes and the admin surface stay reachable during maintenance. **Fails closed**: a malformed envelope rejects with HTTP 400, not `continue`.
+
+### Wire shape
+
+This sample uses envelope fields the other two don't:
+
+```json
+{
+  "path": "/v1/chat/completions",
+  "now_unix": 1737001800,
+  "config": {
+    "windows": [
+      { "start_unix": 1737000000, "end_unix": 1737003600 }
+    ],
+    "allowlist_paths": ["/healthz", "/readyz", "/llmrails/admin"],
+    "reason": "scheduled maintenance — see status.example.com",
+    "status": 503
+  }
+}
+```
+
+### Annotated implementation
+
+The boilerplate (`alloc`, `pack`, `write_output`, `OUT_BUF_OFFSET`) is identical to the other two samples. The interesting parts are the envelope shape and the malformed-envelope branch:
+
+```rust
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    now_unix: u64,
+    #[serde(default)]
+    config: PluginConfig,
+}
+
+#[derive(Deserialize, Default)]
+struct PluginConfig {
+    #[serde(default)]
+    windows: Vec<Window>,
+    #[serde(default)]
+    allowlist_paths: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    status: Option<u16>,
+}
+
+#[derive(Deserialize)]
+struct Window { start_unix: u64, end_unix: u64 }
+```
+
+The envelope reads `path` and `now_unix` straight off the host-provided JSON. `now_unix` is the host's wall-clock at invocation time — plugins cannot read the system clock themselves (no host imports for time), and that's intentional: deterministic input makes behaviour testable.
+
+```rust
+#[unsafe(no_mangle)]
+pub extern "C" fn on_request_received(ptr: i32, len: i32) -> i64 {
+    if len <= 0 {
+        return reject(400, REJECT_ON_MALFORMED);    // (1)
+    }
+    let input = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let envelope: Envelope = match serde_json::from_slice(input) {
+        Ok(e) => e,
+        Err(_) => return reject(400, REJECT_ON_MALFORMED),  // (1)
+    };
+
+    if path_is_allowlisted(&envelope.path, &envelope.config.allowlist_paths) {
+        return 0;                                    // (2)
+    }
+    if !inside_any_window(envelope.now_unix, &envelope.config.windows) {
+        return 0;                                    // (3)
+    }
+
+    let status = envelope.config.status.unwrap_or(DEFAULT_STATUS);
+    let reason = envelope.config.reason.as_deref().unwrap_or(DEFAULT_REASON);
+    reject(status, reason)                           // (4)
+}
+```
+
+**(1)** Both malformed-envelope branches reject with HTTP 400. This is the fail-closed contract — the alternative is silently serving traffic during a declared outage window.
+
+**(2)** Allowlisted path → `continue`. Prefix match is intentional: `/llmrails/admin` matches `/llmrails/admin/keys` and `/llmrails/admin/routes` so the entire admin surface stays open with one entry.
+
+**(3)** Outside every window → `continue`. The window check uses half-open `[start, end)` so two adjacent windows sharing a boundary don't double-reject the boundary second.
+
+**(4)** Inside a window and not allowlisted → `reject { status, reason }`.
+
+```rust
+fn inside_any_window(now: u64, windows: &[Window]) -> bool {
+    windows.iter().any(|w| w.start_unix <= now && now < w.end_unix)
+}
+```
+
+A linear scan — windows lists are short in practice. Operators with hundreds of windows should build a different data structure (sorted intervals + binary search); the sample optimises for clarity.
+
+### Behaviour matrix
+
+| Input | Decision |
+|---|---|
+| `path` starts with an allowlist prefix | `continue` |
+| `now_unix` outside every window | `continue` |
+| `now_unix` inside a window, path not allowlisted | `reject { status, reason }` |
+| Envelope malformed | `reject { 400, "request envelope malformed" }` |
+
+### Pairing with `fail_open: false`
+
+The plugin code rejects on malformed envelopes, but the host's plugin entity also has a `fail_open` policy that decides what happens when the plugin itself panics or its wasm module traps (out of fuel, out of memory, etc.). For fail-closed plugins, set `fail_open: false` on the entity so both layers reject in sync. Otherwise an in-plugin trap would silently `continue` even though your code is written to reject — defeating the point of the fail-closed shape.
+
 ## Common patterns
 
 ### Output buffer at high-end offset
@@ -220,14 +331,15 @@ Plugin entities are operator-edited JSON; partial configs are common during onbo
 
 ### Fail-open vs fail-closed
 
-Both samples fail **open** on malformed envelopes (return `0` = continue). For most plugin shapes this is correct — a plugin malfunction shouldn't take down request flow.
+`tenant-blocklist` and `header-injector` fail **open** on malformed envelopes (return `0` = continue). For most plugin shapes this is correct — a plugin malfunction shouldn't take down request flow.
 
-Fail-**closed** is appropriate when:
+`maintenance-window` fails **closed**: a malformed envelope rejects with HTTP 400 instead of falling through. See the [maintenance-window walkthrough](#maintenance-window--fail-closed-availability-gate) below for the full pattern. Fail-**closed** is appropriate when:
 
 - The plugin enforces a hard security boundary (e.g. PII redaction). A malformed envelope that bypasses the redactor leaks data; better to 502 and surface the bug.
 - The plugin is the only gate on something compliance-required.
+- The plugin's job is to *remove* availability (rollout freeze, scheduled maintenance). Treating malformed as "continue" silently serves traffic during a declared outage.
 
-Implement fail-closed by writing a `reject` decision in the malformed-envelope branch instead of `return 0`. The gateway's `fail_open` policy on the plugin entity also controls this at the host level — `fail_open: false` makes the host translate a plugin panic / wasm trap into a 502 rather than swallowing it.
+Implement fail-closed by writing a `reject` decision in the malformed-envelope branch instead of `return 0`. The gateway's `fail_open` policy on the plugin entity also controls this at the host level — `fail_open: false` makes the host translate a plugin panic / wasm trap into a 502 rather than swallowing it. Pair fail-closed plugins with `fail_open: false` so both the in-plugin and host-level error paths reject.
 
 ### Per-instance fresh state
 

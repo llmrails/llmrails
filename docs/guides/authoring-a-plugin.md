@@ -40,14 +40,17 @@ pub extern "C" fn on_request_received(ptr: i32, len: i32) -> i64 { /* ... */ }
 `on_request_received` receives that pointer + length, does its work,
 and returns a packed `(out_ptr, out_len)` `i64`.
 
-The two worked examples in this repo are good starting points:
+Three worked examples in this repo are good starting points:
 
-- [`examples/plugins/header-injector/`](../../examples/plugins/header-injector/)
-  — adds a header to every response.
-- [`examples/plugins/tenant-blocklist/`](../../examples/plugins/tenant-blocklist/)
-  — rejects requests from blocklisted tenants.
+- [`examples/plugins/header-injector/`](https://github.com/llmrails/llmrails/tree/main/examples/plugins/header-injector)
+  — adds a header to every response (fail-open mutation).
+- [`examples/plugins/tenant-blocklist/`](https://github.com/llmrails/llmrails/tree/main/examples/plugins/tenant-blocklist)
+  — rejects requests from blocklisted tenants (fail-open rejection).
+- [`examples/plugins/maintenance-window/`](https://github.com/llmrails/llmrails/tree/main/examples/plugins/maintenance-window)
+  — rejects with 503 inside operator-configured time windows
+  (fail-closed rejection using `now_unix` + `path`).
 
-Both are ~150 LOC, stateless, and self-contained.
+All three are ~100–150 LOC, stateless, and self-contained.
 
 ## Step 1 — new crate
 
@@ -204,7 +207,7 @@ curl -X PUT http://localhost:3001/llmrails/admin/plugins/abc-123-... \
 
 (The `bytes_base64` placeholder doesn't matter on PUT — the upload
 endpoint persisted the real bytes already; PUT just changes other
-fields. P3 UI work will surface this with a one-click toggle.)
+fields.)
 
 Within ~50 ms (the etcd watch + reconcile cycle) the gateway picks up
 the change and routes traffic through your plugin.

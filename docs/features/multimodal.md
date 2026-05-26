@@ -121,7 +121,7 @@ The check happens at DNS-resolver layer (via a custom `reqwest::dns::Resolve` im
 
 ## Files API upload cache
 
-Phase 3b ships a per-process cache for Gemini Files API uploads keyed by `(principal_api_key_id, sha256(bytes))`. Two callers uploading identical bytes don't see each other's cached `fileUri`s — the principal is part of the key so timing side channels can't leak cross-caller upload history.
+A per-process cache for Gemini Files API uploads is keyed by `(principal_api_key_id, sha256(bytes))`. Two callers uploading identical bytes don't see each other's cached `fileUri`s — the principal is part of the key so timing side channels can't leak cross-caller upload history.
 
 - **TTL: 47 hours.** Gemini auto-deletes uploaded files at 48h; 47h gives an hour of headroom for clock drift and propagation. Entries past the TTL are pruned at lookup time (no background sweeper).
 - **No persistence across restarts.** The cache lives in process memory; a restart forces re-uploads on next access. Acceptable given Gemini's 48h side-server TTL is similar.
@@ -159,6 +159,3 @@ The path from "operator uploads a file via `/v1/files`" to "Gemini sees a `fileD
 - [`Semantic Cache`](./semantic-cache) — the canonical-text extractor refuses to embed any request whose content carries non-text parts, so multimodal requests skip semantic lookup entirely.
 - [`Guardrails`](./guardrails) — input guardrails evaluate the resolved body, so PII redaction etc. see the inlined image references rather than the raw `file:<id>` URLs.
 
-## See also
-
-- The seven-PR implementation chain: `#30` (Phase 1b — FileResolver wire-in), `#31` (Phase 2a — Bedrock image types), `#32` (Phase 2b — Bedrock translator + SSRF fetcher), `#33` (Phase 3a — gemini-native provider), `#34` (Phase 3b — Gemini Files API), `#35` (Phase 3c — streaming + tools + http oversized), `#36` (Phase 3d — adapter Files-API tests).
