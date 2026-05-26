@@ -39,6 +39,7 @@
             "pages": [
               "guides/model-management",
               "guides/authentication",
+              "guides/oidc-admin-auth",
               "guides/rate-limiting",
               "guides/request-streaming"
             ]
@@ -51,6 +52,10 @@
             "group": "Features",
             "pages": [
               "features/routes",
+              "features/responses",
+              "features/audio",
+              "features/images",
+              "features/files",
               "features/mcp",
               "features/caching",
               "features/semantic-cache",
