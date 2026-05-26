@@ -60,7 +60,7 @@ msg = client.messages.create(
 )
 ```
 
-If the route is attached to an [MCP tool group](../features/mcp.md), llmrails merges those tools into `tools` (client's wins on name collision). In-gateway execution: llmrails dispatches the `tool_use` block and continues the conversation automatically — by default via M3c's downgrade-and-replay (still emits proper Anthropic SSE).
+If the route is attached to an [MCP tool group](../features/mcp.md), llmrails merges those tools into `tools` (client's wins on name collision). In-gateway execution: llmrails dispatches the `tool_use` block and continues the conversation automatically — by default via a downgrade-and-replay path that still emits proper Anthropic SSE.
 
 ### Prompt caching
 

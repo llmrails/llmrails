@@ -125,7 +125,7 @@ The index is logically partitioned per `(route, api_key)` — Alice's hits are n
 
 Physically the index is one `Vec<Entry>` per route, with `principal_key_id` as a filter predicate on scan. The scan still walks the full Vec but skips entries whose principal doesn't match. This keeps the memory footprint at one cap per route (~30 MiB at the default), not one cap per (route, key) pair — important on deployments with many api keys per route.
 
-There is no `Global` scope in Phase 1. Routes that want cross-key sharing for genuinely-tenant-agnostic content (single-tenant gateway, api key as a deployment credential) are a Phase 2 opt-in.
+There is no `Global` scope today. Routes that want cross-key sharing for genuinely-tenant-agnostic content (single-tenant gateway, api key as a deployment credential) are a planned opt-in.
 
 ## Recursion guard
 
@@ -172,11 +172,11 @@ Practical consequence: changing `embedding_model` on a live route requires an ad
 
 The index is in-memory only. On gateway restart it's empty and operators rely on natural traffic to re-warm it. For long-tail prompts that hit once a week, the index may never re-warm before the next restart cycle.
 
-Disk-persistent indexes are a Phase 2 item (will mirror the `BatchStore` pattern). Until then, treat the semantic cache as a hot-path latency optimisation that survives within a process incarnation, not across them.
+Disk-persistent indexes are planned (will mirror the `BatchStore` pattern). Until then, treat the semantic cache as a hot-path latency optimisation that survives within a process incarnation, not across them.
 
 ### Linear scan, 5K cap
 
-Lookup is `O(n)` over the index. At the default 5K cap with 1536-dim f32 vectors, a scan completes in well under a millisecond on a modern x86 box — fine. If you bump `max_index_size` past ~20-30K, the linear-scan cost starts being visible on the hot path; that's the trigger to migrate to the ANN path (also Phase 2, `instant-distance` / HNSW).
+Lookup is `O(n)` over the index. At the default 5K cap with 1536-dim f32 vectors, a scan completes in well under a millisecond on a modern x86 box — fine. If you bump `max_index_size` past ~20-30K, the linear-scan cost starts being visible on the hot path; that's the trigger to migrate to an ANN path (`instant-distance` / HNSW), planned.
 
 ## Metrics quick reference
 

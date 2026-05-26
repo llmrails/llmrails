@@ -111,7 +111,7 @@ If etcd quorum is lost:
 
 3. **Restore the cluster.** Either rebuild from a snapshot (above) or fail over to a standby etcd cluster (multi-region setups).
 
-4. **Verify with `llmrails_config_watcher_connected{etcd_host}` metric.** When all hosts go back to `1`, hot-reload resumes.
+4. **Verify with `llmrails_etcd_reconnect_total{result="success"}` metric.** Each successful reconnect bumps the counter; when it advances after the outage, hot-reload has resumed.
 
 ## Compaction
 
@@ -130,8 +130,8 @@ Without compaction, the `mvcc: database space exceeded` error eventually fires a
 
 | Metric (llmrails) | Alert at |
 | :--- | :--- |
-| `llmrails_config_watcher_disconnected_total` rate | `> 0` for >5 min |
-| `llmrails_config_watcher_revision` not advancing | over 5 min — etcd writes are stalled |
+| `rate(llmrails_etcd_reconnect_total{result="failure"}[5m])` | `> 0` for >5 min — sustained connect retries |
+| `rate(llmrails_background_task_panics_total{task="etcd-watch"}[5m])` | `> 0` — the watch supervisor itself crashed |
 
 ## Related docs
 

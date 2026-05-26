@@ -3,20 +3,36 @@ title: 'Kubernetes'
 description: 'Reference Kubernetes deployment of llmrails. Multi-replica config, HPA, PodDisruptionBudget, NetworkPolicy, and etcd StatefulSet sizing.'
 ---
 
-> **Status:** llmrails does not yet ship an official Helm chart or set of
-> reference manifests. This document is a deployment **recipe** — adapt the
-> snippets below to your cluster's manifest convention (Helm, Kustomize,
-> Argo, Pulumi). Contributions of a packaged chart are very welcome.
+> **Status:** llmrails ships an official Helm chart at
+> [`charts/llmrails/`](https://github.com/llmrails/llmrails/tree/main/charts/llmrails)
+> and pushes a versioned OCI artifact to
+> `oci://ghcr.io/llmrails/charts/llmrails` on every release. The
+> snippets below describe the **shape** of what the chart produces —
+> read them to understand the deployment, then install the chart
+> rather than authoring manifests by hand. Helm-smoke CI exercises
+> both fresh-install and upgrade-from-prior-version on every push.
 
 Stateless deployment, etcd StatefulSet for the control plane, HPA on request volume, PodDisruptionBudget for safe rolling updates.
 
-## Container image
-
-Build from source until pre-built images are published:
+## Install the chart
 
 ```bash
-docker build -t your-registry/llmrails:v0.1.0 .
-docker push your-registry/llmrails:v0.1.0
+helm install llmrails oci://ghcr.io/llmrails/charts/llmrails \
+  --version 0.3.0 \
+  --set image.tag=v0.3.0 \
+  -f my-values.yaml
+```
+
+Override anything you need via `--set` or a values file; the chart's
+`values.yaml` documents every knob (image, ingress, HPA, PDB,
+NetworkPolicy, the outbox/files/batches/cache subsystem blocks).
+
+## Container image
+
+Pre-built images are published to `ghcr.io/llmrails/llmrails`:
+
+```bash
+docker pull ghcr.io/llmrails/llmrails:v0.3.0
 ```
 
 The container expects:
@@ -34,7 +50,7 @@ The pieces below describe the shape of a production deployment. Apply them in th
 | `Deployment` (llmrails) | Stateless pods, 3+ replicas. |
 | `Service` (llmrails) | ClusterIP, exposes 3000 (proxy) + 3001 (admin). |
 | `Ingress` (llmrails) | Routes `/v1/*` to 3000 and `/llmrails/admin/*` to 3001. |
-| `HorizontalPodAutoscaler` | Scales on CPU + custom metric `llmrails_inflight_requests`. |
+| `HorizontalPodAutoscaler` | Scales on CPU + the `llmrails_event_bus_queue_depth` gauge or `llmrails_request_count_total` rate (see below). |
 | `PodDisruptionBudget` | `minAvailable: 2` so a node drain doesn't take the whole gateway down. |
 | `NetworkPolicy` | Restricts ingress to the LB and egress to etcd + provider hostnames. |
 | `Secret` (admin-keys) | Holds the admin keys, mounted as env vars. |
@@ -58,7 +74,7 @@ Memory is dominated by in-flight streaming connections. Plan ~32 KiB per concurr
 
 ## Horizontal Pod Autoscaler
 
-CPU-based scaling works for most workloads. For latency-sensitive deployments, use a custom metric:
+CPU-based scaling works for most workloads. For latency-sensitive deployments, scale on per-pod request rate:
 
 ```yaml
 apiVersion: autoscaling/v2
@@ -76,13 +92,13 @@ spec:
     - type: Pods
       pods:
         metric:
-          name: llmrails_inflight_requests
+          name: llmrails_request_count_total   # counter — k8s adapter needs to compute rate()
         target:
           type: AverageValue
-          averageValue: "100"   # scale up if avg in-flight exceeds 100/pod
+          averageValue: "50"   # scale up if avg request rate exceeds 50 rps/pod
 ```
 
-`llmrails_inflight_requests` is exported on `/metrics` (port 9090, configurable).
+`llmrails_request_count_total` is exported on `/metrics`. Configure your prometheus-adapter rules to compute `rate(llmrails_request_count_total[1m])` per pod and surface it as a Pods metric the HPA can consume. See the [full metric list](../observability/metrics.md) for other options.
 
 ## Graceful shutdown
 
@@ -143,7 +159,7 @@ Combine with a tighter `egress` that names provider hostnames (api.openai.com, a
 | Event log (per-request) | Default sink is stdout (`access_log` target). Ship to Loki via your logging stack. |
 | Webhooks | Configurable per-event-type; see [Webhooks](../features/webhooks.md). |
 
-A starter Grafana dashboard ships at `grafana/dashboards/llmrails.json` — import it into your Grafana instance.
+Six in-tree dashboards live under `grafana/dashboards/` — `overview`, `cache`, `multimodal`, `batches`, `plugins`, `system-health`. Import the directory into Grafana or mount it via the provisioning configs in `grafana/provisioning/`. See [`examples/demo/`](https://github.com/llmrails/llmrails/tree/main/examples/demo) for a working compose stack.
 
 ## Rolling upgrades
 

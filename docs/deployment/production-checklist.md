@@ -43,18 +43,19 @@ Run through this before going live. Items are ordered roughly by blast radius �
 
 - [ ] **Prometheus scrape.** Either via `ServiceMonitor` (operator) or scrape annotations on the Deployment. Confirm `llmrails_*` metrics appear in your TSDB.
 
-- [ ] **OTel collector.** Distributed tracing endpoint configured. Trace at least 1% in production (`LLMRAILS_TRACE_SAMPLE_RATIO=0.01`).
+- [ ] **OTel collector.** Distributed tracing endpoint configured. Trace at least 1% in production (`LLMRAILS_OBSERVABILITY_TRACE_SAMPLE_RATIO=0.01`).
 
 - [ ] **Event-log sink.** The per-request event log is in-memory only. Ship to Loki / Splunk / CloudWatch / a webhook sink for retention.
 
-- [ ] **Grafana dashboards.** Import `grafana/llmrails-overview.json` from the repo. Verify the panels populate before you go live — easier than debugging a blank dashboard during an incident.
+- [ ] **Grafana dashboards.** Import the six dashboards under `grafana/dashboards/` (overview / cache / multimodal / batches / plugins / system-health). Verify the panels populate before you go live — easier than debugging a blank dashboard during an incident.
 
-- [ ] **Alerts.** Minimum set:
-  - `llmrails_request_duration_seconds_bucket{le="1.0"} / total < 0.95` over 5 min → P95 latency degraded.
-  - `llmrails_provider_circuit_open{provider}` for >5 min → an upstream is down.
-  - `llmrails_event_bus_dropped_total / rate > 0` → telemetry is being dropped.
-  - `llmrails_webhook_queue_depth > 1000` → a webhook sink is backing up.
-  - etcd connectivity: `llmrails_config_watcher_disconnected_total > 0` over 5 min.
+- [ ] **Alerts.** Minimum set (see [Metrics](../observability/metrics.md) for the full reference):
+  - `histogram_quantile(0.99, sum by (le) (rate(llmrails_request_latency_milliseconds_bucket[5m]))) > 2000` for 5 min → P99 latency degraded.
+  - `rate(llmrails_request_count_total{status_code=~"5.."}[5m]) / rate(llmrails_request_count_total[5m]) > 0.05` for 5 min → 5xx error rate.
+  - `rate(llmrails_event_bus_dropped_total[5m]) > 0` for 5 min → telemetry being dropped.
+  - `llmrails_event_bus_queue_depth > 800` for 5 min → back-pressure imminent.
+  - `rate(llmrails_background_task_panics_total[5m]) > 0` for 1 min → supervised task panicking.
+  - `rate(llmrails_etcd_reconnect_total{result="failure"}[5m]) > 0` for 5 min → etcd connectivity flapping.
 
 ## Incident readiness
 
@@ -82,7 +83,7 @@ Run through this before going live. Items are ordered roughly by blast radius �
 
 - [ ] **PII handling.** If you process EU / Californian user data, attach `pii_redact` to output guardrails on user-facing routes.
 
-- [ ] **Prompt/completion capture.** `observability.capture_bodies: false` by default. Turn on only with a sampling rate (`capture_sample_ratio: 0.01`) and a clear retention policy.
+- [ ] **Prompt/completion capture.** `observability.capture.enabled: false` by default. Turn on only with a sampling rate (`observability.capture.sample_ratio: 0.01`) and a clear retention policy.
 
 - [ ] **Data residency.** If you have requirements, place llmrails, etcd, and provider egress all in the same region. Provider hostnames may resolve to different regions — verify with `dig` or use vendor-specific regional endpoints.
 
