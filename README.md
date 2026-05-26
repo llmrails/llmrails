@@ -65,7 +65,7 @@
 ### 🔌 Plugins
 
 - WebAssembly plugin host with a stable ABI ([`docs/internals/plugins.md`](./docs/internals/plugins.md))
-- Two reference plugins in [`examples/plugins/`](./examples/plugins) — rejection-at-edge + response-header injection
+- Three reference plugins in [`examples/plugins/`](./examples/plugins) — rejection-at-edge, response-header injection, and a fail-closed maintenance-window gate
 - Authoring guide and annotated examples in [`docs/guides/authoring-a-plugin.md`](./docs/guides/authoring-a-plugin.md) and [`docs/reference/plugin-examples.md`](./docs/reference/plugin-examples.md)
 
 Plus Cohere, Groq, xAI, Fireworks, Mistral, Moonshot, ModelScope, OpenRouter, SiliconFlow, StepFun, Zhipu (chat-only).
@@ -192,11 +192,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contribution guide including
 - [x] MCP proxy ([`docs/features/mcp.md`](./docs/features/mcp.md))
 - [x] Batches API across OpenAI / Anthropic / Bedrock ([`docs/features/batches.md`](./docs/features/batches.md))
 - [x] Semantic cache with shadow-mode rollout ([`docs/features/semantic-cache.md`](./docs/features/semantic-cache.md))
-- [x] WASM plugin host with stable ABI + reference plugins ([`docs/internals/plugins.md`](./docs/internals/plugins.md))
+- [x] WASM plugin host with stable ABI + three reference plugins (fail-open rejection, response mutation, fail-closed window gate) ([`docs/internals/plugins.md`](./docs/internals/plugins.md))
 - [ ] Audio + video multimodal inputs
 - [ ] More providers: Ollama, vLLM-compatible aggregators
 - [ ] Performance benchmarks + regression detection in CI
-- [ ] Public docs site + live demo / playground
+- [x] Live demo / playground via docker-compose ([`examples/demo/`](./examples/demo/))
+- [ ] Public docs site — Mintlify config in [`docs/`](./docs/), deployment pending sister-repo setup
 
 ## Community
 
