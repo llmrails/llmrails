@@ -69,4 +69,4 @@ This phased approach ensures a clean separation of concerns.
 
 - [Rate Limiting](../guides/rate-limiting.md) — How the `RateLimitHook` enforces RPM, TPM, and concurrency limits
 - [Authentication](../guides/authentication.md) — How the authentication middleware and `ValidateModelHook` secure LLM access
-- [Observability](../observability.md) — How the `MetricHook` exposes LLM metrics to Prometheus
+- [Observability — Metrics](../observability/metrics.md) — How the `MetricHook` exposes LLM metrics to Prometheus

@@ -1,5 +1,11 @@
 # LLM Type and Trait System
 
+> **Audience:** llmrails contributors. This is a design-note style
+> internals doc covering the Layer 1 type system. Operators don't
+> need it. For the user-facing API surface, see the relevant feature
+> page (e.g. [Multimodal](../features/multimodal),
+> [MCP](../features/mcp)).
+
 This document describes the Layer 1 type system for the LLM subsystem. It covers the wire models for the supported chat APIs plus the shared metadata and error types used by later bridge and provider code.
 
 ## Namespace boundaries

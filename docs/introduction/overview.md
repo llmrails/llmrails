@@ -95,4 +95,4 @@ llmrails is valued for the following characteristics:
 - [Provider Abstraction](../core-concepts/provider-abstraction.md) — How llmrails routes to OpenAI, Gemini, Anthropic, and DeepSeek
 - [Dynamic Configuration](../core-concepts/dynamic-configuration.md) — Hot-reload models and API keys without restarts
 - [Rate Limiting](../guides/rate-limiting.md) — Control LLM costs with RPM, TPM, and concurrency limits
-- [Observability](../observability.md) — OpenTelemetry tracing and Prometheus metrics for LLM traffic
+- [Observability — Metrics](../observability/metrics.md) — Prometheus metrics, recommended dashboards, and alert PromQL

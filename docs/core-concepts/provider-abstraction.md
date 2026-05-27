@@ -3,7 +3,7 @@ title: 'Provider Abstraction'
 description: 'llmrails acts as a multi-provider LLM proxy with a unified OpenAI-compatible API. Route traffic to OpenAI, Anthropic, Gemini, or DeepSeek by changing a single model prefix.'
 ---
 
-llmrails is an open source, multi-provider LLM proxy that eliminates vendor lock-in by exposing a single OpenAI-compatible API regardless of the upstream provider. It solves the challenge of different provider APIs, authentication, and data formats through a **Provider Abstraction** layer — letting teams switch between OpenAI, Anthropic, Google Gemini, and DeepSeek without changing client code.
+llmrails is an open source, multi-provider LLM proxy that eliminates vendor lock-in by exposing a single OpenAI-compatible API regardless of the upstream provider. It solves the challenge of different provider APIs, authentication, and data formats through a **Provider Abstraction** layer — letting teams switch between any of the 19 supported providers without changing client code.
 
 ## A Unified, OpenAI-Compatible API
 
@@ -26,16 +26,9 @@ This translation is seamless and transparent.
 
 ## Supported Providers
 
-llmrails has built-in support for several LLM providers. The `model` field in your Model configuration must be prefixed with the correct identifier to use the right driver.
+llmrails has built-in support for 19 LLM providers — OpenAI, Anthropic, Google Gemini (both `gemini` OpenAI-compat and `gemini-native`), DeepSeek, Bedrock, Vertex, Azure, plus a long tail of OpenAI-compatible aggregators (OpenRouter, Groq, Fireworks, xAI, Mistral, etc.). The `model` field in your Model configuration must be prefixed with the correct identifier to use the right driver.
 
-| Provider | `model` Prefix | Upstream API Endpoint (Default) |
-| :--- | :--- | :--- |
-| OpenAI | `openai/` | `https://api.openai.com/v1` |
-| Google Gemini | `gemini/` | `https://generativelanguage.googleapis.com/v1beta` (note: uses `/v1beta` endpoint) |
-| DeepSeek | `deepseek/` | `https://api.deepseek.com/v1` |
-| Anthropic | `anthropic/` | `https://api.anthropic.com/v1` |
-
-For example, to configure a Model for DeepSeek's chat model, your `model` field would be `deepseek/deepseek-chat`.
+For the full catalog with `model` prefixes, default endpoints, capabilities (chat/embeddings/multimodal/streaming/tools), and per-provider auth notes, see [**Providers Catalog**](../providers/overview.md).
 
 This provider-based architecture makes llmrails highly extensible. Adding support for a new LLM provider requires creating a new struct that implements the `Provider` trait, including request/response transformation logic (input normalization, output parsing, error mapping) to ensure compatibility with the OpenAI-compatible API surface.
 
@@ -43,4 +36,4 @@ This provider-based architecture makes llmrails highly extensible. Adding suppor
 
 - [Quick Start](../getting-started/quick-start.md) — Configure your first LLM model and make a proxied request
 - [Model Management](../guides/model-management.md) — Full CRUD reference for creating and updating LLM models
-- [Observability](../observability.md) — Monitor per-provider LLM latency and token usage with Prometheus
+- [Observability — Metrics](../observability/metrics.md) — Monitor per-provider LLM latency and token usage with Prometheus
